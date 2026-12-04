@@ -1,0 +1,1752 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  BadgeCent,
+  Briefcase,
+  Download,
+  GraduationCap,
+  Pencil,
+  Plus,
+  Printer,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  Users,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { api } from '../lib/api';
+import { ROLE_LABELS, formatDateTime, formatMoney } from '../lib/format';
+import type { ApprenticeshipProgramme, Employee, PayrollRun, UserRoleCode, Vacancy } from '../types/ggap';
+import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
+
+export function EmployeesPage() {
+  const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
+  const bizId = activeBusiness?.id || '';
+  const employees = (workspace?.employees || []).filter((e) => e.businessId === bizId);
+
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({
+    fullName: '',
+    phone: '',
+    email: '',
+    jobTitle: '',
+    basicSalary: '500',
+    allowances: '50',
+    ssnitMember: true,
+  });
+  const [editing, setEditing] = useState<Employee | null>(null);
+  const [editForm, setEditForm] = useState({
+    fullName: '',
+    jobTitle: '',
+    phone: '',
+    basicSalary: '',
+    allowances: '',
+    status: 'active' as 'active' | 'on_leave' | 'inactive',
+    payoutMethod: 'momo' as 'momo' | 'bank',
+    momoNetwork: 'MTN',
+    momoNumber: '',
+  });
+  const [deleteTarget, setDeleteTarget] = useState<Employee | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return employees.filter((e) => {
+      if (statusFilter !== 'all' && e.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        e.fullName.toLowerCase().includes(q) ||
+        e.staffNumber.toLowerCase().includes(q) ||
+        e.jobTitle.toLowerCase().includes(q) ||
+        e.phone.toLowerCase().includes(q)
+      );
+    });
+  }, [employees, search, statusFilter]);
+
+  async function addEmp(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.createEmployee({
+        businessId: bizId,
+        ...form,
+        basicSalary: Number(form.basicSalary || 0),
+        allowances: Number(form.allowances || 0),
+      });
+      setShowAdd(false);
+      setForm({ fullName: '', phone: '', email: '', jobTitle: '', basicSalary: '500', allowances: '50', ssnitMember: true });
+      await refreshWorkspace();
+      toast('Employee added to payroll.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  function startEdit(emp: Employee) {
+    setEditing(emp);
+    setEditForm({
+      fullName: emp.fullName,
+      jobTitle: emp.jobTitle,
+      phone: emp.phone,
+      basicSalary: String(emp.basicSalary),
+      allowances: String(emp.allowances),
+      status: emp.status,
+      payoutMethod: emp.payoutMethod,
+      momoNetwork: emp.momoNetwork || 'MTN',
+      momoNumber: emp.momoNumber || emp.phone,
+    });
+  }
+
+  async function saveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    setBusy(true);
+    try {
+      await api.updateEmployee(editing.id, {
+        fullName: editForm.fullName,
+        jobTitle: editForm.jobTitle,
+        phone: editForm.phone,
+        basicSalary: Number(editForm.basicSalary || 0),
+        allowances: Number(editForm.allowances || 0),
+        status: editForm.status,
+        payoutMethod: editForm.payoutMethod,
+        momoNetwork: editForm.momoNetwork,
+        momoNumber: editForm.momoNumber,
+      });
+      setEditing(null);
+      await refreshWorkspace();
+      toast('Employee profile updated.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget) return;
+    setBusy(true);
+    try {
+      await api.deleteEmployee(deleteTarget.id);
+      setDeleteTarget(null);
+      await refreshWorkspace();
+      toast('Employee removed from roster.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Employees</h1>
+          <p className="text-sm text-muted-foreground">
+            Staff roster, salary structure, SSNIT membership, and MoMo payout numbers.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowAdd((v) => !v)}
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Plus className="size-4" />
+          Add employee
+        </button>
+      </div>
+
+      {showAdd && (
+        <form onSubmit={addEmp} className="rounded-xl border border-border bg-card p-5 grid gap-3 sm:grid-cols-3">
+          <input
+            required
+            placeholder="Full name"
+            value={form.fullName}
+            onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+          />
+          <input
+            required
+            placeholder="Job title"
+            value={form.jobTitle}
+            onChange={(e) => setForm({ ...form, jobTitle: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+          />
+          <input
+            required
+            placeholder="Phone / MoMo"
+            value={form.phone}
+            onChange={(e) => setForm({ ...form, phone: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+          />
+          <input
+            type="number"
+            placeholder="Basic salary (GHS)"
+            value={form.basicSalary}
+            onChange={(e) => setForm({ ...form, basicSalary: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+          />
+          <input
+            type="number"
+            placeholder="Allowances (GHS)"
+            value={form.allowances}
+            onChange={(e) => setForm({ ...form, allowances: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+          />
+          <button
+            type="submit"
+            className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
+          >
+            Save employee
+          </button>
+        </form>
+      )}
+
+      {editing && (
+        <form onSubmit={saveEdit} className="rounded-xl border border-primary/40 bg-card p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Edit Employee — {editing.fullName}</h2>
+            <button
+              type="button"
+              onClick={() => setEditing(null)}
+              className="text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Full Name</span>
+              <input
+                required
+                value={editForm.fullName}
+                onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Job Title</span>
+              <input
+                required
+                value={editForm.jobTitle}
+                onChange={(e) => setEditForm({ ...editForm, jobTitle: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Phone</span>
+              <input
+                value={editForm.phone}
+                onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Employment Status</span>
+              <select
+                value={editForm.status}
+                onChange={(e) =>
+                  setEditForm({ ...editForm, status: e.target.value as 'active' | 'on_leave' | 'inactive' })
+                }
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              >
+                <option value="active">Active</option>
+                <option value="on_leave">On Leave</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Basic Salary (GHS)</span>
+              <input
+                type="number"
+                value={editForm.basicSalary}
+                onChange={(e) => setEditForm({ ...editForm, basicSalary: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Allowances (GHS)</span>
+              <input
+                type="number"
+                value={editForm.allowances}
+                onChange={(e) => setEditForm({ ...editForm, allowances: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>MoMo Number</span>
+              <input
+                value={editForm.momoNumber}
+                onChange={(e) => setEditForm({ ...editForm, momoNumber: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono"
+              />
+            </label>
+            <div className="flex items-end">
+              <button
+                type="submit"
+                disabled={busy}
+                className="h-10 w-full rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer disabled:opacity-50"
+              >
+                Save Changes
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      <FilterBar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Search staff #, name, role, or phone..."
+        filterValue={statusFilter}
+        onFilterChange={setStatusFilter}
+        filterOptions={[
+          { value: 'all', label: 'All statuses' },
+          { value: 'active', label: 'Active' },
+          { value: 'on_leave', label: 'On leave' },
+          { value: 'inactive', label: 'Inactive' },
+        ]}
+      />
+
+      {filtered.length === 0 ? (
+        <EmptyState
+          icon={Users}
+          title="No employees found"
+          description="Add staff members to manage salaries, SSNIT, and monthly GRA PAYE runs."
+          actionLabel="Add employee"
+          onAction={() => setShowAdd(true)}
+        />
+      ) : (
+        <div className="rounded-xl border border-border bg-card overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-muted/50 text-xs text-muted-foreground">
+              <tr>
+                <th className="px-4 py-3 text-left">Staff #</th>
+                <th className="px-4 py-3 text-left">Name</th>
+                <th className="px-4 py-3 text-left">Job Title</th>
+                <th className="px-4 py-3 text-left">Payout</th>
+                <th className="px-4 py-3 text-left">Status</th>
+                <th className="px-4 py-3 text-right">Basic Salary</th>
+                <th className="px-4 py-3 text-right">Allowances</th>
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {filtered.map((e) => (
+                <tr key={e.id}>
+                  <td className="px-4 py-3 font-mono text-xs text-muted-foreground whitespace-nowrap">{e.staffNumber}</td>
+                  <td className="px-4 py-3 font-semibold">{e.fullName}</td>
+                  <td className="px-4 py-3">{e.jobTitle}</td>
+                  <td className="px-4 py-3 text-xs text-muted-foreground">
+                    {e.payoutMethod === 'momo' ? `${e.momoNetwork} (${e.momoNumber})` : `${e.bankName}`}
+                  </td>
+                  <td className="px-4 py-3">
+                    <StatusLabel status={e.status} />
+                  </td>
+                  <td className="px-4 py-3 text-right tabular-nums">{formatMoney(e.basicSalary)}</td>
+                  <td className="px-4 py-3 text-right tabular-nums">{formatMoney(e.allowances)}</td>
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => startEdit(e)}
+                        aria-label={`Edit ${e.fullName}`}
+                        className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground cursor-pointer"
+                      >
+                        <Pencil className="size-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(e)}
+                        aria-label={`Delete ${e.fullName}`}
+                        className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Remove Employee?"
+        message={
+          deleteTarget
+            ? `Remove ${deleteTarget.fullName} (${deleteTarget.staffNumber}) from active payroll? Historical payroll runs remain intact.`
+            : ''
+        }
+        confirmLabel="Remove Employee"
+        busy={busy}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmDelete()}
+      />
+    </div>
+  );
+}
+
+export function PayrollRunsPage() {
+  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const bizId = activeBusiness?.id || '';
+  const runs = (workspace?.payrollRuns || []).filter((r) => r.businessId === bizId);
+  const [monthLabel, setMonthLabel] = useState('December 2026');
+  const [running, setRunning] = useState(false);
+  const [confirmDuplicate, setConfirmDuplicate] = useState(false);
+  const [markPaidTarget, setMarkPaidTarget] = useState<PayrollRun | null>(null);
+
+  async function runPayrollInternal(force: boolean) {
+    setRunning(true);
+    try {
+      await api.runPayroll(bizId, monthLabel, force);
+      setConfirmDuplicate(false);
+      await refreshWorkspace();
+      toast(`Payroll run for ${monthLabel} computed with SSNIT & GRA PAYE.`);
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (!force && msg.toLowerCase().includes('already been run')) {
+        setConfirmDuplicate(true);
+      } else {
+        toast(msg, 'error');
+      }
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function executePayroll(e: React.FormEvent) {
+    e.preventDefault();
+    await runPayrollInternal(false);
+  }
+
+  async function confirmMarkPaid() {
+    if (!markPaidTarget) return;
+    setRunning(true);
+    try {
+      await api.updatePayrollRunStatus(markPaidTarget.id, 'paid');
+      setMarkPaidTarget(null);
+      await refreshWorkspace();
+      toast('Payroll run marked as Paid.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <BadgeCent className="size-6 text-primary" />
+            Payroll Runs
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Automated Ghanaian SSNIT (5.5% employee / 13% employer) &amp; GRA PAYE calculations.
+          </p>
+        </div>
+        <form onSubmit={executePayroll} className="flex gap-2">
+          <input
+            value={monthLabel}
+            onChange={(e) => setMonthLabel(e.target.value)}
+            className="h-10 rounded-md border border-input bg-card px-3 text-sm"
+          />
+          <button
+            type="submit"
+            disabled={running}
+            className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            {running ? 'Running...' : 'Run payroll'}
+          </button>
+        </form>
+      </div>
+
+      {runs.length === 0 ? (
+        <EmptyState
+          icon={BadgeCent}
+          title="No payroll runs yet"
+          description="Enter a pay period above and run payroll to automatically compute SSNIT & GRA PAYE."
+        />
+      ) : (
+        <div className="space-y-4">
+          {runs.map((run) => (
+            <div key={run.id} className="rounded-xl border border-border bg-card overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/40 p-4">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/payroll/runs/${run.id}`)}
+                      className="text-base font-semibold text-primary hover:underline cursor-pointer"
+                    >
+                      {run.monthLabel} →
+                    </button>
+                    <StatusLabel status={run.status} />
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    Run date: {run.runDate} · {run.staffCount} staff
+                  </div>
+                </div>
+                <div className="flex items-center gap-4">
+                  {run.status !== 'paid' && (
+                    <button
+                      type="button"
+                      onClick={() => setMarkPaidTarget(run)}
+                      className="inline-flex min-h-[36px] items-center rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Mark as Paid
+                    </button>
+                  )}
+                  <div className="text-right tabular-nums">
+                    <div className="text-xs text-muted-foreground">Total Net Payout</div>
+                    <div className="text-lg font-bold text-primary">{formatMoney(run.totalNet)}</div>
+                  </div>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="text-xs text-muted-foreground border-b border-border">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left">Staff</th>
+                      <th className="px-4 py-2.5 text-right">Gross</th>
+                      <th className="px-4 py-2.5 text-right">SSNIT (5.5%)</th>
+                      <th className="px-4 py-2.5 text-right">PAYE</th>
+                      <th className="px-4 py-2.5 text-right">Net Pay</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {run.items.map((item) => (
+                      <tr key={item.employeeId}>
+                        <td className="px-4 py-2.5 font-medium">
+                          {item.fullName}{' '}
+                          <span className="font-mono text-xs text-muted-foreground">({item.staffNumber})</span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.gross)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.ssnitEmployee)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.paye)}</td>
+                        <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-primary">
+                          {formatMoney(item.netPay)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmDuplicate}
+        title="Duplicate Pay Period Detected"
+        tone="primary"
+        message={`A payroll run for "${monthLabel}" already exists for ${activeBusiness?.name}. Generate another payroll schedule for this period anyway?`}
+        confirmLabel="Re-run Payroll"
+        busy={running}
+        onCancel={() => setConfirmDuplicate(false)}
+        onConfirm={() => void runPayrollInternal(true)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(markPaidTarget)}
+        title="Confirm Salary Disbursement"
+        tone="primary"
+        message={
+          markPaidTarget
+            ? `Mark ${markPaidTarget.monthLabel} (${formatMoney(markPaidTarget.totalNet)}) as Paid across all ${markPaidTarget.staffCount} staff members?`
+            : ''
+        }
+        confirmLabel="Mark as Paid"
+        busy={running}
+        onCancel={() => setMarkPaidTarget(null)}
+        onConfirm={() => void confirmMarkPaid()}
+      />
+    </div>
+  );
+}
+
+export function PayrollRunDetailPage({ runId }: { runId: string }) {
+  const { workspace, navigate } = useApp();
+  const run = workspace?.payrollRuns.find((r) => r.id === runId);
+
+  if (!run) {
+    return (
+      <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+        Payroll run not found.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="no-print flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => navigate('/payroll/runs')}
+          className="text-sm text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          ← Back to payroll runs
+        </button>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium cursor-pointer"
+        >
+          <Printer className="size-3.5" />
+          Print payroll schedule
+        </button>
+      </div>
+
+      <div className="rounded-xl border border-border bg-card p-6 space-y-5">
+        <div className="flex flex-wrap justify-between gap-4 border-b border-border pb-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-primary">Official Payroll Schedule</p>
+            <h1 className="text-2xl font-semibold">{run.monthLabel}</h1>
+            <p className="text-xs text-muted-foreground">
+              Run Date: {run.runDate} · Staff Count: {run.staffCount} · Status: {run.status}
+            </p>
+          </div>
+          <div className="text-right text-sm tabular-nums space-y-0.5">
+            <div>Gross: {formatMoney(run.totalGross)}</div>
+            <div>Total PAYE: {formatMoney(run.totalPaye)}</div>
+            <div>Employer SSNIT (13%): {formatMoney(run.totalSsnitEmployer)}</div>
+            <div className="text-lg font-bold text-primary">Total Net: {formatMoney(run.totalNet)}</div>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-muted/50 text-xs text-muted-foreground">
+              <tr>
+                <th className="px-4 py-2.5 text-left">Staff</th>
+                <th className="px-4 py-2.5 text-right">Gross</th>
+                <th className="px-4 py-2.5 text-right">SSNIT (5.5%)</th>
+                <th className="px-4 py-2.5 text-right">SSNIT Er (13%)</th>
+                <th className="px-4 py-2.5 text-right">GRA PAYE</th>
+                <th className="px-4 py-2.5 text-right">Net Pay</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {run.items.map((item) => (
+                <tr key={item.employeeId}>
+                  <td className="px-4 py-2.5 font-medium">
+                    {item.fullName} <span className="font-mono text-xs text-muted-foreground">({item.staffNumber})</span>
+                  </td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.gross)}</td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.ssnitEmployee)}</td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.ssnitEmployer)}</td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.paye)}</td>
+                  <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-primary">{formatMoney(item.netPay)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function MyPayslipPage() {
+  const { workspace, user } = useApp();
+  const runs = workspace?.payrollRuns || [];
+  const latestRun = runs[0];
+  const myEmp = workspace?.employees.find((e) => e.userId === user?.id) || workspace?.employees[0];
+  const mySlip = latestRun?.items.find((i) => i.employeeId === myEmp?.id);
+
+  return (
+    <div className="max-w-2xl space-y-5">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">My Payslip</h1>
+          <p className="text-sm text-muted-foreground">Latest monthly earnings and statutory deductions.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="no-print inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium cursor-pointer"
+        >
+          <Printer className="size-3.5" />
+          Print payslip
+        </button>
+      </div>
+
+      {!mySlip ? (
+        <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+          No payslip generated yet.
+        </div>
+      ) : (
+        <div className="rounded-xl border border-border bg-card p-6 space-y-5">
+          <div className="flex justify-between border-b border-border pb-4">
+            <div>
+              <div className="text-xs uppercase tracking-wider text-primary font-semibold">
+                G'GAP Multi-System Payslip
+              </div>
+              <h2 className="text-xl font-semibold mt-1">{mySlip.fullName}</h2>
+              <p className="text-xs text-muted-foreground font-mono">
+                {mySlip.staffNumber} · {myEmp?.jobTitle}
+              </p>
+            </div>
+            <div className="text-right">
+              <div className="text-xs text-muted-foreground">Pay Period</div>
+              <div className="font-semibold">{latestRun.monthLabel}</div>
+            </div>
+          </div>
+
+          <div className="space-y-2 text-sm tabular-nums">
+            <div className="flex justify-between py-1">
+              <span>Basic Salary + Allowances (Gross)</span>
+              <span className="font-medium">{formatMoney(mySlip.gross)}</span>
+            </div>
+            <div className="flex justify-between py-1 text-muted-foreground">
+              <span>SSNIT Employee Contribution (5.5%)</span>
+              <span>-{formatMoney(mySlip.ssnitEmployee)}</span>
+            </div>
+            <div className="flex justify-between py-1 text-muted-foreground">
+              <span>GRA PAYE Income Tax</span>
+              <span>-{formatMoney(mySlip.paye)}</span>
+            </div>
+            <div className="flex justify-between border-t border-border pt-3 text-lg font-bold text-primary">
+              <span>Net Pay</span>
+              <span>{formatMoney(mySlip.netPay)}</span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function PayrollExtrasPage({ mode }: { mode: 'savings' | 'components' | 'loans' | 'journal' }) {
+  const { workspace, activeBusiness } = useApp();
+  const employees = (workspace?.employees || []).filter((e) => e.businessId === activeBusiness?.id);
+  const titles = {
+    savings: 'Employee Savings',
+    components: 'Allowances & Deductions',
+    loans: 'Staff Loans',
+    journal: 'Payroll Journal',
+  };
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">{titles[mode]}</h1>
+        <p className="text-sm text-muted-foreground">Staff welfare, statutory deductions, and payroll ledger postings.</p>
+      </div>
+      {employees.length === 0 ? (
+        <EmptyState
+          icon={BadgeCent}
+          title="No employee payroll records"
+          description="Add staff to the Employees roster to view savings, allowances, loans, and journal postings."
+        />
+      ) : (
+        <div className="rounded-xl border border-border bg-card overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-muted/50 text-xs text-muted-foreground">
+              <tr>
+                <th className="px-4 py-3 text-left">Staff #</th>
+                <th className="px-4 py-3 text-left">Employee</th>
+                <th className="px-4 py-3 text-right">Basic Salary</th>
+                <th className="px-4 py-3 text-right">Allowances</th>
+                <th className="px-4 py-3 text-right">Savings Balance</th>
+                <th className="px-4 py-3 text-right">Loan Balance</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {employees.map((e) => (
+                <tr key={e.id}>
+                  <td className="px-4 py-3 font-mono text-xs">{e.staffNumber}</td>
+                  <td className="px-4 py-3 font-medium">{e.fullName}</td>
+                  <td className="px-4 py-3 text-right tabular-nums">{formatMoney(e.basicSalary)}</td>
+                  <td className="px-4 py-3 text-right tabular-nums">{formatMoney(e.allowances)}</td>
+                  <td className="px-4 py-3 text-right tabular-nums text-primary">{formatMoney(e.savingsBalance)}</td>
+                  <td className="px-4 py-3 text-right tabular-nums">{formatMoney(e.loanBalance)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function RecruitmentAdminPage() {
+  const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
+  const vacancies = workspace?.vacancies || [];
+  const apps = workspace?.jobApplications || [];
+  const [form, setForm] = useState({ title: '', department: '', location: 'Ekumfi Essarkyir', summary: '' });
+  const [deleteTarget, setDeleteTarget] = useState<Vacancy | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function publish(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.createVacancy({ businessId: activeBusiness?.id, ...form });
+      setForm({ title: '', department: '', location: 'Ekumfi Essarkyir', summary: '' });
+      await refreshWorkspace();
+      toast('Vacancy published to public website.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function togglePublish(v: Vacancy) {
+    try {
+      await api.updateVacancy(v.id, { published: !v.published });
+      await refreshWorkspace();
+      toast(v.published ? 'Vacancy unpublished.' : 'Vacancy published.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function confirmDeleteVacancy() {
+    if (!deleteTarget) return;
+    setBusy(true);
+    try {
+      await api.deleteVacancy(deleteTarget.id);
+      setDeleteTarget(null);
+      await refreshWorkspace();
+      toast('Vacancy deleted.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateApp(id: string, status: string) {
+    try {
+      await api.updateJobApplication(id, status);
+      await refreshWorkspace();
+      toast(`Application marked ${status}.`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Recruitment</h1>
+        <p className="text-sm text-muted-foreground">
+          Publish open positions and review public career applications.
+        </p>
+      </div>
+
+      <form onSubmit={publish} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-4">
+        <input
+          required
+          placeholder="Role title"
+          value={form.title}
+          onChange={(e) => setForm({ ...form, title: e.target.value })}
+          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+        />
+        <input
+          placeholder="Department"
+          value={form.department}
+          onChange={(e) => setForm({ ...form, department: e.target.value })}
+          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+        />
+        <input
+          placeholder="Short summary"
+          value={form.summary}
+          onChange={(e) => setForm({ ...form, summary: e.target.value })}
+          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+        />
+        <button
+          type="submit"
+          className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
+        >
+          Publish vacancy
+        </button>
+      </form>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+          <h2 className="font-semibold">Vacancies ({vacancies.length})</h2>
+          {vacancies.length === 0 ? (
+            <EmptyState
+              icon={Briefcase}
+              title="No vacancies posted"
+              description="Use the form above to publish open roles to the public careers portal."
+            />
+          ) : (
+            vacancies.map((v) => (
+              <div
+                key={v.id}
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5 last:border-0 text-sm"
+              >
+                <div>
+                  <div className="font-medium flex items-center gap-2">
+                    <span>{v.title}</span>
+                    <StatusLabel
+                      status={v.published ? 'active' : 'inactive'}
+                      label={v.published ? 'Published' : 'Draft'}
+                    />
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {v.department} · {v.location}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void togglePublish(v)}
+                    className="rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-secondary cursor-pointer"
+                  >
+                    {v.published ? 'Unpublish' : 'Publish'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTarget(v)}
+                    aria-label={`Delete ${v.title}`}
+                    className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+          <h2 className="font-semibold">Applicant submissions ({apps.length})</h2>
+          {apps.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No applicants yet. Applications from /vacancies appear here.
+            </p>
+          ) : (
+            apps.map((a) => (
+              <div key={a.id} className="border-b border-border pb-2.5 last:border-0 text-sm space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">{a.fullName}</span>
+                  <StatusLabel status={a.status} />
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {a.vacancyTitle} · {a.phone}
+                </div>
+                <div className="flex flex-wrap gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void updateApp(a.id, 'shortlisted')}
+                    className="text-xs text-primary underline cursor-pointer"
+                  >
+                    Shortlist
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void updateApp(a.id, 'hired')}
+                    className="text-xs text-primary underline cursor-pointer"
+                  >
+                    Mark hired
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void updateApp(a.id, 'declined')}
+                    className="text-xs text-destructive underline cursor-pointer"
+                  >
+                    Decline
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Vacancy?"
+        message={
+          deleteTarget
+            ? `Remove "${deleteTarget.title}" from the careers directory?`
+            : ''
+        }
+        confirmLabel="Delete Vacancy"
+        busy={busy}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmDeleteVacancy()}
+      />
+    </div>
+  );
+}
+
+export function ApprenticeshipAdminPage() {
+  const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
+  const progs = workspace?.apprenticeshipProgrammes || [];
+  const apps = workspace?.apprenticeshipApplications || [];
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({
+    title: '',
+    description: '',
+    requirements: '',
+    freeSlots: '5',
+    formPrice: '50',
+  });
+  const [editing, setEditing] = useState<ApprenticeshipProgramme | null>(null);
+  const [editForm, setEditForm] = useState({ freeSlots: '0', formPrice: '50', published: true });
+  const [busy, setBusy] = useState(false);
+
+  async function addProgramme(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api.createApprenticeship({
+        businessId: activeBusiness?.id,
+        title: form.title,
+        description: form.description,
+        requirements: form.requirements,
+        freeSlots: Number(form.freeSlots || 0),
+        formPrice: Number(form.formPrice || 0),
+      });
+      setShowAdd(false);
+      setForm({ title: '', description: '', requirements: '', freeSlots: '5', formPrice: '50' });
+      await refreshWorkspace();
+      toast('Apprenticeship programme created.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function startEdit(p: ApprenticeshipProgramme) {
+    setEditing(p);
+    setEditForm({
+      freeSlots: String(p.freeSlots),
+      formPrice: String(p.formPrice),
+      published: p.published,
+    });
+  }
+
+  async function saveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    setBusy(true);
+    try {
+      await api.updateApprenticeship(editing.id, {
+        freeSlots: Number(editForm.freeSlots || 0),
+        formPrice: Number(editForm.formPrice || 0),
+        published: editForm.published,
+      });
+      setEditing(null);
+      await refreshWorkspace();
+      toast('Apprenticeship programme updated.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Apprenticeship Management</h1>
+          <p className="text-sm text-muted-foreground">
+            Training programmes, free form quotas, and trainee applications.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowAdd((v) => !v)}
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Plus className="size-4" />
+          Add Programme
+        </button>
+      </div>
+
+      {showAdd && (
+        <form onSubmit={addProgramme} className="rounded-xl border border-border bg-card p-5 grid gap-3 sm:grid-cols-4">
+          <input
+            required
+            placeholder="Programme title"
+            value={form.title}
+            onChange={(e) => setForm({ ...form, title: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
+          />
+          <input
+            type="number"
+            min="0"
+            placeholder="Free slots"
+            value={form.freeSlots}
+            onChange={(e) => setForm({ ...form, freeSlots: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+          />
+          <input
+            type="number"
+            min="0"
+            placeholder="Paid form (GHS)"
+            value={form.formPrice}
+            onChange={(e) => setForm({ ...form, formPrice: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+          />
+          <input
+            placeholder="Short description"
+            value={form.description}
+            onChange={(e) => setForm({ ...form, description: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-3"
+          />
+          <button
+            type="submit"
+            disabled={busy}
+            className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer disabled:opacity-50"
+          >
+            Publish Programme
+          </button>
+        </form>
+      )}
+
+      {editing && (
+        <form onSubmit={saveEdit} className="rounded-xl border border-primary/40 bg-card p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Edit Programme — {editing.title}</h2>
+            <button
+              type="button"
+              onClick={() => setEditing(null)}
+              className="text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-4 items-end">
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Free Slots Remaining</span>
+              <input
+                type="number"
+                min="0"
+                value={editForm.freeSlots}
+                onChange={(e) => setEditForm({ ...editForm, freeSlots: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Paid Form Fee (GHS)</span>
+              <input
+                type="number"
+                min="0"
+                value={editForm.formPrice}
+                onChange={(e) => setEditForm({ ...editForm, formPrice: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+              />
+            </label>
+            <label className="flex items-center gap-2 h-10 text-sm font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editForm.published}
+                onChange={(e) => setEditForm({ ...editForm, published: e.target.checked })}
+              />
+              <span>Published on website</span>
+            </label>
+            <button
+              type="submit"
+              disabled={busy}
+              className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer disabled:opacity-50"
+            >
+              Save Programme
+            </button>
+          </div>
+        </form>
+      )}
+
+      {progs.length === 0 ? (
+        <EmptyState
+          icon={GraduationCap}
+          title="No apprenticeship programmes"
+          description="Create a training programme to publish slots and receive trainee applications."
+          actionLabel="Add Programme"
+          onAction={() => setShowAdd(true)}
+        />
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {progs.map((p) => (
+            <div key={p.id} className="rounded-xl border border-border bg-card p-5 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-lg font-semibold">{p.title}</h2>
+                  <StatusLabel
+                    status={p.published ? 'active' : 'inactive'}
+                    label={p.published ? 'Published' : 'Hidden'}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => startEdit(p)}
+                  aria-label={`Edit ${p.title}`}
+                  className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground cursor-pointer"
+                >
+                  <Pencil className="size-4" />
+                </button>
+              </div>
+              <p className="text-sm text-muted-foreground">{p.description}</p>
+              <div className="text-xs font-semibold text-primary tabular-nums">
+                {p.freeSlots} free forms remaining · Paid form: {formatMoney(p.formPrice)}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+        <h2 className="font-semibold">Trainee Applications ({apps.length})</h2>
+        {apps.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No trainee forms submitted yet.</p>
+        ) : (
+          apps.map((a) => (
+            <div
+              key={a.id}
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-2 text-sm last:border-0"
+            >
+              <div>
+                <span className="font-semibold">{a.fullName}</span> · {a.phone}
+                <div className="text-xs text-muted-foreground">
+                  {a.programmeTitle} · Code: <span className="font-mono">{a.accessCode}</span>
+                </div>
+              </div>
+              <span className="text-xs text-muted-foreground">{formatDateTime(a.submittedAt)}</span>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function UsersAccessPage() {
+  const { workspace, refreshWorkspace, toast } = useApp();
+  const users = workspace?.users || [];
+  const businesses = workspace?.businesses || [];
+  const [pendingAction, setPendingAction] = useState<{
+    kind: 'toggle_active' | 'promote_ceo';
+    userId: string;
+    fullName: string;
+    nextActive?: boolean;
+  } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function updateRole(id: string, fullName: string, role: UserRoleCode) {
+    if (role === 'ceo') {
+      setPendingAction({ kind: 'promote_ceo', userId: id, fullName });
+      return;
+    }
+    try {
+      await api.updateUserAccess(id, { role });
+      await refreshWorkspace();
+      toast('User role updated.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function updateBusinessAssignment(id: string, businessId: string) {
+    try {
+      await api.updateUserAccess(id, { businessId: businessId || null });
+      await refreshWorkspace();
+      toast('Business assignment updated.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function confirmPendingAction() {
+    if (!pendingAction) return;
+    setBusy(true);
+    try {
+      if (pendingAction.kind === 'promote_ceo') {
+        await api.updateUserAccess(pendingAction.userId, { role: 'ceo' });
+        toast(`${pendingAction.fullName} promoted to CEO / Administrator.`);
+      } else {
+        await api.updateUserAccess(pendingAction.userId, { active: pendingAction.nextActive });
+        toast(pendingAction.nextActive ? 'User activated.' : 'User suspended.');
+      }
+      setPendingAction(null);
+      await refreshWorkspace();
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+          <Users className="size-6 text-primary" />
+          People &amp; Access
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Manage staff accounts, roles, and business assignments.
+        </p>
+      </div>
+      <div className="rounded-xl border border-border bg-card overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted/50 text-xs text-muted-foreground">
+            <tr>
+              <th className="px-4 py-3 text-left">Name</th>
+              <th className="px-4 py-3 text-left">Email</th>
+              <th className="px-4 py-3 text-left">Role</th>
+              <th className="px-4 py-3 text-left">Business</th>
+              <th className="px-4 py-3 text-left">Status</th>
+              <th className="px-4 py-3 text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {users.map((u) => (
+              <tr key={u.id}>
+                <td className="px-4 py-3 font-semibold">{u.fullName}</td>
+                <td className="px-4 py-3 text-muted-foreground">{u.email}</td>
+                <td className="px-4 py-3">
+                  <select
+                    aria-label={`Role for ${u.fullName}`}
+                    value={u.role}
+                    onChange={(e) => void updateRole(u.id, u.fullName, e.target.value as UserRoleCode)}
+                    className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                  >
+                    {Object.entries(ROLE_LABELS).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td className="px-4 py-3">
+                  <select
+                    aria-label={`Business assignment for ${u.fullName}`}
+                    value={u.businessId || ''}
+                    onChange={(e) => void updateBusinessAssignment(u.id, e.target.value)}
+                    className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                  >
+                    <option value="">All businesses</option>
+                    {businesses.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td className="px-4 py-3">
+                  <StatusLabel
+                    status={u.active ? 'active' : 'suspended'}
+                    label={u.active ? 'Active' : 'Suspended'}
+                  />
+                </td>
+                <td className="px-4 py-3 text-right whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingAction({
+                        kind: 'toggle_active',
+                        userId: u.id,
+                        fullName: u.fullName,
+                        nextActive: !u.active,
+                      })
+                    }
+                    className={`text-xs font-medium underline cursor-pointer ${
+                      u.active ? 'text-destructive' : 'text-primary'
+                    }`}
+                  >
+                    {u.active ? 'Suspend' : 'Activate'}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingAction)}
+        title={
+          pendingAction?.kind === 'promote_ceo'
+            ? 'Grant CEO / Administrator Privileges?'
+            : pendingAction?.nextActive
+            ? 'Reactivate User Account?'
+            : 'Suspend User Account?'
+        }
+        tone={pendingAction?.kind === 'toggle_active' && !pendingAction.nextActive ? 'danger' : 'primary'}
+        message={
+          pendingAction?.kind === 'promote_ceo'
+            ? `Promote ${pendingAction.fullName} to CEO / Administrator with full cross-subsidiary, payroll, and backup privileges?`
+            : pendingAction?.nextActive
+            ? `Restore portal login access for ${pendingAction?.fullName}?`
+            : `Suspend ${pendingAction?.fullName}? They will immediately lose portal login access until reactivated.`
+        }
+        confirmLabel={
+          pendingAction?.kind === 'promote_ceo'
+            ? 'Promote to CEO'
+            : pendingAction?.nextActive
+            ? 'Activate User'
+            : 'Suspend User'
+        }
+        busy={busy}
+        onCancel={() => setPendingAction(null)}
+        onConfirm={() => void confirmPendingAction()}
+      />
+    </div>
+  );
+}
+
+export function GlobalSettingsPage() {
+  const { workspace, user, refreshWorkspace, refreshPublic, toast } = useApp();
+  const s = workspace?.settings;
+  const [form, setForm] = useState({
+    groupName: s?.groupName || "G'GAP Multi-System",
+    heroEyebrow: s?.heroEyebrow || "Welcome to G'GAP",
+    heroIntro: s?.heroIntro || '',
+    sharedPurpose: s?.sharedPurpose || 'Customer satisfaction. Our priority.',
+    phone: s?.phone || '0556804408',
+    email: s?.email || 'godsentbuz@gmail.com',
+    address: s?.address || '',
+    ghanaPostGps: s?.ghanaPostGps || 'CF-1003-1003',
+  });
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreCandidate, setRestoreCandidate] = useState<Record<string, unknown> | null>(null);
+  const [restoreFileName, setRestoreFileName] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.updateGlobalSettings(form);
+      await Promise.all([refreshWorkspace(), refreshPublic()]);
+      toast('Global settings & public website updated.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleDownloadBackup() {
+    setBackupBusy(true);
+    try {
+      const snapshot = await api.downloadBackup();
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ggap-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast('Full workspace JSON backup downloaded.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      setRestoreFileName(file.name);
+      setRestoreCandidate(parsed);
+    } catch {
+      toast('Selected file is not valid JSON.', 'error');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  async function confirmRestore() {
+    if (!restoreCandidate) return;
+    setBackupBusy(true);
+    try {
+      const res = await api.restoreBackup(restoreCandidate);
+      setRestoreCandidate(null);
+      setRestoreFileName('');
+      await Promise.all([refreshWorkspace(), refreshPublic()]);
+      toast(`Workspace restored (${res.businesses} businesses).`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  return (
+    <div className="max-w-2xl space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Global Settings</h1>
+        <p className="text-sm text-muted-foreground">
+          Configure group identity and public corporate website copy.
+        </p>
+      </div>
+      <form onSubmit={save} className="rounded-xl border border-border bg-card p-6 space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Group Name</span>
+            <input
+              value={form.groupName}
+              onChange={(e) => setForm({ ...form, groupName: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3"
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Shared Purpose</span>
+            <input
+              value={form.sharedPurpose}
+              onChange={(e) => setForm({ ...form, sharedPurpose: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3"
+            />
+          </label>
+        </div>
+        <label className="block space-y-1 text-sm">
+          <span className="font-medium">Public Hero Intro</span>
+          <textarea
+            rows={2}
+            value={form.heroIntro}
+            onChange={(e) => setForm({ ...form, heroIntro: e.target.value })}
+            className="w-full rounded-md border border-input bg-background p-3"
+          />
+        </label>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Phone</span>
+            <input
+              value={form.phone}
+              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3"
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Email</span>
+            <input
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3"
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Ghana Post GPS</span>
+            <input
+              value={form.ghanaPostGps}
+              onChange={(e) => setForm({ ...form, ghanaPostGps: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 font-mono"
+            />
+          </label>
+        </div>
+        <button
+          type="submit"
+          className="min-h-[40px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer"
+        >
+          Save settings
+        </button>
+      </form>
+
+      {user?.role === 'ceo' && (
+        <div className="rounded-xl border border-border bg-card p-6 space-y-4">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="size-5 text-primary mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-base font-semibold">Workspace Backup &amp; Restore (CEO Only)</h2>
+              <p className="text-xs text-muted-foreground">
+                Export an offline JSON snapshot of all businesses, accounts, ledgers, staff, and invoices, or restore from a saved snapshot.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={backupBusy}
+              onClick={() => void handleDownloadBackup()}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-md border border-border bg-background px-4 text-sm font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <Download className="size-4" />
+              Download JSON Backup
+            </button>
+
+            <label className="inline-flex min-h-[40px] items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 whitespace-nowrap shrink-0 cursor-pointer">
+              <Upload className="size-4" />
+              <span>Restore from JSON File</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => void handleFileSelected(e)}
+                className="sr-only"
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(restoreCandidate)}
+        title="Restore Full Workspace Backup?"
+        message={`Restore workspace state from "${restoreFileName}"? This overwrites current live businesses, ledgers, invoices, and user accounts with the snapshot contents.`}
+        confirmLabel="Restore Snapshot"
+        busy={backupBusy}
+        onCancel={() => {
+          setRestoreCandidate(null);
+          setRestoreFileName('');
+        }}
+        onConfirm={() => void confirmRestore()}
+      />
+    </div>
+  );
+}
+
+export function ProfilePage() {
+  const { user, refreshWorkspace, toast } = useApp();
+  const [form, setForm] = useState({
+    fullName: user?.fullName || '',
+    phone: user?.phone || '',
+    region: user?.region || 'Central',
+    district: user?.district || 'Ekumfi',
+    ghanaPostGps: user?.ghanaPostGps || '',
+    payoutMethod: user?.payoutMethod || 'momo',
+    momoNetwork: user?.momoNetwork || 'MTN',
+    momoNumber: user?.momoNumber || '',
+    bankName: user?.bankName || '',
+    bankAccount: user?.bankAccount || '',
+    newPassword: '',
+  });
+  const [saving, setSaving] = useState(false);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api.updateProfile(form);
+      setForm((f) => ({ ...f, newPassword: '' }));
+      await refreshWorkspace();
+      toast('Profile updated.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="max-w-2xl space-y-5">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">My Profile</h1>
+        <p className="text-sm text-muted-foreground">
+          {user?.email} · {user ? ROLE_LABELS[user.role] : ''}
+        </p>
+      </div>
+      <form onSubmit={save} className="rounded-xl border border-border bg-card p-6 space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Full name</span>
+            <input
+              value={form.fullName}
+              onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3"
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Phone</span>
+            <input
+              value={form.phone}
+              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3"
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Region</span>
+            <input
+              value={form.region}
+              onChange={(e) => setForm({ ...form, region: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3"
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Ghana Post GPS</span>
+            <input
+              value={form.ghanaPostGps}
+              onChange={(e) => setForm({ ...form, ghanaPostGps: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 font-mono"
+            />
+          </label>
+        </div>
+
+        <div className="border-t border-border pt-4 grid gap-4 sm:grid-cols-3">
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Payout method</span>
+            <select
+              value={form.payoutMethod}
+              onChange={(e) => setForm({ ...form, payoutMethod: e.target.value as 'momo' | 'bank' })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3"
+            >
+              <option value="momo">Mobile Money</option>
+              <option value="bank">Bank Account</option>
+            </select>
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">MoMo Network</span>
+            <input
+              value={form.momoNetwork}
+              onChange={(e) => setForm({ ...form, momoNetwork: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3"
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">MoMo Number</span>
+            <input
+              value={form.momoNumber}
+              onChange={(e) => setForm({ ...form, momoNumber: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 font-mono"
+            />
+          </label>
+        </div>
+
+        <div className="border-t border-border pt-4 grid gap-4 sm:grid-cols-2">
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Bank Name</span>
+            <input
+              value={form.bankName}
+              onChange={(e) => setForm({ ...form, bankName: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3"
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Bank Account Number</span>
+            <input
+              value={form.bankAccount}
+              onChange={(e) => setForm({ ...form, bankAccount: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 font-mono"
+            />
+          </label>
+        </div>
+
+        <label className="block space-y-1 text-sm border-t border-border pt-4">
+          <span className="font-medium">New password (optional)</span>
+          <input
+            type="password"
+            placeholder="Leave blank to keep current password"
+            value={form.newPassword}
+            onChange={(e) => setForm({ ...form, newPassword: e.target.value })}
+            className="h-10 w-full rounded-md border border-input bg-background px-3"
+          />
+        </label>
+
+        <button
+          type="submit"
+          disabled={saving}
+          className="min-h-[40px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer"
+        >
+          {saving ? 'Saving...' : 'Save profile'}
+        </button>
+      </form>
+    </div>
+  );
+}

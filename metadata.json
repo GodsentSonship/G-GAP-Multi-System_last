@@ -1,0 +1,6 @@
+{
+  "name": "G'GAP Multi-System",
+  "description": "Multi-business management platform for Ghanaian enterprises — corporate portal, sales, invoicing, printing press operations, finance, inventory, and payroll.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

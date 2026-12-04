@@ -1,0 +1,1141 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BookOpenCheck,
+  CalendarCheck,
+  CheckCircle2,
+  Clock,
+  CloudOff,
+  Copy,
+  ExternalLink,
+  FileSignature,
+  Gift,
+  Landmark,
+  RefreshCw,
+  Smartphone,
+  Trash2,
+  UserCheck,
+  Wallet,
+  Wifi,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { api } from '../lib/api';
+import { exportCsv, formatDate, formatDateTime, formatMoney } from '../lib/format';
+import { readOutbox, removeOutboxItem, writeOutbox, type OutboxItem } from '../lib/outbox';
+
+export function LiquidityPage() {
+  const { workspace, activeBusiness, navigate } = useApp();
+  const businesses = workspace?.businesses || [];
+  const allAccounts = workspace?.moneyAccounts || [];
+  const bizAccounts = allAccounts.filter((a) => a.businessId === activeBusiness?.id);
+
+  const groupTotal = allAccounts.reduce((s, a) => s + a.balance, 0);
+  const bizTotal = bizAccounts.reduce((s, a) => s + a.balance, 0);
+  const byKind = useMemo(() => {
+    const sums = { cash: 0, momo: 0, bank: 0 };
+    for (const a of allAccounts) {
+      sums[a.kind] += a.balance;
+    }
+    return sums;
+  }, [allAccounts]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <Landmark className="size-6 text-primary" />
+            Cash &amp; Liquidity Position
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Live cash desk, Mobile Money wallet, and bank treasury across G&apos;GAP subsidiaries.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('/finance/closing')}
+          className="min-h-[40px] rounded-md border border-border bg-card px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+        >
+          Daily closing sheet →
+        </button>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-primary/25 bg-primary/5 p-5">
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Group Liquidity</div>
+          <div className="mt-1 text-2xl font-bold text-primary tabular-nums">{formatMoney(groupTotal)}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">{allAccounts.length} accounts</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            {activeBusiness?.name || 'Active business'}
+          </div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(bizTotal, activeBusiness?.currency)}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">{bizAccounts.length} local accounts</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Mobile Money Float</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(byKind.momo)}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">MTN / Telecel / AT</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Cash + Bank Vault</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(byKind.cash + byKind.bank)}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">
+            Cash {formatMoney(byKind.cash)} · Bank {formatMoney(byKind.bank)}
+          </div>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-border bg-card overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted/50 text-xs text-muted-foreground">
+            <tr>
+              <th className="px-4 py-3 text-left font-medium">Business</th>
+              <th className="px-4 py-3 text-left font-medium">Account Name</th>
+              <th className="px-4 py-3 text-left font-medium">Provider / Kind</th>
+              <th className="px-4 py-3 text-left font-medium">Account #</th>
+              <th className="px-4 py-3 text-right font-medium">Available Balance</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {allAccounts.map((acc) => {
+              const biz = businesses.find((b) => b.id === acc.businessId);
+              return (
+                <tr key={acc.id} className={acc.businessId === activeBusiness?.id ? 'bg-primary/5' : ''}>
+                  <td className="px-4 py-3 font-medium">{biz?.name || 'Group'}</td>
+                  <td className="px-4 py-3">{acc.name}</td>
+                  <td className="px-4 py-3 text-xs text-muted-foreground uppercase">
+                    {acc.provider} · {acc.kind}
+                  </td>
+                  <td className="px-4 py-3 font-mono text-xs">{acc.accountNumber}</td>
+                  <td className="px-4 py-3 text-right font-semibold tabular-nums text-primary">
+                    {formatMoney(acc.balance, biz?.currency)}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export function MomoReportPage() {
+  const { workspace, activeBusiness, navigate } = useApp();
+  const bizId = activeBusiness?.id || '';
+  const balances = (workspace?.momoBalances || []).filter((m) => m.businessId === bizId);
+  const journal = (workspace?.momoJournal || []).filter((j) => j.businessId === bizId);
+
+  const totalCommission =
+    balances.reduce((s, b) => s + b.commissionEarned, 0) +
+    journal.filter((j) => j.category === 'commission').reduce((s, j) => s + j.amount, 0);
+  const capitalAdded = journal
+    .filter((j) => j.category === 'starting_capital' || j.category === 'added_capital')
+    .reduce((s, j) => s + j.amount, 0);
+  const latestClosing = balances[0] ? balances[0].closingCash + balances[0].closingFloat : 0;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <Smartphone className="size-6 text-primary" />
+            MoMo Operations &amp; Commission Report
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Float velocity, commissions earned, and capital movements for {activeBusiness?.name}.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/finance/journal')}
+            className="min-h-[40px] rounded-md border border-border bg-card px-3.5 text-xs font-medium hover:bg-secondary cursor-pointer"
+          >
+            Open MoMo Journal
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              exportCsv(
+                'ggap-momo-report.csv',
+                ['Date', 'Network', 'Opening Cash', 'Opening Float', 'Closing Cash', 'Closing Float', 'Commission'],
+                balances.map((b) => [
+                  b.date,
+                  b.network,
+                  b.openingCash,
+                  b.openingFloat,
+                  b.closingCash,
+                  b.closingFloat,
+                  b.commissionEarned,
+                ])
+              )
+            }
+            className="min-h-[40px] rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground cursor-pointer"
+          >
+            Export CSV
+          </button>
+        </div>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="text-xs text-muted-foreground">Total Commissions Earned</div>
+          <div className="mt-1 text-2xl font-bold text-primary tabular-nums">{formatMoney(totalCommission)}</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="text-xs text-muted-foreground">Capital Deployed (Journal)</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(capitalAdded)}</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="text-xs text-muted-foreground">Latest EOD Cash + Float</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(latestClosing)}</div>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-border bg-card overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted/50 text-xs text-muted-foreground">
+            <tr>
+              <th className="px-4 py-3 text-left">Date</th>
+              <th className="px-4 py-3 text-left">Network</th>
+              <th className="px-4 py-3 text-right">Opening (Cash + Float)</th>
+              <th className="px-4 py-3 text-right">Closing (Cash + Float)</th>
+              <th className="px-4 py-3 text-right">Commission</th>
+              <th className="px-4 py-3 text-left">Teller</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {balances.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">
+                  No Mobile Money daily reconciliations logged for this business yet.
+                </td>
+              </tr>
+            ) : (
+              balances.map((b) => (
+                <tr key={b.id}>
+                  <td className="px-4 py-3">{b.date}</td>
+                  <td className="px-4 py-3 font-medium">{b.network}</td>
+                  <td className="px-4 py-3 text-right tabular-nums">{formatMoney(b.openingCash + b.openingFloat)}</td>
+                  <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                    {formatMoney(b.closingCash + b.closingFloat)}
+                  </td>
+                  <td className="px-4 py-3 text-right font-semibold text-primary tabular-nums">
+                    {formatMoney(b.commissionEarned)}
+                  </td>
+                  <td className="px-4 py-3 text-muted-foreground">{b.recordedBy}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+const MOMO_CATEGORY_LABELS: Record<string, string> = {
+  starting_capital: 'Starting Capital',
+  added_capital: 'Added Capital',
+  cash_in: 'Cash-In Deposit',
+  cash_out: 'Cash-Out Withdrawal',
+  send_amount: 'Float Transfer Sent',
+  credit_amount: 'Airtime / Credit Top-Up',
+  commission: 'Commission Earned',
+  charge: 'Network / Bank Charge',
+  other_income: 'Other Income',
+};
+
+export function JournalPage() {
+  const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
+  const bizId = activeBusiness?.id || '';
+  const accounts = (workspace?.ledgerAccounts || []).filter((a) => a.businessId === bizId);
+  const momoEntries = (workspace?.momoJournal || []).filter((m) => m.businessId === bizId);
+  const glEntries = (workspace?.journalEntries || []).filter((j) => j.businessId === bizId);
+
+  const [tab, setTab] = useState<'momo' | 'general'>(
+    activeBusiness?.industry === 'mobile_money_services' ? 'momo' : 'general'
+  );
+  const [mj, setMj] = useState({
+    category: 'cash_in',
+    network: 'MTN MoMo',
+    amount: '',
+    description: '',
+  });
+  const [je, setJe] = useState({
+    debitAccount: accounts[0] ? `${accounts[0].code} ${accounts[0].name}` : '1000 Cash on hand',
+    creditAccount: accounts[2] ? `${accounts[2].code} ${accounts[2].name}` : '4000 Sales revenue',
+    amount: '',
+    memo: '',
+  });
+
+  async function saveMomoJournal(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.createMomoJournal({ businessId: bizId, ...mj, amount: Number(mj.amount || 0) });
+      setMj({ category: 'cash_in', network: 'MTN MoMo', amount: '', description: '' });
+      await refreshWorkspace();
+      toast('MoMo journal entry posted.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function saveGeneralJournal(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.createJournalEntry({ businessId: bizId, ...je, amount: Number(je.amount || 0) });
+      setJe((prev) => ({ ...prev, amount: '', memo: '' }));
+      await refreshWorkspace();
+      toast('General journal voucher posted.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+          <BookOpenCheck className="size-6 text-primary" />
+          MoMo &amp; General Journals
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Record Mobile Money capital/float movements and double-entry accounting vouchers for {activeBusiness?.name}.
+        </p>
+      </div>
+
+      <div className="flex gap-1 border-b border-border">
+        <button
+          type="button"
+          onClick={() => setTab('general')}
+          className={`px-4 py-2.5 text-sm font-medium border-b-2 cursor-pointer ${
+            tab === 'general' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'
+          }`}
+        >
+          Double-Entry General Journal ({glEntries.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('momo')}
+          className={`px-4 py-2.5 text-sm font-medium border-b-2 cursor-pointer ${
+            tab === 'momo' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'
+          }`}
+        >
+          MoMo Capital &amp; Float Journal ({momoEntries.length})
+        </button>
+      </div>
+
+      {tab === 'general' ? (
+        <div className="space-y-5">
+          <form onSubmit={saveGeneralJournal} className="rounded-xl border border-border bg-card p-5 grid gap-3 sm:grid-cols-5 items-end">
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Debit Account</span>
+              <select
+                value={je.debitAccount}
+                onChange={(e) => setJe({ ...je, debitAccount: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm"
+              >
+                {accounts.map((a) => (
+                  <option key={a.id} value={`${a.code} ${a.name}`}>
+                    {a.code} {a.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Credit Account</span>
+              <select
+                value={je.creditAccount}
+                onChange={(e) => setJe({ ...je, creditAccount: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm"
+              >
+                {accounts.map((a) => (
+                  <option key={a.id} value={`${a.code} ${a.name}`}>
+                    {a.code} {a.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Amount (GHS)</span>
+              <input
+                required
+                type="number"
+                step="0.01"
+                value={je.amount}
+                onChange={(e) => setJe({ ...je, amount: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Narration / Memo</span>
+              <input
+                required
+                placeholder="e.g. Owner cash injection"
+                value={je.memo}
+                onChange={(e) => setJe({ ...je, memo: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              />
+            </label>
+            <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
+              Post voucher
+            </button>
+          </form>
+
+          <div className="rounded-xl border border-border bg-card overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/50 text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-3 text-left">Voucher #</th>
+                  <th className="px-4 py-3 text-left">Date</th>
+                  <th className="px-4 py-3 text-left">Debit</th>
+                  <th className="px-4 py-3 text-left">Credit</th>
+                  <th className="px-4 py-3 text-left">Memo</th>
+                  <th className="px-4 py-3 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {glEntries.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">
+                      No manual journal entries posted yet.
+                    </td>
+                  </tr>
+                ) : (
+                  glEntries.map((entry) => (
+                    <tr key={entry.id}>
+                      <td className="px-4 py-3 font-mono font-medium text-primary">{entry.entryNo}</td>
+                      <td className="px-4 py-3 text-muted-foreground">{entry.entryDate}</td>
+                      <td className="px-4 py-3">{entry.debitAccount}</td>
+                      <td className="px-4 py-3">{entry.creditAccount}</td>
+                      <td className="px-4 py-3 text-muted-foreground">{entry.memo}</td>
+                      <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                        {formatMoney(entry.amount, activeBusiness?.currency)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <form onSubmit={saveMomoJournal} className="rounded-xl border border-border bg-card p-5 grid gap-3 sm:grid-cols-5 items-end">
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Category</span>
+              <select
+                value={mj.category}
+                onChange={(e) => setMj({ ...mj, category: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm"
+              >
+                {Object.entries(MOMO_CATEGORY_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Network / Vault</span>
+              <select
+                value={mj.network}
+                onChange={(e) => setMj({ ...mj, network: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm"
+              >
+                <option>MTN MoMo</option>
+                <option>Telecel Cash</option>
+                <option>AT Money</option>
+                <option>Cash Vault</option>
+              </select>
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Amount (GHS)</span>
+              <input
+                required
+                type="number"
+                step="0.01"
+                value={mj.amount}
+                onChange={(e) => setMj({ ...mj, amount: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Notes</span>
+              <input
+                required
+                placeholder="Morning float allocation"
+                value={mj.description}
+                onChange={(e) => setMj({ ...mj, description: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              />
+            </label>
+            <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
+              Log MoMo entry
+            </button>
+          </form>
+
+          <div className="rounded-xl border border-border bg-card overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/50 text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-3 text-left">Entry #</th>
+                  <th className="px-4 py-3 text-left">Date</th>
+                  <th className="px-4 py-3 text-left">Category</th>
+                  <th className="px-4 py-3 text-left">Network</th>
+                  <th className="px-4 py-3 text-left">Description</th>
+                  <th className="px-4 py-3 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {momoEntries.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">
+                      No MoMo journal movements recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  momoEntries.map((entry) => (
+                    <tr key={entry.id}>
+                      <td className="px-4 py-3 font-mono text-primary font-medium">{entry.entryNo}</td>
+                      <td className="px-4 py-3 text-muted-foreground">{entry.entryDate}</td>
+                      <td className="px-4 py-3">{MOMO_CATEGORY_LABELS[entry.category] || entry.category}</td>
+                      <td className="px-4 py-3 font-medium">{entry.network}</td>
+                      <td className="px-4 py-3 text-muted-foreground">{entry.description}</td>
+                      <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                        {formatMoney(entry.amount)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function HrCentrePage() {
+  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const bizId = activeBusiness?.id || '';
+  const employees = (workspace?.employees || []).filter((e) => e.businessId === bizId);
+  const attendance = (workspace?.attendanceRecords || []).filter((a) => a.businessId === bizId);
+  const leaveRequests = (workspace?.leaveRequests || []).filter((l) => l.businessId === bizId);
+  const letters = (workspace?.hrLetters || []).filter((l) => l.businessId === bizId);
+  const resignations = (workspace?.resignations || []).filter((r) => r.businessId === bizId);
+
+  const [tab, setTab] = useState<'attendance' | 'leave' | 'letters' | 'resignations'>('attendance');
+  const [attForm, setAttForm] = useState({ employeeId: employees[0]?.id || '', checkIn: '08:00', checkOut: '17:00', status: 'present' });
+  const [leaveForm, setLeaveForm] = useState({ employeeId: employees[0]?.id || '', leaveType: 'Annual', startDate: '', endDate: '', reason: '' });
+  const [letterForm, setLetterForm] = useState({
+    letterType: 'offer',
+    recipientName: '',
+    recipientPhone: '',
+    recipientEmail: '',
+    roleTitle: '',
+    salaryGhs: '650',
+    body: "We are pleased to offer you an appointment with G'GAP Multi-System at Ekumfi Essarkyir. Please review and accept below.",
+  });
+  const [resForm, setResForm] = useState({ employeeId: employees[0]?.id || '', lastWorkingDay: '', reason: '' });
+
+  async function submitAttendance(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.recordAttendance({ businessId: bizId, ...attForm, employeeId: attForm.employeeId || employees[0]?.id });
+      await refreshWorkspace();
+      toast('Attendance logged.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function submitLeave(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.createLeaveRequest({ businessId: bizId, ...leaveForm, employeeId: leaveForm.employeeId || employees[0]?.id });
+      setLeaveForm((f) => ({ ...f, reason: '' }));
+      await refreshWorkspace();
+      toast('Leave request logged.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function decideLeave(id: string, status: 'approved' | 'declined') {
+    try {
+      await api.updateLeaveStatus(id, status);
+      await refreshWorkspace();
+      toast(`Leave ${status}.`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function issueLetter(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const created = await api.createHrLetter({
+        businessId: bizId,
+        ...letterForm,
+        salaryGhs: Number(letterForm.salaryGhs || 0),
+      });
+      setLetterForm((f) => ({ ...f, recipientName: '', recipientPhone: '', recipientEmail: '', roleTitle: '' }));
+      await refreshWorkspace();
+      toast(`HR letter issued (token: ${created.token}).`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function submitResignation(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await api.createResignation({ businessId: bizId, ...resForm, employeeId: resForm.employeeId || employees[0]?.id });
+      setResForm((f) => ({ ...f, reason: '' }));
+      await refreshWorkspace();
+      toast('Resignation notice recorded.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+          <UserCheck className="size-6 text-primary" />
+          HR Operations Centre
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Daily staff attendance, leave approvals, digital offer/appointment letters, and exits.
+        </p>
+      </div>
+
+      <div className="flex gap-1 overflow-x-auto border-b border-border">
+        {[
+          { id: 'attendance', label: `Attendance (${attendance.length})` },
+          { id: 'leave', label: `Leave Requests (${leaveRequests.length})` },
+          { id: 'letters', label: `Letters & Offers (${letters.length})` },
+          { id: 'resignations', label: `Resignations (${resignations.length})` },
+        ].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id as typeof tab)}
+            className={`whitespace-nowrap px-4 py-2.5 text-sm font-medium border-b-2 cursor-pointer ${
+              tab === t.id ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'attendance' && (
+        <div className="space-y-5">
+          <form onSubmit={submitAttendance} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-5 items-end">
+            <label className="block space-y-1 text-xs font-medium sm:col-span-2">
+              <span>Employee</span>
+              <select
+                value={attForm.employeeId}
+                onChange={(e) => setAttForm({ ...attForm, employeeId: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              >
+                {employees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.fullName}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Check-in</span>
+              <input
+                type="time"
+                value={attForm.checkIn}
+                onChange={(e) => setAttForm({ ...attForm, checkIn: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              />
+            </label>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Status</span>
+              <select
+                value={attForm.status}
+                onChange={(e) => setAttForm({ ...attForm, status: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              >
+                <option value="present">Present</option>
+                <option value="late">Late</option>
+                <option value="absent">Absent</option>
+                <option value="on_leave">On Leave</option>
+              </select>
+            </label>
+            <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
+              Clock staff
+            </button>
+          </form>
+
+          <div className="rounded-xl border border-border bg-card overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/50 text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-3 text-left">Date</th>
+                  <th className="px-4 py-3 text-left">Employee</th>
+                  <th className="px-4 py-3 text-left">Check-in</th>
+                  <th className="px-4 py-3 text-left">Check-out</th>
+                  <th className="px-4 py-3 text-left">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {attendance.map((a) => (
+                  <tr key={a.id}>
+                    <td className="px-4 py-3">{a.date}</td>
+                    <td className="px-4 py-3 font-medium">{a.employeeName}</td>
+                    <td className="px-4 py-3 font-mono text-xs">{a.checkIn}</td>
+                    <td className="px-4 py-3 font-mono text-xs">{a.checkOut || '—'}</td>
+                    <td className="px-4 py-3 capitalize font-medium text-primary">{a.status.replace('_', ' ')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'leave' && (
+        <div className="space-y-5">
+          <form onSubmit={submitLeave} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-5 items-end">
+            <select
+              value={leaveForm.employeeId}
+              onChange={(e) => setLeaveForm({ ...leaveForm, employeeId: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              {employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.fullName}
+                </option>
+              ))}
+            </select>
+            <select
+              value={leaveForm.leaveType}
+              onChange={(e) => setLeaveForm({ ...leaveForm, leaveType: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option>Annual</option>
+              <option>Sick</option>
+              <option>Maternity</option>
+              <option>Compassionate</option>
+              <option>Unpaid</option>
+            </select>
+            <input
+              type="date"
+              required
+              value={leaveForm.startDate}
+              onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              placeholder="Reason"
+              value={leaveForm.reason}
+              onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
+              Submit leave
+            </button>
+          </form>
+
+          <div className="space-y-3">
+            {leaveRequests.map((l) => (
+              <div key={l.id} className="rounded-xl border border-border bg-card p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
+                <div>
+                  <div className="font-semibold">
+                    {l.employeeName} · <span className="text-primary">{l.leaveType}</span>
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {formatDate(l.startDate)} → {formatDate(l.endDate)} · {l.reason || 'No notes'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold capitalize">{l.status}</span>
+                  {l.status === 'pending' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void decideLeave(l.id, 'approved')}
+                        className="rounded border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary cursor-pointer"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void decideLeave(l.id, 'declined')}
+                        className="rounded border border-destructive/40 px-3 py-1.5 text-xs font-medium text-destructive cursor-pointer"
+                      >
+                        Decline
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'letters' && (
+        <div className="space-y-5">
+          <form onSubmit={issueLetter} className="rounded-xl border border-border bg-card p-5 space-y-4">
+            <h2 className="text-base font-semibold flex items-center gap-2">
+              <FileSignature className="size-4 text-primary" />
+              Issue Offer / Appointment Letter (Generates Shareable /offer/:token Link)
+            </h2>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <select
+                value={letterForm.letterType}
+                onChange={(e) => setLetterForm({ ...letterForm, letterType: e.target.value })}
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+              >
+                <option value="offer">Offer of Employment</option>
+                <option value="appointment">Letter of Appointment</option>
+                <option value="appraisal">Appraisal Notice</option>
+                <option value="warning">Warning Letter</option>
+              </select>
+              <input
+                required
+                placeholder="Recipient full name"
+                value={letterForm.recipientName}
+                onChange={(e) => setLetterForm({ ...letterForm, recipientName: e.target.value })}
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+              />
+              <input
+                required
+                placeholder="Role title"
+                value={letterForm.roleTitle}
+                onChange={(e) => setLetterForm({ ...letterForm, roleTitle: e.target.value })}
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+              />
+              <input
+                type="number"
+                placeholder="Monthly Salary (GHS)"
+                value={letterForm.salaryGhs}
+                onChange={(e) => setLetterForm({ ...letterForm, salaryGhs: e.target.value })}
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+              />
+            </div>
+            <textarea
+              rows={3}
+              value={letterForm.body}
+              onChange={(e) => setLetterForm({ ...letterForm, body: e.target.value })}
+              className="w-full rounded-md border border-input bg-background p-3 text-sm"
+            />
+            <button type="submit" className="min-h-[40px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer">
+              Issue shareable letter
+            </button>
+          </form>
+
+          <div className="space-y-3">
+            {letters.map((l) => (
+              <div key={l.id} className="rounded-xl border border-border bg-card p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
+                <div>
+                  <div className="font-semibold">
+                    {l.recipientName} · <span className="capitalize text-primary">{l.letterType}</span> ({l.roleTitle})
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    Status: <span className="capitalize font-medium">{l.status}</span> · Starting {formatMoney(l.salaryGhs)} / month
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/offer/${l.token}`)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+                  >
+                    <ExternalLink className="size-3.5" />
+                    Open public offer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(`${window.location.origin}/offer/${l.token}`);
+                      toast('Offer link copied.');
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-border px-3 text-xs cursor-pointer"
+                  >
+                    <Copy className="size-3.5" />
+                    Copy link
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'resignations' && (
+        <div className="space-y-5">
+          <form onSubmit={submitResignation} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-4 items-end">
+            <select
+              value={resForm.employeeId}
+              onChange={(e) => setResForm({ ...resForm, employeeId: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              {employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.fullName}
+                </option>
+              ))}
+            </select>
+            <input
+              type="date"
+              required
+              value={resForm.lastWorkingDay}
+              onChange={(e) => setResForm({ ...resForm, lastWorkingDay: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              placeholder="Exit reason / handover note"
+              value={resForm.reason}
+              onChange={(e) => setResForm({ ...resForm, reason: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
+              Log notice
+            </button>
+          </form>
+
+          <div className="space-y-3">
+            {resignations.length === 0 ? (
+              <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+                No staff resignations recorded.
+              </div>
+            ) : (
+              resignations.map((r) => (
+                <div key={r.id} className="rounded-xl border border-border bg-card p-4 flex flex-wrap justify-between gap-2 text-sm">
+                  <div>
+                    <div className="font-semibold">{r.employeeName}</div>
+                    <div className="text-xs text-muted-foreground">
+                      Notice {r.noticeDate} · Last day {r.lastWorkingDay} · {r.reason}
+                    </div>
+                  </div>
+                  <span className="text-xs font-medium capitalize text-primary">{r.status}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function FreeApprenticeshipPage() {
+  const { workspace, refreshWorkspace, toast } = useApp();
+  const programmes = workspace?.apprenticeshipProgrammes || [];
+  const grants = workspace?.freeGrants || [];
+  const [form, setForm] = useState({
+    programmeId: programmes[0]?.id || '',
+    recipientName: '',
+    recipientPhone: '',
+  });
+
+  async function issue(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const created = await api.createFreeGrant({
+        ...form,
+        programmeId: form.programmeId || programmes[0]?.id,
+      });
+      setForm((f) => ({ ...f, recipientName: '', recipientPhone: '' }));
+      await refreshWorkspace();
+      toast(`Fee-waiver voucher issued: ${created.voucherCode}`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+          <Gift className="size-6 text-primary" />
+          Free Apprenticeship Grants &amp; Vouchers
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Issue fee-free sponsored admission codes for youth &amp; community scholarship nominees.
+        </p>
+      </div>
+
+      <form onSubmit={issue} className="rounded-xl border border-border bg-card p-5 grid gap-3 sm:grid-cols-4 items-end">
+        <label className="block space-y-1 text-xs font-medium">
+          <span>Programme</span>
+          <select
+            value={form.programmeId}
+            onChange={(e) => setForm({ ...form, programmeId: e.target.value })}
+            className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+          >
+            {programmes.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.title}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block space-y-1 text-xs font-medium">
+          <span>Nominee full name</span>
+          <input
+            required
+            placeholder="e.g. Samuel Baidoo"
+            value={form.recipientName}
+            onChange={(e) => setForm({ ...form, recipientName: e.target.value })}
+            className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+          />
+        </label>
+        <label className="block space-y-1 text-xs font-medium">
+          <span>Phone</span>
+          <input
+            placeholder="054..."
+            value={form.recipientPhone}
+            onChange={(e) => setForm({ ...form, recipientPhone: e.target.value })}
+            className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+          />
+        </label>
+        <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
+          Issue free grant
+        </button>
+      </form>
+
+      <div className="rounded-xl border border-border bg-card overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-muted/50 text-xs text-muted-foreground">
+            <tr>
+              <th className="px-4 py-3 text-left">Voucher Code</th>
+              <th className="px-4 py-3 text-left">Nominee</th>
+              <th className="px-4 py-3 text-left">Programme</th>
+              <th className="px-4 py-3 text-left">Issued By</th>
+              <th className="px-4 py-3 text-left">Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {grants.map((g) => (
+              <tr key={g.id}>
+                <td className="px-4 py-3 font-mono font-semibold text-primary">{g.voucherCode}</td>
+                <td className="px-4 py-3 font-medium">
+                  {g.recipientName} {g.recipientPhone ? `· ${g.recipientPhone}` : ''}
+                </td>
+                <td className="px-4 py-3 text-muted-foreground">{g.programmeTitle}</td>
+                <td className="px-4 py-3 text-muted-foreground">{g.issuedBy}</td>
+                <td className="px-4 py-3 text-xs font-medium text-primary">{g.redeemed ? 'Redeemed' : 'Available'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export function SyncOutboxPage() {
+  const { activeBusiness, refreshWorkspace, toast } = useApp();
+  const [items, setItems] = useState<OutboxItem[]>(() => readOutbox());
+  const [online, setOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    const syncList = () => setItems(readOutbox());
+    const onNet = () => setOnline(navigator.onLine);
+    window.addEventListener('ggap-outbox-changed', syncList);
+    window.addEventListener('online', onNet);
+    window.addEventListener('offline', onNet);
+    return () => {
+      window.removeEventListener('ggap-outbox-changed', syncList);
+      window.removeEventListener('online', onNet);
+      window.removeEventListener('offline', onNet);
+    };
+  }, []);
+
+  async function syncAll() {
+    if (items.length === 0) return;
+    setSyncing(true);
+    try {
+      const res = await api.syncBatch(
+        items.map((i) => ({ id: i.id, kind: i.kind, payload: i.payload }))
+      );
+      const okIds = new Set(res.results.filter((r) => r.ok).map((r) => r.id));
+      const remaining = items.filter((i) => !okIds.has(i.id));
+      writeOutbox(remaining);
+      setItems(remaining);
+      await refreshWorkspace();
+      toast(`Synced ${okIds.size} queued transaction(s).`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+            {online ? <Wifi className="size-6 text-primary" /> : <CloudOff className="size-6 text-amber-600" />}
+            Device Offline Outbox &amp; Sync
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {online
+              ? 'Connection online — pending field entries for ' + (activeBusiness?.name || "G'GAP") + ' can sync immediately.'
+              : 'Working offline — queued expenses & MoMo logs stay saved in device storage until online.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={!online || syncing || items.length === 0}
+          onClick={() => void syncAll()}
+          className="inline-flex min-h-[40px] items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-50 cursor-pointer"
+        >
+          <RefreshCw className={`size-4 ${syncing ? 'animate-spin' : ''}`} />
+          Sync all ({items.length})
+        </button>
+      </div>
+
+      {items.length === 0 ? (
+        <div className="rounded-xl border border-border bg-card p-10 text-center text-sm text-muted-foreground space-y-2">
+          <CheckCircle2 className="mx-auto size-8 text-primary opacity-75" />
+          <p className="font-medium text-foreground">All caught up</p>
+          <p>No offline transactions are waiting in your device outbox.</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {items.map((item) => (
+            <div key={item.id} className="rounded-xl border border-border bg-card p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
+              <div>
+                <div className="font-semibold flex items-center gap-2">
+                  {item.kind === 'expense' ? <Wallet className="size-4 text-primary" /> : <CalendarCheck className="size-4 text-primary" />}
+                  {item.label}
+                </div>
+                <div className="text-xs text-muted-foreground flex items-center gap-2 mt-1">
+                  <Clock className="size-3" />
+                  {item.businessName} · {formatDateTime(item.createdAt)} · Status: {item.status}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => removeOutboxItem(item.id)}
+                className="inline-flex items-center gap-1 text-xs text-destructive hover:underline cursor-pointer"
+              >
+                <Trash2 className="size-3.5" />
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

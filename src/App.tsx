@@ -1,0 +1,259 @@
+import React, { useEffect } from 'react';
+import { AppProvider, useApp } from './context/AppContext';
+import {
+  AboutPage,
+  AdvertisementPage,
+  ApprenticeshipPage,
+  BoardPage,
+  ContactPage,
+  HomePage,
+  LocationPage,
+  PublicPayPage,
+  SetupHelpPage,
+  VacanciesPage,
+} from './components/PublicWebsite';
+import {
+  ApplyVacancyPage,
+  ApprenticeshipDocPage,
+  PublicOfferPage,
+  PublicPricesPage,
+  PublicQrPayPage,
+  PublicReceiptPage,
+  PublicReviewPage,
+} from './components/PublicExtras';
+import { AuthPage, OnboardingPage, RecoverAccessPage, SetPasswordPage } from './components/AuthViews';
+import { WorkspaceShell } from './components/WorkspaceShell';
+import {
+  BusinessDetailPage,
+  BusinessesListPage,
+  GlobalHubPage,
+  NewBusinessPage,
+} from './components/HubAndBusinesses';
+import {
+  CustomerMessagesPage,
+  CustomersPage,
+  DebtorsPage,
+  InvoiceDetailPage,
+  InvoicesPage,
+  ItemsPage,
+  NewInvoicePage,
+  NewQuotationPage,
+  PaymentsPage,
+  QuotationDetailPage,
+  QuotationsPage,
+  StatementsPage,
+  SuppliersPage,
+} from './components/SalesModules';
+import {
+  MomoBalancesPage,
+  PrintJobsPage,
+  PurchaseOrderDetailPage,
+  PurchaseOrdersPage,
+  StockLevelsPage,
+} from './components/OperationsModules';
+import {
+  AuditLogPage,
+  BusinessLoansPage,
+  ChartOfAccountsPage,
+  DailyClosingPage,
+  ExpensesPage,
+  FinancialReportsPage,
+  GraTaxesPage,
+  LedgerTrialBalancePage,
+  ServiceReviewsPage,
+} from './components/FinanceModules';
+import {
+  ApprenticeshipAdminPage,
+  EmployeesPage,
+  GlobalSettingsPage,
+  MyPayslipPage,
+  PayrollExtrasPage,
+  PayrollRunDetailPage,
+  PayrollRunsPage,
+  ProfilePage,
+  RecruitmentAdminPage,
+  UsersAccessPage,
+} from './components/PayrollAndAdminModules';
+import {
+  FreeApprenticeshipPage,
+  HrCentrePage,
+  JournalPage,
+  LiquidityPage,
+  MomoReportPage,
+  SyncOutboxPage,
+} from './components/AdvancedModules';
+
+function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { user, authLoading, workspaceLoading, workspace, navigate } = useApp();
+
+  useEffect(() => {
+    if (!authLoading && !user) {
+      navigate('/auth', { replace: true });
+    }
+  }, [authLoading, user, navigate]);
+
+  if (authLoading || (!workspace && workspaceLoading)) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+        Loading G'GAP Multi-System...
+      </div>
+    );
+  }
+
+  if (!user) return null;
+
+  return <WorkspaceShell>{children}</WorkspaceShell>;
+}
+
+function AppRouter() {
+  const { path } = useApp();
+
+  // Public Corporate Website & Customer Self-Service Routes
+  if (path === '/') return <HomePage />;
+  if (path === '/about') return <AboutPage />;
+  if (path === '/board') return <BoardPage />;
+  if (path === '/contact') return <ContactPage />;
+  if (path === '/vacancies') return <VacanciesPage />;
+  if (path.startsWith('/apply/')) {
+    const vacancyId = path.replace('/apply/', '');
+    return <ApplyVacancyPage vacancyId={vacancyId} />;
+  }
+  if (path === '/apprenticeship' || path === '/apprenticeship/portal') return <ApprenticeshipPage />;
+  if (path.startsWith('/apprenticeship/application/') || path.startsWith('/apprenticeship/documents/')) {
+    const token = path.split('/')[3] || '';
+    return <ApprenticeshipDocPage token={token} />;
+  }
+  if (path === '/advertisement') return <AdvertisementPage />;
+  if (path === '/location') return <LocationPage />;
+  if (path === '/setup-help' || path === '/setup') return <SetupHelpPage />;
+  if (path.startsWith('/prices/')) {
+    const businessId = path.replace('/prices/', '');
+    return <PublicPricesPage businessId={businessId} />;
+  }
+  if (path.startsWith('/qr-pay/')) {
+    const token = path.replace('/qr-pay/', '');
+    return <PublicQrPayPage token={token} />;
+  }
+  if (path.startsWith('/receipt/')) {
+    const id = path.replace('/receipt/', '');
+    return <PublicReceiptPage id={id} />;
+  }
+  if (path.startsWith('/pay/') && path.endsWith('/receipt')) {
+    const id = path.split('/')[2] || '';
+    return <PublicReceiptPage id={id} />;
+  }
+  if (path.startsWith('/pay/') || path.startsWith('/invoice/')) {
+    const id = path.split('/')[2] || '';
+    return <PublicPayPage invoiceId={id} />;
+  }
+  if (path.startsWith('/review/')) {
+    const token = path.replace('/review/', '');
+    return <PublicReviewPage token={token} />;
+  }
+  if (path.startsWith('/offer/')) {
+    const token = path.replace('/offer/', '');
+    return <PublicOfferPage token={token} />;
+  }
+
+  // Auth Routes
+  if (path === '/auth' || path === '/login') return <AuthPage />;
+  if (path === '/onboarding') return <OnboardingPage />;
+  if (path === '/recover') return <RecoverAccessPage />;
+  if (path === '/set-password') return <SetPasswordPage />;
+
+  // Protected Multi-Business Workspace Routes
+  const renderProtected = () => {
+    if (path === '/hub') return <GlobalHubPage />;
+    if (path === '/businesses' || path === '/businesses/') return <BusinessesListPage />;
+    if (path === '/businesses/new') return <NewBusinessPage />;
+    if (path.startsWith('/businesses/')) {
+      const segments = path.replace('/businesses/', '').split('/').filter(Boolean);
+      const bizId = segments[0] || '';
+      const tabParam = segments[1];
+      return <BusinessDetailPage businessId={bizId} initialTab={tabParam} />;
+    }
+
+    // Sales
+    if (path === '/sales/customers') return <CustomersPage />;
+    if (path === '/sales/suppliers') return <SuppliersPage />;
+    if (path === '/sales/items') return <ItemsPage />;
+    if (path === '/sales/quotations') return <QuotationsPage />;
+    if (path === '/sales/quotations/new') return <NewQuotationPage />;
+    if (path.startsWith('/sales/quotations/')) {
+      const quoteId = path.replace('/sales/quotations/', '');
+      return <QuotationDetailPage quoteId={quoteId} />;
+    }
+    if (path === '/sales/invoices') return <InvoicesPage />;
+    if (path === '/sales/invoices/new') return <NewInvoicePage />;
+    if (path.startsWith('/sales/invoices/')) {
+      const invId = path.replace('/sales/invoices/', '');
+      return <InvoiceDetailPage invoiceId={invId} />;
+    }
+    if (path === '/sales/payments') return <PaymentsPage />;
+    if (path === '/sales/debtors') return <DebtorsPage />;
+    if (path === '/sales/statements') return <StatementsPage />;
+    if (path === '/sales/messages') return <CustomerMessagesPage />;
+
+    // Inventory & Operations
+    if (path === '/industry/print-jobs') return <PrintJobsPage />;
+    if (path === '/inventory/stock') return <StockLevelsPage />;
+    if (path === '/inventory/purchases' || path === '/inventory/purchases/new') {
+      return <PurchaseOrdersPage />;
+    }
+    if (path.startsWith('/inventory/purchases/')) {
+      const poId = path.replace('/inventory/purchases/', '');
+      return <PurchaseOrderDetailPage poId={poId} />;
+    }
+    if (path === '/momo/balances') return <MomoBalancesPage />;
+
+    // Finance & Reports
+    if (path === '/finance/expense-entry' || path === '/finance/expenses') return <ExpensesPage />;
+    if (path === '/finance/liquidity') return <LiquidityPage />;
+    if (path === '/finance/momo-report') return <MomoReportPage />;
+    if (path === '/finance/journal') return <JournalPage />;
+    if (path === '/finance/accounts') return <ChartOfAccountsPage />;
+    if (path === '/finance/ledger') return <LedgerTrialBalancePage />;
+    if (path === '/finance/taxes') return <GraTaxesPage />;
+    if (path === '/finance/monthly') return <FinancialReportsPage title="Monthly Report" />;
+    if (path === '/finance/reports' || path === '/reports') return <FinancialReportsPage title="Reports Centre" />;
+    if (path === '/reports/service-reviews' || path === '/service-reviews') return <ServiceReviewsPage />;
+    if (path === '/finance/closing') return <DailyClosingPage />;
+    if (path === '/finance/loans') return <BusinessLoansPage />;
+    if (path === '/finance/audit') return <AuditLogPage />;
+
+    // Payroll & HR
+    if (path === '/payroll/employees') return <EmployeesPage />;
+    if (path === '/payroll/hr') return <HrCentrePage />;
+    if (path === '/payroll/runs') return <PayrollRunsPage />;
+    if (path.startsWith('/payroll/runs/')) {
+      const runId = path.replace('/payroll/runs/', '');
+      return <PayrollRunDetailPage runId={runId} />;
+    }
+    if (path === '/payroll/my-payslip') return <MyPayslipPage />;
+    if (path === '/payroll/savings') return <PayrollExtrasPage mode="savings" />;
+    if (path === '/payroll/components') return <PayrollExtrasPage mode="components" />;
+    if (path === '/payroll/loans') return <PayrollExtrasPage mode="loans" />;
+    if (path === '/payroll/journal') return <PayrollExtrasPage mode="journal" />;
+    if (path === '/payroll/recruitment') return <RecruitmentAdminPage />;
+    if (path === '/payroll/apprenticeship') return <ApprenticeshipAdminPage />;
+    if (path === '/payroll/apprenticeship-free') return <FreeApprenticeshipPage />;
+
+    // Sync, Admin & Profile
+    if (path === '/sync') return <SyncOutboxPage />;
+    if (path === '/users') return <UsersAccessPage />;
+    if (path === '/settings') return <GlobalSettingsPage />;
+    if (path === '/profile') return <ProfilePage />;
+
+    return <GlobalHubPage />;
+  };
+
+  return <ProtectedRoute>{renderProtected()}</ProtectedRoute>;
+}
+
+export default function App() {
+  return (
+    <AppProvider>
+      <AppRouter />
+    </AppProvider>
+  );
+}

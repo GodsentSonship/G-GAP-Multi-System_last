@@ -1,0 +1,125 @@
+import type { IndustryKey, UserRoleCode } from '../types/ggap';
+
+export const INDUSTRY_LABELS: Record<IndustryKey, string> = {
+  printing_press: 'Printing Press',
+  car_wash_base: 'Car Wash Base',
+  laundry: 'Laundry Service',
+  barbering_shop: 'Barbering Shop',
+  mini_pub_game_centre: 'Mini Pub & Game Centre',
+  mobile_money_services: 'Mobile Money Services',
+  farming: 'Farming',
+  retail: 'Retail',
+  real_estate: 'Real Estate',
+  restaurant: 'Restaurant',
+  construction: 'Construction',
+  transport: 'Transport',
+  professional_services: 'Professional Services',
+  other: 'Other',
+};
+
+export const ROLE_LABELS: Record<UserRoleCode, string> = {
+  ceo: 'CEO / Administrator',
+  business_manager: 'Business Manager',
+  branch_manager: 'Branch Manager',
+  hr_manager: 'HR Manager',
+  accountant: 'Accountant',
+  account_officer: 'Account Officer',
+  sales_officer: 'Sales Officer',
+  cashier: 'Cashier / Teller',
+  supervisor: 'Supervisor',
+  staff: 'Staff',
+};
+
+export function formatMoney(amount: number, currency = 'GHS'): string {
+  const num = Number.isFinite(amount) ? amount : 0;
+  return `${currency} ${num.toLocaleString('en-GH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function formatDate(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('en-GH', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-GH', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function whatsappUrl(phone: string | undefined, text: string): string | null {
+  if (!phone) return null;
+  let digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('0')) digits = `233${digits.slice(1)}`;
+  if (digits.length < 9) return null;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+}
+
+export function safeExternalUrl(url?: string | null): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withScheme);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function exportCsv(filename: string, headers: string[], rows: (string | number)[][]): void {
+  const escape = (v: string | number) => {
+    const s = String(v ?? '');
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function computePayeClient(taxableIncome: number): number {
+  let remaining = Math.max(0, taxableIncome);
+  let tax = 0;
+  const bands: [number, number][] = [
+    [490, 0],
+    [110, 0.05],
+    [130, 0.1],
+    [3166.67, 0.175],
+    [16000, 0.25],
+    [30520, 0.3],
+  ];
+  for (const [limit, rate] of bands) {
+    if (remaining <= 0) break;
+    const slice = Math.min(remaining, limit);
+    tax += slice * rate;
+    remaining -= slice;
+  }
+  if (remaining > 0) tax += remaining * 0.35;
+  return Math.round(tax * 100) / 100;
+}

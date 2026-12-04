@@ -1,0 +1,13 @@
+# Cloudflare Pages & Workers Deployment Configuration for G'GAP Multi-System
+name = "ggap-multi-system"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "dist"
+
+[vars]
+APP_NAME = "G'GAP Multi-System"
+
+# Configure in Cloudflare Dashboard / Secrets:
+# SUPABASE_URL (or DATABASE_URL for Neon PostgreSQL)
+# SUPABASE_SERVICE_ROLE_KEY
+# SESSION_SECRET

@@ -1,0 +1,277 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { api, getStoredToken, type PublicSiteData, type SafeUser, type WorkspaceData } from '../lib/api';
+import type { Business } from '../types/ggap';
+
+export interface ToastItem {
+  id: string;
+  tone: 'success' | 'error' | 'info';
+  message: string;
+}
+
+interface AppContextValue {
+  path: string;
+  navigate: (to: string, opts?: { replace?: boolean }) => void;
+  user: SafeUser | null;
+  authLoading: boolean;
+  publicSite: PublicSiteData | null;
+  workspace: WorkspaceData | null;
+  workspaceLoading: boolean;
+  activeBusinessId: string;
+  setActiveBusinessId: (id: string) => void;
+  activeBusiness: Business | null;
+  isAdmin: boolean;
+  canCreateBusiness: boolean;
+  dark: boolean;
+  toggleDark: () => void;
+  refreshPublic: () => Promise<void>;
+  refreshWorkspace: (opts?: { silent?: boolean }) => Promise<void>;
+  setAuthUser: (u: SafeUser | null) => void;
+  signOut: () => Promise<void>;
+  toast: (message: string, tone?: 'success' | 'error' | 'info') => void;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [path, setPath] = useState<string>(() => window.location.pathname || '/');
+  const [user, setUser] = useState<SafeUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [publicSite, setPublicSite] = useState<PublicSiteData | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceData | null>(null);
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [activeBusinessId, setActiveBusinessIdState] = useState<string>(() => {
+    try {
+      return localStorage.getItem('ggap_active_business') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [dark, setDark] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('ggap_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+    try {
+      localStorage.setItem('ggap_theme', dark ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
+  }, [dark]);
+
+  useEffect(() => {
+    const onPop = () => setPath(window.location.pathname || '/');
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const navigate = useCallback((to: string, opts?: { replace?: boolean }) => {
+    if (opts?.replace) {
+      window.history.replaceState({}, '', to);
+    } else {
+      window.history.pushState({}, '', to);
+    }
+    setPath(to.split('?')[0] || '/');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const toast = useCallback((message: string, tone: 'success' | 'error' | 'info' = 'success') => {
+    const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    setToasts((prev) => [...prev, { id, tone, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 4500);
+  }, []);
+
+  const refreshPublic = useCallback(async () => {
+    try {
+      const data = await api.getPublicSite();
+      setPublicSite(data);
+    } catch {
+      // Keep previous public state if network fails
+    }
+  }, []);
+
+  const refreshWorkspace = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setWorkspaceLoading(true);
+    try {
+      const data = await api.getWorkspace();
+      setWorkspace(data);
+      setUser(data.user);
+      setActiveBusinessIdState((curr) => {
+        if (curr && data.businesses.some((b) => b.id === curr)) return curr;
+        const preferred =
+          data.user.businessId && data.businesses.some((b) => b.id === data.user.businessId)
+            ? data.user.businessId
+            : data.businesses[0]?.id || '';
+        try {
+          if (preferred) localStorage.setItem('ggap_active_business', preferred);
+        } catch {
+          // ignore
+        }
+        return preferred;
+      });
+    } catch (err) {
+      if (!opts?.silent) {
+        setWorkspace(null);
+      }
+      if ((err as Error).message.toLowerCase().includes('authentication')) {
+        setUser(null);
+      }
+    } finally {
+      if (!opts?.silent) setWorkspaceLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      await refreshPublic();
+      try {
+        const res = await api.getMe();
+        if (!active) return;
+        setUser(res.user);
+        if (res.user) {
+          await refreshWorkspace();
+        }
+      } catch {
+        if (active) setUser(null);
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [refreshPublic, refreshWorkspace]);
+
+  useEffect(() => {
+    if (!user) return;
+    const token = getStoredToken();
+    const url = token
+      ? `/api/workspace/events?token=${encodeURIComponent(token)}`
+      : '/api/workspace/events';
+    const source = new EventSource(url, { withCredentials: true });
+    source.addEventListener('payment:recorded', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          receiptNumber?: string;
+          invoiceNumber?: string;
+          invoiceStatus?: string;
+          amount?: number;
+          source?: string;
+        };
+        void refreshWorkspace({ silent: true });
+        if (data.source && data.source !== 'desk') {
+          toast(
+            `Online payment confirmed: ${data.receiptNumber || 'Receipt'} for ${data.invoiceNumber || 'invoice'} (${String(data.invoiceStatus || 'paid').toUpperCase()})`
+          );
+        }
+      } catch {
+        void refreshWorkspace({ silent: true });
+      }
+    });
+    source.addEventListener('workspace:updated', () => {
+      void refreshWorkspace({ silent: true });
+    });
+    return () => {
+      source.close();
+    };
+  }, [user?.id, refreshWorkspace, toast]);
+
+  const setActiveBusinessId = useCallback((id: string) => {
+    setActiveBusinessIdState(id);
+    try {
+      localStorage.setItem('ggap_active_business', id);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setAuthUser = useCallback(
+    (u: SafeUser | null) => {
+      setUser(u);
+      if (u) {
+        void refreshWorkspace();
+      } else {
+        setWorkspace(null);
+      }
+    },
+    [refreshWorkspace]
+  );
+
+  const signOut = useCallback(async () => {
+    await api.logout();
+    setUser(null);
+    setWorkspace(null);
+    toast('Signed out of G’GAP Multi-System.', 'info');
+    navigate('/auth', { replace: true });
+  }, [navigate, toast]);
+
+  const activeBusiness =
+    workspace?.businesses.find((b) => b.id === activeBusinessId) ||
+    workspace?.businesses[0] ||
+    null;
+
+  const isAdmin = user?.role === 'ceo';
+  const canCreateBusiness = user?.role === 'ceo' || user?.role === 'business_manager';
+
+  return (
+    <AppContext.Provider
+      value={{
+        path,
+        navigate,
+        user,
+        authLoading,
+        publicSite,
+        workspace,
+        workspaceLoading,
+        activeBusinessId,
+        setActiveBusinessId,
+        activeBusiness,
+        isAdmin,
+        canCreateBusiness,
+        dark,
+        toggleDark: () => setDark((d) => !d),
+        refreshPublic,
+        refreshWorkspace,
+        setAuthUser,
+        signOut,
+        toast,
+      }}
+    >
+      {children}
+      {/* Toast Region */}
+      <div
+        aria-live="polite"
+        className="pointer-events-none fixed right-4 bottom-4 z-50 flex max-w-sm flex-col gap-2"
+      >
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`pointer-events-auto rounded-lg border px-4 py-3 text-sm font-medium shadow-lg transition-all ${
+              t.tone === 'error'
+                ? 'border-destructive/40 bg-destructive text-destructive-foreground'
+                : t.tone === 'info'
+                ? 'border-border bg-card text-foreground'
+                : 'border-primary/30 bg-primary text-primary-foreground'
+            }`}
+          >
+            {t.message}
+          </div>
+        ))}
+      </div>
+    </AppContext.Provider>
+  );
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}
