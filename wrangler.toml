@@ -5,7 +5,7 @@ compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = "dist"
 
 [vars]
-APP_NAME = "G'GAP Multi-System"
+APP_NAME = "g-gap-multi-system-last"
 
 # Configure in Cloudflare Dashboard / Secrets:
 # SUPABASE_URL (or DATABASE_URL for Neon PostgreSQL)
