@@ -1,5 +1,5 @@
 # Cloudflare Pages & Workers Deployment Configuration for G'GAP Multi-System
-name = "ggap-multi-system"
+name = "g-gap-multi-system-last"
 compatibility_date = "2026-11-01"
 compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = "dist"
