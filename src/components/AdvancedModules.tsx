@@ -26,17 +26,97 @@ export function LiquidityPage() {
   const { workspace, activeBusiness, navigate } = useApp();
   const businesses = workspace?.businesses || [];
   const allAccounts = workspace?.moneyAccounts || [];
-  const bizAccounts = allAccounts.filter((a) => a.businessId === activeBusiness?.id);
+  const bizId = activeBusiness?.id || '';
+  const currency = activeBusiness?.currency || 'GHS';
+  const bizAccounts = allAccounts.filter((a) => a.businessId === bizId);
+  const bizInvoices = (workspace?.invoices || []).filter((i) => i.businessId === bizId);
+  const bizLoans = (workspace?.businessLoans || []).filter(
+    (l) => l.businessId === bizId && l.status === 'active'
+  );
+  const pendingPoTotal = (workspace?.purchaseOrders || [])
+    .filter((p) => p.businessId === bizId && p.status === 'ordered')
+    .reduce((s, p) => s + Number(p.totalAmount || 0), 0);
 
   const groupTotal = allAccounts.reduce((s, a) => s + a.balance, 0);
   const bizTotal = bizAccounts.reduce((s, a) => s + a.balance, 0);
   const byKind = useMemo(() => {
+    const sums = { cash: 0, momo: 0, bank: 0 };
+    for (const a of bizAccounts) {
+      sums[a.kind] += a.balance;
+    }
+    return sums;
+  }, [bizAccounts]);
+  const groupByKind = useMemo(() => {
     const sums = { cash: 0, momo: 0, bank: 0 };
     for (const a of allAccounts) {
       sums[a.kind] += a.balance;
     }
     return sums;
   }, [allAccounts]);
+
+  const receivables = bizInvoices.reduce(
+    (s, inv) => s + Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)),
+    0
+  );
+  const loanLiabilities = bizLoans.reduce((s, l) => s + Number(l.balanceRemaining || 0), 0);
+  const totalShortTermObligations = loanLiabilities + pendingPoTotal;
+  const netLiquidPosition = bizTotal + receivables - totalShortTermObligations;
+  const quickRatio =
+    totalShortTermObligations > 0
+      ? (bizTotal + receivables) / totalShortTermObligations
+      : null;
+
+  const liquidityBreakdown = [
+    {
+      label: 'Cash on Hand (Desk / Vault)',
+      amount: byKind.cash,
+      meaning:
+        'Physical cedis/notes currently sitting in your cash drawers, till, or petty cash box. Immediately spendable for day-to-day walk-in expenses without withdrawal fees.',
+      tone: 'text-foreground',
+    },
+    {
+      label: 'Mobile Money Float & Wallets',
+      amount: byKind.momo,
+      meaning:
+        'Electronic cash held in MTN MoMo, Telecel Cash, or AT Money wallets belonging to this business. Used for instant supplier payouts (*171#), staff salaries, and collecting customer payments.',
+      tone: 'text-foreground',
+    },
+    {
+      label: 'Bank Account Balances',
+      amount: byKind.bank,
+      meaning:
+        'Cleared funds sitting in commercial bank accounts. Best reserved for major restocking, taxes (GRA/SSNIT), loan repayments, and emergency reserves.',
+      tone: 'text-foreground',
+    },
+    {
+      label: 'Total Available Liquid Cash',
+      amount: bizTotal,
+      meaning:
+        'The combined sum of Cash on Hand + MoMo Wallets + Bank Accounts. This is the exact amount of real money the business can spend right now.',
+      tone: 'text-primary font-bold',
+    },
+    {
+      label: 'Accounts Receivable (Unpaid Customer Invoices)',
+      amount: receivables,
+      meaning:
+        'Money customers legally owe you for completed or billed work that has not yet been collected. It strengthens your position once collected, so follow up promptly on overdue debtors.',
+      tone: 'text-foreground',
+    },
+    {
+      label: 'Active Loans & Short-Term Payables',
+      amount: -totalShortTermObligations,
+      meaning:
+        `Outstanding principal/balance on active business loans (${formatMoney(loanLiabilities, currency)}) plus unreceived open purchase orders (${formatMoney(pendingPoTotal, currency)}). Money committed to creditors.`,
+      tone: totalShortTermObligations > 0 ? 'text-destructive' : 'text-muted-foreground',
+    },
+    {
+      label: 'Net Liquid Position',
+      amount: netLiquidPosition,
+      meaning:
+        'Formula: (Available Cash + Unpaid Customer Invoices) minus (Active Loans & Payables). A positive figure means the business can comfortably cover all recorded obligations; a negative figure warns of a cash crunch.',
+      tone: netLiquidPosition >= 0 ? 'text-emerald-700 font-bold' : 'text-destructive font-bold',
+    },
+  ];
 
   return (
     <div className="space-y-6">
@@ -47,7 +127,7 @@ export function LiquidityPage() {
             Cash &amp; Liquidity Position
           </h1>
           <p className="text-sm text-muted-foreground">
-            Live cash desk, Mobile Money wallet, and bank treasury across G&apos;GAP subsidiaries.
+            Live cash desk, Mobile Money wallet, and bank treasury with plain-English explanations for management decisions.
           </p>
         </div>
         <button
@@ -60,33 +140,77 @@ export function LiquidityPage() {
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-primary/25 bg-primary/5 p-5">
+        <div className="rounded-xl border border-primary/25 bg-primary/5 p-5 space-y-1">
           <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Group Liquidity</div>
-          <div className="mt-1 text-2xl font-bold text-primary tabular-nums">{formatMoney(groupTotal)}</div>
-          <div className="mt-0.5 text-xs text-muted-foreground">{allAccounts.length} accounts</div>
+          <div className="text-2xl font-bold text-primary tabular-nums">{formatMoney(groupTotal)}</div>
+          <p className="text-xs text-muted-foreground">
+            Combined cash across all {allAccounts.length} accounts in every G&apos;GAP subsidiary.
+          </p>
         </div>
-        <div className="rounded-xl border border-border bg-card p-5">
+        <div className="rounded-xl border border-border bg-card p-5 space-y-1">
           <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
             {activeBusiness?.name || 'Active business'}
           </div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(bizTotal, activeBusiness?.currency)}</div>
-          <div className="mt-0.5 text-xs text-muted-foreground">{bizAccounts.length} local accounts</div>
+          <div className="text-2xl font-semibold tabular-nums">{formatMoney(bizTotal, currency)}</div>
+          <p className="text-xs text-muted-foreground">
+            Immediately spendable cash ({bizAccounts.length} local accounts) before collecting debtors.
+          </p>
         </div>
-        <div className="rounded-xl border border-border bg-card p-5">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Mobile Money Float</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(byKind.momo)}</div>
-          <div className="mt-0.5 text-xs text-muted-foreground">MTN / Telecel / AT</div>
-        </div>
-        <div className="rounded-xl border border-border bg-card p-5">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Cash + Bank Vault</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(byKind.cash + byKind.bank)}</div>
-          <div className="mt-0.5 text-xs text-muted-foreground">
-            Cash {formatMoney(byKind.cash)} · Bank {formatMoney(byKind.bank)}
+        <div className="rounded-xl border border-border bg-card p-5 space-y-1">
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Net Liquid Position</div>
+          <div className={`text-2xl font-semibold tabular-nums ${netLiquidPosition >= 0 ? 'text-emerald-700' : 'text-destructive'}`}>
+            {formatMoney(netLiquidPosition, currency)}
           </div>
+          <p className="text-xs text-muted-foreground">
+            Cash + receivables minus loans &amp; open POs. Shows true solvency buffer.
+          </p>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-5 space-y-1">
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Quick Ratio</div>
+          <div className="text-2xl font-semibold tabular-nums">
+            {quickRatio === null ? 'Debt-Free' : `${quickRatio.toFixed(2)}×`}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {quickRatio === null
+              ? 'No active loan or PO obligations recorded.'
+              : quickRatio >= 1
+                ? 'Healthy (≥ 1.0×): liquid assets cover obligations.'
+                : 'Caution (< 1.0×): collect receivables or reduce debt.'}
+          </p>
         </div>
       </div>
 
+      {/* Plain-English Line-Item Breakdown */}
+      <div className="rounded-xl border border-border bg-card overflow-hidden">
+        <div className="border-b border-border px-4 py-3">
+          <h2 className="text-sm font-semibold">Plain-English Liquidity Guide ({activeBusiness?.name})</h2>
+          <p className="text-xs text-muted-foreground">
+            Every figure below is explained in simple terms so you can see exactly where money sits and what it means.
+          </p>
+        </div>
+        <div className="divide-y divide-border">
+          {liquidityBreakdown.map((item) => (
+            <div key={item.label} className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 px-4 py-3.5">
+              <div className="space-y-0.5 max-w-2xl">
+                <div className="text-sm font-semibold text-foreground">{item.label}</div>
+                <p className="text-xs text-muted-foreground leading-relaxed">{item.meaning}</p>
+              </div>
+              <div className={`text-base font-semibold tabular-nums whitespace-nowrap ${item.tone}`}>
+                {item.amount < 0 ? `−${formatMoney(Math.abs(item.amount), currency)}` : formatMoney(item.amount, currency)}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Group Accounts Breakdown */}
       <div className="rounded-xl border border-border bg-card overflow-x-auto">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+          <h2 className="text-sm font-semibold">All Group Cash, MoMo &amp; Bank Accounts</h2>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            Group Totals — Cash {formatMoney(groupByKind.cash)} · MoMo {formatMoney(groupByKind.momo)} · Bank {formatMoney(groupByKind.bank)}
+          </span>
+        </div>
         <table className="w-full text-sm">
           <thead className="bg-muted/50 text-xs text-muted-foreground">
             <tr>
@@ -124,8 +248,28 @@ export function LiquidityPage() {
 export function MomoReportPage() {
   const { workspace, activeBusiness, navigate } = useApp();
   const bizId = activeBusiness?.id || '';
+  const isMomoBiz = activeBusiness?.industry === 'mobile_money_services';
   const balances = (workspace?.momoBalances || []).filter((m) => m.businessId === bizId);
   const journal = (workspace?.momoJournal || []).filter((j) => j.businessId === bizId);
+
+  if (!isMomoBiz) {
+    return (
+      <div className="rounded-xl border border-border bg-card p-8 text-center space-y-3">
+        <Smartphone className="mx-auto size-8 text-muted-foreground" />
+        <h1 className="text-lg font-semibold">MoMo Operations &amp; Commissions Only Available for Mobile Money Businesses</h1>
+        <p className="text-sm text-muted-foreground max-w-md mx-auto">
+          {activeBusiness?.name || 'This business'} is not registered under Mobile Money Services. Switch to a Mobile Money Services business in the top bar to view MoMo float and commission reports.
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate('/reports')}
+          className="h-9 rounded-md border border-border px-4 text-xs font-medium hover:bg-secondary cursor-pointer"
+        >
+          Open Reports Centre
+        </button>
+      </div>
+    );
+  }
 
   const totalCommission =
     balances.reduce((s, b) => s + b.commissionEarned, 0) +
@@ -251,13 +395,16 @@ const MOMO_CATEGORY_LABELS: Record<string, string> = {
 export function JournalPage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
+  const isMomoBiz = activeBusiness?.industry === 'mobile_money_services';
   const accounts = (workspace?.ledgerAccounts || []).filter((a) => a.businessId === bizId);
   const momoEntries = (workspace?.momoJournal || []).filter((m) => m.businessId === bizId);
   const glEntries = (workspace?.journalEntries || []).filter((j) => j.businessId === bizId);
 
-  const [tab, setTab] = useState<'momo' | 'general'>(
-    activeBusiness?.industry === 'mobile_money_services' ? 'momo' : 'general'
-  );
+  const [tab, setTab] = useState<'momo' | 'general'>(isMomoBiz ? 'momo' : 'general');
+  useEffect(() => {
+    if (!isMomoBiz && tab === 'momo') setTab('general');
+  }, [isMomoBiz, tab]);
+
   const [mj, setMj] = useState({
     category: 'cash_in',
     network: 'MTN MoMo',
@@ -300,10 +447,12 @@ export function JournalPage() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
           <BookOpenCheck className="size-6 text-primary" />
-          MoMo &amp; General Journals
+          {isMomoBiz ? 'MoMo & General Journals' : 'General Journal'}
         </h1>
         <p className="text-sm text-muted-foreground">
-          Record Mobile Money capital/float movements and double-entry accounting vouchers for {activeBusiness?.name}.
+          {isMomoBiz
+            ? `Record Mobile Money capital/float movements and double-entry accounting vouchers for ${activeBusiness?.name}.`
+            : `Record double-entry accounting vouchers for ${activeBusiness?.name}.`}
         </p>
       </div>
 
@@ -317,18 +466,20 @@ export function JournalPage() {
         >
           Double-Entry General Journal ({glEntries.length})
         </button>
-        <button
-          type="button"
-          onClick={() => setTab('momo')}
-          className={`px-4 py-2.5 text-sm font-medium border-b-2 cursor-pointer ${
-            tab === 'momo' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'
-          }`}
-        >
-          MoMo Capital &amp; Float Journal ({momoEntries.length})
-        </button>
+        {isMomoBiz && (
+          <button
+            type="button"
+            onClick={() => setTab('momo')}
+            className={`px-4 py-2.5 text-sm font-medium border-b-2 cursor-pointer ${
+              tab === 'momo' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'
+            }`}
+          >
+            MoMo Capital &amp; Float Journal ({momoEntries.length})
+          </button>
+        )}
       </div>
 
-      {tab === 'general' ? (
+      {tab === 'general' || !isMomoBiz ? (
         <div className="space-y-5">
           <form onSubmit={saveGeneralJournal} className="rounded-xl border border-border bg-card p-5 grid gap-3 sm:grid-cols-5 items-end">
             <label className="block space-y-1 text-xs font-medium">

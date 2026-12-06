@@ -16,7 +16,6 @@ import {
   ApplyVacancyPage,
   ApprenticeshipDocPage,
   PublicOfferPage,
-  PublicPricesPage,
   PublicQrPayPage,
   PublicReceiptPage,
   PublicReviewPage,
@@ -63,17 +62,25 @@ import {
   ServiceReviewsPage,
 } from './components/FinanceModules';
 import {
-  ApprenticeshipAdminPage,
-  EmployeesPage,
   GlobalSettingsPage,
-  MyPayslipPage,
   PayrollExtrasPage,
   PayrollRunDetailPage,
   PayrollRunsPage,
   ProfilePage,
-  RecruitmentAdminPage,
-  UsersAccessPage,
 } from './components/PayrollAndAdminModules';
+import { PeopleAccessPage } from './components/PeopleAccessPage';
+import { DataRestoreResetPage } from './components/DataRestoreResetPage';
+import {
+  AllowancesDeductionsView,
+  EmployeeSavingsView,
+  EmployeesDirectoryView,
+  MyPayslipView,
+  StaffLoansView,
+} from './components/PayrollPages';
+import {
+  ApprenticeshipAdminPage,
+  RecruitmentAdminPage,
+} from './components/RecruitmentAndApprenticeship';
 import {
   FreeApprenticeshipPage,
   HrCentrePage,
@@ -82,9 +89,21 @@ import {
   MomoReportPage,
   SyncOutboxPage,
 } from './components/AdvancedModules';
+import { ControlAccessPage } from './components/ControlAccessPage';
+import {
+  FinancialSummaryPage,
+  MonthlyReportPage,
+  ReportsCentrePage,
+} from './components/ReportsAndAnalytics';
+import { ShieldAlert } from 'lucide-react';
+import {
+  PERMISSION_LABELS,
+  canAccessPath,
+  getRequiredPermissionForPath,
+} from './lib/permissions';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, authLoading, workspaceLoading, workspace, navigate } = useApp();
+  const { user, authLoading, workspaceLoading, workspace, path, navigate } = useApp();
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -102,6 +121,47 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
   if (!user) return null;
 
+  const allowed = canAccessPath(user.role, workspace?.rolePermissions, path);
+  if (!allowed) {
+    const reqKey = getRequiredPermissionForPath(path);
+    const permLabel = reqKey ? PERMISSION_LABELS[reqKey] : 'this module';
+    return (
+      <WorkspaceShell>
+        <div className="mx-auto my-12 max-w-lg rounded-xl border border-border bg-card p-8 text-center shadow-xs space-y-4">
+          <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+            <ShieldAlert className="size-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-bold text-foreground">Access restricted</h1>
+            <p className="text-sm text-muted-foreground">
+              Your role (<span className="font-medium capitalize text-foreground">{user.role.replace(/_/g, ' ')}</span>) does not currently have permission to open{' '}
+              <span className="font-medium text-foreground">{permLabel}</span>.
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Ask your Administrator / CEO to enable this module in People &amp; Access → Permission matrix.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => navigate('/businesses')}
+              className="rounded-lg bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 cursor-pointer"
+            >
+              Go to Businesses
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/payroll/my-payslip')}
+              className="rounded-lg border border-border px-4 py-2 text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+            >
+              My Payslip
+            </button>
+          </div>
+        </div>
+      </WorkspaceShell>
+    );
+  }
+
   return <WorkspaceShell>{children}</WorkspaceShell>;
 }
 
@@ -118,7 +178,13 @@ function AppRouter() {
     const vacancyId = path.replace('/apply/', '');
     return <ApplyVacancyPage vacancyId={vacancyId} />;
   }
-  if (path === '/apprenticeship' || path === '/apprenticeship/portal') return <ApprenticeshipPage />;
+  if (
+    path === '/apprenticeship' ||
+    path === '/apprenticeship/portal' ||
+    path === '/apprenticeship/buy-pin'
+  ) {
+    return <ApprenticeshipPage />;
+  }
   if (path.startsWith('/apprenticeship/application/') || path.startsWith('/apprenticeship/documents/')) {
     const token = path.split('/')[3] || '';
     return <ApprenticeshipDocPage token={token} />;
@@ -126,9 +192,8 @@ function AppRouter() {
   if (path === '/advertisement') return <AdvertisementPage />;
   if (path === '/location') return <LocationPage />;
   if (path === '/setup-help' || path === '/setup') return <SetupHelpPage />;
-  if (path.startsWith('/prices/')) {
-    const businessId = path.replace('/prices/', '');
-    return <PublicPricesPage businessId={businessId} />;
+  if (path === '/prices' || path.startsWith('/prices/')) {
+    return <ContactPage />;
   }
   if (path.startsWith('/qr-pay/')) {
     const token = path.replace('/qr-pay/', '');
@@ -214,33 +279,36 @@ function AppRouter() {
     if (path === '/finance/accounts') return <ChartOfAccountsPage />;
     if (path === '/finance/ledger') return <LedgerTrialBalancePage />;
     if (path === '/finance/taxes') return <GraTaxesPage />;
-    if (path === '/finance/monthly') return <FinancialReportsPage title="Monthly Report" />;
-    if (path === '/finance/reports' || path === '/reports') return <FinancialReportsPage title="Reports Centre" />;
+    if (path === '/finance/monthly') return <MonthlyReportPage />;
+    if (path === '/finance/reports') return <FinancialSummaryPage />;
+    if (path === '/reports') return <ReportsCentrePage />;
     if (path === '/reports/service-reviews' || path === '/service-reviews') return <ServiceReviewsPage />;
     if (path === '/finance/closing') return <DailyClosingPage />;
     if (path === '/finance/loans') return <BusinessLoansPage />;
     if (path === '/finance/audit') return <AuditLogPage />;
 
     // Payroll & HR
-    if (path === '/payroll/employees') return <EmployeesPage />;
+    if (path === '/payroll/employees') return <EmployeesDirectoryView />;
     if (path === '/payroll/hr') return <HrCentrePage />;
     if (path === '/payroll/runs') return <PayrollRunsPage />;
     if (path.startsWith('/payroll/runs/')) {
       const runId = path.replace('/payroll/runs/', '');
       return <PayrollRunDetailPage runId={runId} />;
     }
-    if (path === '/payroll/my-payslip') return <MyPayslipPage />;
-    if (path === '/payroll/savings') return <PayrollExtrasPage mode="savings" />;
-    if (path === '/payroll/components') return <PayrollExtrasPage mode="components" />;
-    if (path === '/payroll/loans') return <PayrollExtrasPage mode="loans" />;
+    if (path === '/payroll/my-payslip') return <MyPayslipView />;
+    if (path === '/payroll/savings') return <EmployeeSavingsView />;
+    if (path === '/payroll/components') return <AllowancesDeductionsView />;
+    if (path === '/payroll/loans') return <StaffLoansView />;
     if (path === '/payroll/journal') return <PayrollExtrasPage mode="journal" />;
     if (path === '/payroll/recruitment') return <RecruitmentAdminPage />;
     if (path === '/payroll/apprenticeship') return <ApprenticeshipAdminPage />;
     if (path === '/payroll/apprenticeship-free') return <FreeApprenticeshipPage />;
 
     // Sync, Admin & Profile
+    if (path === '/admin/control-access') return <ControlAccessPage />;
+    if (path === '/admin/data-restore') return <DataRestoreResetPage />;
     if (path === '/sync') return <SyncOutboxPage />;
-    if (path === '/users') return <UsersAccessPage />;
+    if (path === '/users') return <PeopleAccessPage />;
     if (path === '/settings') return <GlobalSettingsPage />;
     if (path === '/profile') return <ProfilePage />;
 

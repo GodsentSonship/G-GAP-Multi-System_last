@@ -1,0 +1,722 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Bold,
+  Italic,
+  List,
+  ListOrdered,
+  Plus,
+  Redo2,
+  RemoveFormatting,
+  RotateCcw,
+  Save,
+  Trash2,
+  Underline,
+  Undo2,
+} from 'lucide-react';
+import type {
+  ApplicationFormConfig,
+  FormAnswerType,
+  FormQuestionItem,
+  FormQuestionSection,
+} from '../types/ggap';
+import { ConfirmDialog } from './UiPrimitives';
+
+const ANSWER_TYPE_OPTIONS: { value: FormAnswerType; label: string }[] = [
+  { value: 'text', label: 'Short text' },
+  { value: 'textarea', label: 'Long answer' },
+  { value: 'date', label: 'Date' },
+  { value: 'number', label: 'Number' },
+  { value: 'yes_no', label: 'Yes / No' },
+  { value: 'select', label: 'Dropdown' },
+  { value: 'email', label: 'Email' },
+  { value: 'phone', label: 'Phone' },
+  { value: 'file', label: 'File upload' },
+];
+
+export function stripUnsafeHtml(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<\s*(script|iframe|object|embed|style|link|meta)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|iframe|object|embed|style|link|meta)[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, '');
+}
+
+export function stripHtmlToLines(raw: string): string[] {
+  if (!raw) return [];
+  const withBreaks = raw
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\/\s*(p|div|li|h[1-6])\s*>/gi, '\n')
+    .replace(/<\s*li[^>]*>/gi, '- ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+  return withBreaks
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+// ============================================================================
+// RICH TEXT EDITOR (Matches Edit vacancy screenshot toolbar)
+// ============================================================================
+
+export function RichTextEditor({
+  value,
+  onChange,
+  placeholder = 'Write formatted description here...',
+  minHeight = 'min-h-[180px]',
+}: {
+  value: string;
+  onChange: (html: string) => void;
+  placeholder?: string;
+  minHeight?: string;
+}) {
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const lastHtmlRef = useRef<string>('');
+  const [fontStyle, setFontStyle] = useState('');
+  const [fontSize, setFontSize] = useState('');
+  const [textColor, setTextColor] = useState('#111827');
+
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const safe = stripUnsafeHtml(value || '');
+    if (safe !== lastHtmlRef.current && el.innerHTML !== safe) {
+      el.innerHTML = safe.includes('<') ? safe : safe.replace(/\n/g, '<br>');
+      lastHtmlRef.current = el.innerHTML;
+    }
+  }, [value]);
+
+  const emitChange = () => {
+    const el = editorRef.current;
+    if (!el) return;
+    const cleaned = stripUnsafeHtml(el.innerHTML);
+    lastHtmlRef.current = cleaned;
+    onChange(cleaned);
+  };
+
+  const exec = (cmd: string, arg?: string) => {
+    editorRef.current?.focus();
+    try {
+      document.execCommand(cmd, false, arg);
+    } catch {
+      // ignore unsupported browser command
+    }
+    emitChange();
+  };
+
+  return (
+    <div className="rounded-md border border-border bg-background overflow-hidden focus-within:ring-2 focus-within:ring-primary/25 focus-within:border-primary">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-border bg-muted/35 px-2 py-1.5">
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => exec('bold')}
+          title="Bold"
+          className="inline-flex size-8 items-center justify-center rounded-sm text-foreground hover:bg-secondary cursor-pointer"
+        >
+          <Bold className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => exec('italic')}
+          title="Italic"
+          className="inline-flex size-8 items-center justify-center rounded-sm text-foreground hover:bg-secondary cursor-pointer"
+        >
+          <Italic className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => exec('underline')}
+          title="Underline"
+          className="inline-flex size-8 items-center justify-center rounded-sm text-foreground hover:bg-secondary cursor-pointer"
+        >
+          <Underline className="size-3.5" />
+        </button>
+
+        <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
+
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => exec('insertUnorderedList')}
+          title="Bullet list"
+          className="inline-flex size-8 items-center justify-center rounded-sm text-foreground hover:bg-secondary cursor-pointer"
+        >
+          <List className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => exec('insertOrderedList')}
+          title="Numbered list"
+          className="inline-flex size-8 items-center justify-center rounded-sm text-foreground hover:bg-secondary cursor-pointer"
+        >
+          <ListOrdered className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => exec('removeFormat')}
+          title="Clear formatting"
+          className="inline-flex size-8 items-center justify-center rounded-sm text-foreground hover:bg-secondary cursor-pointer"
+        >
+          <RemoveFormatting className="size-3.5" />
+        </button>
+
+        <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
+
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => exec('undo')}
+          title="Undo"
+          className="inline-flex size-8 items-center justify-center rounded-sm text-foreground hover:bg-secondary cursor-pointer"
+        >
+          <Undo2 className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => exec('redo')}
+          title="Redo"
+          className="inline-flex size-8 items-center justify-center rounded-sm text-foreground hover:bg-secondary cursor-pointer"
+        >
+          <Redo2 className="size-3.5" />
+        </button>
+
+        <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />
+
+        <select
+          aria-label="Font style"
+          value={fontStyle}
+          onChange={(e) => {
+            const val = e.target.value;
+            setFontStyle(val);
+            if (val) exec('fontName', val);
+          }}
+          className="h-8 rounded-sm border border-border bg-card px-2 text-xs text-foreground cursor-pointer"
+        >
+          <option value="">Font style</option>
+          <option value="Manrope, sans-serif">Sans-serif</option>
+          <option value="Lora, Georgia, serif">Serif</option>
+          <option value="JetBrains Mono, monospace">Monospace</option>
+        </select>
+
+        <select
+          aria-label="Text size"
+          value={fontSize}
+          onChange={(e) => {
+            const val = e.target.value;
+            setFontSize(val);
+            if (val) exec('fontSize', val);
+          }}
+          className="h-8 rounded-sm border border-border bg-card px-2 text-xs text-foreground cursor-pointer"
+        >
+          <option value="">Size</option>
+          <option value="2">Small</option>
+          <option value="3">Normal</option>
+          <option value="4">Large</option>
+          <option value="5">Heading</option>
+        </select>
+
+        <label
+          title="Text color"
+          className="inline-flex size-8 items-center justify-center rounded-sm border border-border bg-card p-1 cursor-pointer"
+        >
+          <input
+            type="color"
+            value={textColor}
+            onChange={(e) => {
+              setTextColor(e.target.value);
+              exec('foreColor', e.target.value);
+            }}
+            className="size-full cursor-pointer border-0 bg-transparent p-0"
+          />
+        </label>
+      </div>
+
+      {/* Editable canvas */}
+      <div
+        ref={editorRef}
+        contentEditable
+        suppressContentEditableWarning
+        onInput={emitChange}
+        onBlur={emitChange}
+        data-placeholder={placeholder}
+        className={`${minHeight} max-h-[340px] overflow-y-auto px-3.5 py-3 text-sm leading-relaxed text-foreground focus:outline-none [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 empty:before:content-[attr(data-placeholder)] empty:before:text-muted-foreground`}
+      />
+    </div>
+  );
+}
+
+// ============================================================================
+// SECTIONED FORM QUESTIONS BUILDER (Matches screenshots 1 & 2)
+// ============================================================================
+
+function cloneSections(sections: FormQuestionSection[]): FormQuestionSection[] {
+  return sections.map((s) => ({
+    ...s,
+    questions: s.questions.map((q) => ({
+      ...q,
+      options: q.options ? [...q.options] : undefined,
+    })),
+  }));
+}
+
+export function SectionedFormQuestionsBuilder({
+  scope,
+  config,
+  onSave,
+  onRestore,
+}: {
+  scope: 'recruitment' | 'apprenticeship';
+  config: ApplicationFormConfig | undefined;
+  onSave: (sections: FormQuestionSection[]) => Promise<void>;
+  onRestore: () => Promise<void>;
+}) {
+  const [draft, setDraft] = useState<FormQuestionSection[]>(() =>
+    cloneSections(config?.sections || [])
+  );
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+
+  useEffect(() => {
+    if (!dirty && config?.sections) {
+      setDraft(cloneSections(config.sections));
+    }
+  }, [config?.updatedAt, config?.id, dirty]);
+
+  const totalQuestions = useMemo(
+    () => draft.reduce((sum, sec) => sum + sec.questions.length, 0),
+    [draft]
+  );
+
+  const isCustomised = Boolean(config?.isCustomised);
+
+  const headingText =
+    scope === 'apprenticeship'
+      ? 'Apprenticeship application questions'
+      : 'Job application questions';
+
+  const alwaysAskedText =
+    scope === 'apprenticeship'
+      ? 'Always asked: full name, contact number, residential address (Section A), last school attended (Section B), why they want to learn the trade, what they understand by it and prior work (Section C), passport photo and document delivery choice.'
+      : 'Always asked: full name, phone, email, passport photo, residential address, SSNIT number, expected salary, intended length of service, qualifications, work experience summary, CV and why they suit the job.';
+
+  const updateDraft = (updater: (prev: FormQuestionSection[]) => FormQuestionSection[]) => {
+    setDraft((prev) => updater(prev));
+    setDirty(true);
+  };
+
+  const moveSection = (idx: number, dir: -1 | 1) => {
+    const next = idx + dir;
+    if (next < 0 || next >= draft.length) return;
+    updateDraft((prev) => {
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(next, 0, item);
+      return copy;
+    });
+  };
+
+  const removeSection = (idx: number) => {
+    updateDraft((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const addSection = () => {
+    const letter = String.fromCharCode(65 + (draft.length % 26));
+    const defaultHeading =
+      scope === 'apprenticeship'
+        ? `Section ${letter}: New section`
+        : `New section ${draft.length + 1}`;
+    updateDraft((prev) => [
+      ...prev,
+      {
+        id: `${scope}-sec-${Date.now()}`,
+        heading: defaultHeading,
+        note: '',
+        questions: [
+          {
+            id: `${scope}-q-${Date.now()}`,
+            prompt: '',
+            answerType: 'text',
+            required: false,
+          },
+        ],
+      },
+    ]);
+  };
+
+  const updateSectionField = (idx: number, patch: Partial<FormQuestionSection>) => {
+    updateDraft((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
+  };
+
+  const addQuestion = (sIdx: number) => {
+    updateDraft((prev) =>
+      prev.map((s, i) =>
+        i === sIdx
+          ? {
+              ...s,
+              questions: [
+                ...s.questions,
+                {
+                  id: `${scope}-q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  prompt: '',
+                  answerType: 'text',
+                  required: false,
+                },
+              ],
+            }
+          : s
+      )
+    );
+  };
+
+  const updateQuestion = (sIdx: number, qIdx: number, patch: Partial<FormQuestionItem>) => {
+    updateDraft((prev) =>
+      prev.map((s, i) =>
+        i === sIdx
+          ? {
+              ...s,
+              questions: s.questions.map((q, j) => (j === qIdx ? { ...q, ...patch } : q)),
+            }
+          : s
+      )
+    );
+  };
+
+  const moveQuestion = (sIdx: number, qIdx: number, dir: -1 | 1) => {
+    const list = draft[sIdx]?.questions || [];
+    const next = qIdx + dir;
+    if (next < 0 || next >= list.length) return;
+    updateDraft((prev) =>
+      prev.map((s, i) => {
+        if (i !== sIdx) return s;
+        const copy = [...s.questions];
+        const [item] = copy.splice(qIdx, 1);
+        copy.splice(next, 0, item);
+        return { ...s, questions: copy };
+      })
+    );
+  };
+
+  const removeQuestion = (sIdx: number, qIdx: number) => {
+    updateDraft((prev) =>
+      prev.map((s, i) =>
+        i === sIdx ? { ...s, questions: s.questions.filter((_, j) => j !== qIdx) } : s
+      )
+    );
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSave(draft);
+      setDirty(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRestore = async () => {
+    setSaving(true);
+    try {
+      await onRestore();
+      setDirty(false);
+      setConfirmRestore(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Header row with status tag */}
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="text-lg sm:text-xl font-bold tracking-tight text-foreground">
+            {headingText}
+          </h2>
+          {isCustomised || dirty ? (
+            <span className="rounded-xs bg-primary px-2.5 py-0.5 text-xs font-semibold text-primary-foreground">
+              {dirty ? 'Unsaved changes' : 'Customised'}
+            </span>
+          ) : (
+            <span className="rounded-xs bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200 px-2.5 py-0.5 text-xs font-semibold">
+              Standard questions
+            </span>
+          )}
+        </div>
+        <p className="text-xs sm:text-sm text-muted-foreground tabular-nums">
+          {draft.length} sections · {totalQuestions} questions. Changes apply to new applicants;
+          submitted applications keep the questions they answered.
+        </p>
+      </div>
+
+      {/* Action buttons: Restore standard + Save questions */}
+      <div className="flex flex-wrap items-center gap-2.5">
+        <button
+          type="button"
+          disabled={saving || (!isCustomised && !dirty)}
+          onClick={() => setConfirmRestore(true)}
+          className="inline-flex h-10 items-center gap-2 rounded-sm border border-border bg-card px-4 text-sm font-medium text-foreground hover:bg-secondary disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+        >
+          <RotateCcw className="size-4" />
+          Restore standard
+        </button>
+        <button
+          type="button"
+          disabled={saving || !dirty}
+          onClick={() => void handleSave()}
+          className="inline-flex h-10 items-center gap-2 rounded-sm bg-primary px-4 text-sm font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
+        >
+          <Save className="size-4" />
+          {saving ? 'Saving…' : 'Save questions'}
+        </button>
+      </div>
+
+      {/* Always asked info banner */}
+      <div className="rounded-sm border border-border bg-muted/30 px-4 py-3.5 text-xs sm:text-sm leading-relaxed text-muted-foreground">
+        {alwaysAskedText}
+      </div>
+
+      {/* Section cards */}
+      <div className="space-y-4">
+        {draft.map((sec, sIdx) => (
+          <div
+            key={sec.id}
+            className="rounded-sm border border-border bg-card p-4 sm:p-5 space-y-4"
+          >
+            {/* Section heading row */}
+            <div className="flex items-start gap-3">
+              <div className="mt-6 flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground tabular-nums">
+                {sIdx + 1}
+              </div>
+              <div className="flex-1 min-w-0">
+                <label className="block text-xs font-semibold text-foreground mb-1">
+                  Section heading
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={sec.heading}
+                    onChange={(e) => updateSectionField(sIdx, { heading: e.target.value })}
+                    placeholder="e.g. Section A: Personal information"
+                    className="h-10 flex-1 min-w-0 rounded-sm border border-border bg-background px-3 text-sm font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25 focus:border-primary"
+                  />
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={sIdx === 0}
+                      onClick={() => moveSection(sIdx, -1)}
+                      title="Move section up"
+                      className="rounded-sm p-2 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-35 cursor-pointer"
+                    >
+                      <ArrowUp className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sIdx === draft.length - 1}
+                      onClick={() => moveSection(sIdx, 1)}
+                      title="Move section down"
+                      className="rounded-sm p-2 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-35 cursor-pointer"
+                    >
+                      <ArrowDown className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeSection(sIdx)}
+                      title="Delete section"
+                      className="rounded-sm p-2 text-destructive/80 hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                    >
+                      <Trash2 className="size-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Optional note */}
+            <div>
+              <label className="block text-xs font-semibold text-foreground mb-1">
+                Note to applicants (optional)
+              </label>
+              <input
+                value={sec.note || ''}
+                onChange={(e) => updateSectionField(sIdx, { note: e.target.value })}
+                placeholder='e.g. If you have never worked before, write "None".'
+                className="h-10 w-full rounded-sm border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/25 focus:border-primary"
+              />
+            </div>
+
+            {/* Questions inside section */}
+            <div className="space-y-3">
+              {sec.questions.map((q, qIdx) => (
+                <div
+                  key={q.id}
+                  className="rounded-sm border border-border/80 bg-background/60 p-3.5 space-y-3"
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-[1fr_200px] gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-foreground mb-1">
+                        Question {qIdx + 1}
+                      </label>
+                      <input
+                        value={q.prompt}
+                        onChange={(e) =>
+                          updateQuestion(sIdx, qIdx, { prompt: e.target.value })
+                        }
+                        placeholder="Enter question text..."
+                        className="h-10 w-full rounded-sm border border-border bg-card px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25 focus:border-primary"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-foreground mb-1">
+                        Answer type
+                      </label>
+                      <select
+                        value={q.answerType}
+                        onChange={(e) =>
+                          updateQuestion(sIdx, qIdx, {
+                            answerType: e.target.value as FormAnswerType,
+                          })
+                        }
+                        className="h-10 w-full rounded-sm border border-border bg-card px-3 text-sm text-foreground cursor-pointer"
+                      >
+                        {ANSWER_TYPE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {q.answerType === 'select' && (
+                    <div>
+                      <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                        Dropdown choices (comma-separated)
+                      </label>
+                      <input
+                        value={(q.options || []).join(', ')}
+                        onChange={(e) =>
+                          updateQuestion(sIdx, qIdx, {
+                            options: e.target.value
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        placeholder="e.g. Option 1, Option 2, Option 3"
+                        className="h-9 w-full rounded-sm border border-border bg-card px-3 text-xs text-foreground"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-foreground cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={q.required}
+                        onChange={(e) =>
+                          updateQuestion(sIdx, qIdx, { required: e.target.checked })
+                        }
+                        className="size-4 rounded-xs accent-primary cursor-pointer"
+                      />
+                      Applicants must answer
+                    </label>
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        disabled={qIdx === 0}
+                        onClick={() => moveQuestion(sIdx, qIdx, -1)}
+                        title="Move question up"
+                        className="rounded-sm p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-35 cursor-pointer"
+                      >
+                        <ArrowUp className="size-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={qIdx === sec.questions.length - 1}
+                        onClick={() => moveQuestion(sIdx, qIdx, 1)}
+                        title="Move question down"
+                        className="rounded-sm p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-35 cursor-pointer"
+                      >
+                        <ArrowDown className="size-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeQuestion(sIdx, qIdx)}
+                        title="Delete question"
+                        className="rounded-sm p-1.5 text-destructive/80 hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <button
+                type="button"
+                onClick={() => addQuestion(sIdx)}
+                className="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-border px-3 py-1.5 text-xs font-semibold text-foreground hover:border-primary hover:text-primary hover:bg-primary/5 cursor-pointer"
+              >
+                <Plus className="size-3.5" />
+                Add question to section
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Footer action bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <button
+          type="button"
+          onClick={addSection}
+          className="inline-flex h-10 items-center gap-1.5 rounded-sm border border-border bg-card px-4 text-sm font-medium text-foreground hover:bg-secondary cursor-pointer"
+        >
+          <Plus className="size-4" />
+          Add section
+        </button>
+
+        {dirty && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSave()}
+            className="inline-flex h-10 items-center gap-2 rounded-sm bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95 cursor-pointer"
+          >
+            <Save className="size-4" />
+            {saving ? 'Saving…' : 'Save questions'}
+          </button>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={confirmRestore}
+        title="Restore standard questions?"
+        message="This replaces your current sections with the default standard question set for new applicants. Previously submitted applications will keep the questions they answered."
+        confirmLabel="Restore standard"
+        tone="primary"
+        busy={saving}
+        onConfirm={() => void handleRestore()}
+        onCancel={() => setConfirmRestore(false)}
+      />
+    </div>
+  );
+}

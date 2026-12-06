@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  ApplicationFormConfig,
   ApprenticeshipApplication,
+  ApprenticeshipFormVoucher,
   ApprenticeshipProgramme,
   AttendanceRecord,
   AuditLogEntry,
@@ -11,8 +13,12 @@ import type {
   Business,
   BusinessLoan,
   CatalogItem,
+  CustomFormQuestion,
   Customer,
+  DailyClosingRecord,
   Department,
+  EmailNotificationLog,
+  FormQuestionSection,
   Employee,
   ExpenseRecord,
   FreeApprenticeshipGrant,
@@ -24,21 +30,29 @@ import type {
   JournalEntry,
   LeaveRequest,
   LedgerAccount,
+  LetterTemplate,
   MomoDailyBalance,
   MomoJournalEntry,
   MoneyAccount,
+  PayItem,
   Payment,
+  PayrollRun,
   PrintJob,
   PublicInquiry,
   PurchaseOrder,
   Quotation,
   ResignationRecord,
+  RolePermissionConfig,
+  SavingsDepositRecord,
+  SavingsWithdrawalRequest,
   ServiceReview,
+  StaffLoan,
+  StockCountRecord,
   StockItem,
   Supplier,
+  SupplierPayment,
   UserAccount,
   Vacancy,
-  PayrollRun,
 } from '../src/types/ggap.ts';
 
 export interface DatabaseState {
@@ -50,6 +64,7 @@ export interface DatabaseState {
   departments: Department[];
   customers: Customer[];
   suppliers: Supplier[];
+  supplierPayments: SupplierPayment[];
   items: CatalogItem[];
   quotations: Quotation[];
   invoices: Invoice[];
@@ -57,14 +72,22 @@ export interface DatabaseState {
   payments: Payment[];
   printJobs: PrintJob[];
   stockItems: StockItem[];
+  stockCounts: StockCountRecord[];
+  dailyClosings: DailyClosingRecord[];
   purchaseOrders: PurchaseOrder[];
   moneyAccounts: MoneyAccount[];
   ledgerAccounts: LedgerAccount[];
   expenses: ExpenseRecord[];
   momoJournal: MomoJournalEntry[];
   journalEntries: JournalEntry[];
+  archivedJournalEntries: JournalEntry[];
   employees: Employee[];
   payrollRuns: PayrollRun[];
+  payItems?: PayItem[];
+  staffLoans?: StaffLoan[];
+  savingsWithdrawals?: SavingsWithdrawalRequest[];
+  savingsDeposits?: SavingsDepositRecord[];
+  savingsBankByBusiness?: Record<string, string>;
   attendanceRecords: AttendanceRecord[];
   leaveRequests: LeaveRequest[];
   hrLetters: HrLetter[];
@@ -74,11 +97,327 @@ export interface DatabaseState {
   jobApplications: JobApplication[];
   apprenticeshipProgrammes: ApprenticeshipProgramme[];
   apprenticeshipApplications: ApprenticeshipApplication[];
+  apprenticeshipVouchers: ApprenticeshipFormVoucher[];
   freeGrants: FreeApprenticeshipGrant[];
+  letterTemplates: LetterTemplate[];
+  customFormQuestions: CustomFormQuestion[];
+  applicationFormConfigs: ApplicationFormConfig[];
   inquiries: PublicInquiry[];
   momoBalances: MomoDailyBalance[];
   businessLoans: BusinessLoan[];
   auditLogs: AuditLogEntry[];
+  emailNotifications?: EmailNotificationLog[];
+  rolePermissions: RolePermissionConfig;
+}
+
+export function getDefaultLetterTemplates(businessId = 'c5c0789e-787a-456c-958e-2a0cb85d1890'): LetterTemplate[] {
+  const now = '2026-12-01T09:00:00.000Z';
+  return [
+    {
+      id: 'tpl-interview-default',
+      businessId,
+      name: 'Interview Invitation',
+      category: 'interview',
+      subject: 'Interview Invitation — {{job_title}} at {{business_name}}',
+      body: `Dear {{candidate_name}},\n\nThank you for applying for the {{job_title}} position at {{business_name}}. We were impressed by your qualifications and would like to invite you for an interview.\n\nDate: {{interview_date}}\nTime: {{interview_time}}\nVenue: {{interview_location}}\n\nPlease bring along copies of your CV, national ID, and relevant certificates. Kindly confirm your attendance by replying or calling our office.\n\nWarm regards,\nManagement, {{business_name}}`,
+      updatedAt: now,
+    },
+    {
+      id: 'tpl-offer-default',
+      businessId,
+      name: 'Conditional Employment Offer',
+      category: 'offer',
+      subject: 'Offer of Employment — {{job_title}}',
+      body: `Dear {{candidate_name}},\n\nFollowing your recent interview, we are pleased to offer you the position of {{job_title}} at {{business_name}}.\n\nMonthly Basic Salary: {{salary}}\nProposed Start Date: {{start_date}}\n\nThis offer is subject to successful verification of your references and signing of our standard employment terms upon reporting. Kindly confirm acceptance within 5 working days.\n\nCongratulations and welcome to the team!\n\nSincerely,\nCEO / Human Resources\n{{business_name}}`,
+      updatedAt: now,
+    },
+    {
+      id: 'tpl-appointment-default',
+      businessId,
+      name: 'Formal Appointment Letter',
+      category: 'appointment',
+      subject: 'Letter of Appointment — {{job_title}}',
+      body: `Dear {{candidate_name}},\n\nWe are delighted to formally appoint you as {{job_title}} with {{business_name}}, effective {{start_date}}.\n\nYour starting monthly remuneration is {{salary}}, subject to statutory SSNIT and PAYE tax regulations in Ghana. Your duties, working hours, and probation terms (3 months) are detailed in our Staff Handbook.\n\nWe wish you a productive and fulfilling career with us.\n\nYours faithfully,\nManagement, {{business_name}}`,
+      updatedAt: now,
+    },
+    {
+      id: 'tpl-rejection-default',
+      businessId,
+      name: 'Polite Application Regret',
+      category: 'rejection',
+      subject: 'Update on Your Application — {{job_title}}',
+      body: `Dear {{candidate_name}},\n\nThank you for taking the time to apply for the {{job_title}} role at {{business_name}}. After careful review, we have decided to move forward with another candidate whose experience more closely matches our current needs.\n\nWe appreciate your interest and will gladly keep your details on file for future openings.\n\nBest wishes,\nHuman Resources, {{business_name}}`,
+      updatedAt: now,
+    },
+  ];
+}
+
+export function getDefaultFormQuestions(businessId = 'c5c0789e-787a-456c-958e-2a0cb85d1890'): CustomFormQuestion[] {
+  return [
+    {
+      id: 'q-rec-1',
+      businessId,
+      scope: 'recruitment',
+      targetId: null,
+      prompt: 'How many years of relevant work experience do you have?',
+      fieldType: 'text',
+      required: true,
+      active: true,
+      order: 1,
+    },
+    {
+      id: 'q-rec-2',
+      businessId,
+      scope: 'recruitment',
+      targetId: null,
+      prompt: 'What is your expected monthly salary (GHS)?',
+      fieldType: 'number',
+      required: false,
+      active: true,
+      order: 2,
+    },
+    {
+      id: 'q-rec-3',
+      businessId,
+      scope: 'recruitment',
+      targetId: null,
+      prompt: 'Are you available to resume immediately if selected?',
+      fieldType: 'yes_no',
+      required: true,
+      active: true,
+      order: 3,
+    },
+    {
+      id: 'q-app-1',
+      businessId,
+      scope: 'apprenticeship',
+      targetId: null,
+      prompt: 'What is your highest level of education completed?',
+      fieldType: 'select',
+      options: ['BECE / JHS', 'WASSCE / SHS', 'NVTI / Technical', 'Diploma / HND', 'Other'],
+      required: true,
+      active: true,
+      order: 1,
+    },
+    {
+      id: 'q-app-2',
+      businessId,
+      scope: 'apprenticeship',
+      targetId: null,
+      prompt: 'Have you used a computer or design software before?',
+      fieldType: 'yes_no',
+      required: false,
+      active: true,
+      order: 2,
+    },
+    {
+      id: 'q-app-3',
+      businessId,
+      scope: 'apprenticeship',
+      targetId: null,
+      prompt: 'Why do you want to join this apprenticeship programme?',
+      fieldType: 'textarea',
+      required: true,
+      active: true,
+      order: 3,
+    },
+  ];
+}
+
+export function getStandardFormSections(
+  scope: 'recruitment' | 'apprenticeship'
+): FormQuestionSection[] {
+  if (scope === 'apprenticeship') {
+    // 6 sections · 24 questions matching reference layout
+    return [
+      {
+        id: 'app-sec-a',
+        heading: 'Section A: Personal information',
+        note: '',
+        questions: [
+          { id: 'aq-1', prompt: 'Date of birth', answerType: 'date', required: true },
+          { id: 'aq-2', prompt: 'Gender', answerType: 'select', required: true, options: ['Male', 'Female'] },
+          { id: 'aq-3', prompt: 'Nationality', answerType: 'text', required: true },
+          { id: 'aq-4', prompt: 'Ghana Card / National ID number', answerType: 'text', required: false },
+          { id: 'aq-5', prompt: 'Hometown & Region', answerType: 'text', required: true },
+        ],
+      },
+      {
+        id: 'app-sec-b',
+        heading: 'Section B: Education & background',
+        note: 'e.g. If you are still in school, state your current level.',
+        questions: [
+          {
+            id: 'aq-6',
+            prompt: 'Highest level of education completed',
+            answerType: 'select',
+            required: true,
+            options: ['BECE / JHS', 'WASSCE / SHS', 'NVTI / Technical', 'Diploma / HND', 'Other'],
+          },
+          { id: 'aq-7', prompt: 'Year completed last school', answerType: 'number', required: true },
+          { id: 'aq-8', prompt: 'Course / programme studied (if any)', answerType: 'text', required: false },
+          { id: 'aq-9', prompt: 'Languages spoken fluently', answerType: 'text', required: true },
+        ],
+      },
+      {
+        id: 'app-sec-c',
+        heading: 'Section C: Skills & interest',
+        note: 'e.g. If you have never worked before, write "None".',
+        questions: [
+          { id: 'aq-10', prompt: 'Have you used a computer before?', answerType: 'yes_no', required: true },
+          { id: 'aq-11', prompt: 'Which design or office software have you tried before?', answerType: 'text', required: false },
+          { id: 'aq-12', prompt: 'Do you own a laptop or smartphone for practice?', answerType: 'select', required: true, options: ['Laptop & Smartphone', 'Smartphone only', 'Laptop only', 'None'] },
+          { id: 'aq-13', prompt: 'Any prior trade or work experience?', answerType: 'textarea', required: false },
+        ],
+      },
+      {
+        id: 'app-sec-d',
+        heading: 'Section D: Parent / Guardian & sponsor details',
+        note: 'Required for all applicants under 25 or sponsored trainees.',
+        questions: [
+          { id: 'aq-14', prompt: 'Parent / Guardian full name', answerType: 'text', required: true },
+          { id: 'aq-15', prompt: 'Relationship to applicant', answerType: 'text', required: true },
+          { id: 'aq-16', prompt: 'Guardian occupation', answerType: 'text', required: false },
+          { id: 'aq-17', prompt: 'Guardian residential address', answerType: 'text', required: true },
+        ],
+      },
+      {
+        id: 'app-sec-e',
+        heading: 'Section E: Health & emergency contact',
+        note: '',
+        questions: [
+          { id: 'aq-18', prompt: 'Any medical condition or allergy we should know about?', answerType: 'textarea', required: false },
+          { id: 'aq-19', prompt: 'Emergency contact person name', answerType: 'text', required: true },
+          { id: 'aq-20', prompt: 'Emergency contact phone number', answerType: 'phone', required: true },
+        ],
+      },
+      {
+        id: 'app-sec-f',
+        heading: 'Section F: Training schedule & declaration',
+        note: '',
+        questions: [
+          { id: 'aq-21', prompt: 'Preferred training session', answerType: 'select', required: true, options: ['Full-day (Mon–Fri)', 'Morning session', 'Afternoon session', 'Weekend track'] },
+          { id: 'aq-22', prompt: 'How did you hear about our apprenticeship?', answerType: 'select', required: true, options: ['Friend / Family', 'Social Media / WhatsApp', 'Walk-in / Banner', 'Radio / Church', 'Website'] },
+          { id: 'aq-23', prompt: 'Do you agree to abide by workshop rules and dress code?', answerType: 'yes_no', required: true },
+          { id: 'aq-24', prompt: 'I confirm all information supplied is true and complete', answerType: 'yes_no', required: true },
+        ],
+      },
+    ];
+  }
+
+  // Recruitment: 6 sections · 23 questions matching reference layout
+  return [
+    {
+      id: 'rec-sec-1',
+      heading: 'Personal information',
+      note: '',
+      questions: [
+        { id: 'rq-1', prompt: 'Date of birth', answerType: 'date', required: true },
+        { id: 'rq-2', prompt: 'Gender', answerType: 'select', required: true, options: ['Male', 'Female'] },
+        { id: 'rq-3', prompt: 'Marital status', answerType: 'select', required: false, options: ['Single', 'Married', 'Other'] },
+        { id: 'rq-4', prompt: 'Ghana Card / National ID number', answerType: 'text', required: true },
+        { id: 'rq-5', prompt: 'Nationality', answerType: 'text', required: true },
+      ],
+    },
+    {
+      id: 'rec-sec-2',
+      heading: 'Education & certifications',
+      note: 'List your most recent qualification first.',
+      questions: [
+        {
+          id: 'rq-6',
+          prompt: 'Highest qualification attained',
+          answerType: 'select',
+          required: true,
+          options: ['BECE / JHS', 'WASSCE / SHS', 'NVTI / Certificate', 'Diploma / HND', 'Bachelor Degree', 'Postgraduate'],
+        },
+        { id: 'rq-7', prompt: 'Institution attended', answerType: 'text', required: true },
+        { id: 'rq-8', prompt: 'Year of graduation', answerType: 'number', required: true },
+        { id: 'rq-9', prompt: 'Relevant professional certificates or licences', answerType: 'textarea', required: false },
+      ],
+    },
+    {
+      id: 'rec-sec-3',
+      heading: 'Employment history',
+      note: 'e.g. If you have never worked before, write "None".',
+      questions: [
+        { id: 'rq-10', prompt: 'Current or most recent employer', answerType: 'text', required: false },
+        { id: 'rq-11', prompt: 'Role held & duration', answerType: 'text', required: false },
+        { id: 'rq-12', prompt: 'Years of relevant work experience', answerType: 'number', required: true },
+        { id: 'rq-13', prompt: 'Reason for leaving previous job', answerType: 'textarea', required: false },
+      ],
+    },
+    {
+      id: 'rec-sec-4',
+      heading: 'Role skills & technical readiness',
+      note: '',
+      questions: [
+        { id: 'rq-14', prompt: 'Key tools, machines, or software you operate confidently', answerType: 'textarea', required: true },
+        { id: 'rq-15', prompt: 'Can you work flexible hours or Saturdays when required?', answerType: 'yes_no', required: true },
+        { id: 'rq-16', prompt: 'Do you hold a valid driver’s licence?', answerType: 'yes_no', required: false },
+      ],
+    },
+    {
+      id: 'rec-sec-5',
+      heading: 'Referees & guarantor',
+      note: 'Provide people who can vouch for your character and work ethic.',
+      questions: [
+        { id: 'rq-17', prompt: 'Referee 1 — Name, occupation & phone number', answerType: 'text', required: true },
+        { id: 'rq-18', prompt: 'Referee 2 — Name, occupation & phone number', answerType: 'text', required: false },
+        { id: 'rq-19', prompt: 'Guarantor full name & phone number', answerType: 'text', required: true },
+        { id: 'rq-20', prompt: 'Emergency contact name & phone number', answerType: 'phone', required: true },
+      ],
+    },
+    {
+      id: 'rec-sec-6',
+      heading: 'Availability & declaration',
+      note: '',
+      questions: [
+        { id: 'rq-21', prompt: 'Earliest date you can resume work', answerType: 'date', required: true },
+        { id: 'rq-22', prompt: 'How did you hear about this vacancy?', answerType: 'select', required: false, options: ['Company Website', 'Staff Referral', 'Social Media / WhatsApp', 'Walk-in', 'Job Board'] },
+        { id: 'rq-23', prompt: 'I declare that all details provided in this application are accurate', answerType: 'yes_no', required: true },
+      ],
+    },
+  ];
+}
+
+export function getDefaultApplicationFormConfigs(
+  businessId = 'c5c0789e-787a-456c-958e-2a0cb85d1890'
+): ApplicationFormConfig[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: `cfg-rec-${businessId}`,
+      businessId,
+      scope: 'recruitment',
+      isCustomised: false,
+      sections: getStandardFormSections('recruitment'),
+      updatedAt: now,
+    },
+    {
+      id: `cfg-app-${businessId}`,
+      businessId,
+      scope: 'apprenticeship',
+      isCustomised: false,
+      sections: getStandardFormSections('apprenticeship'),
+      updatedAt: now,
+    },
+  ];
+}
+
+export function getDefaultRolePermissions(): RolePermissionConfig {
+  return {
+    ceo: { sales: true, operations: true, inventory: true, finance: true, hr: true, reports: true, settings: true, suppliersPay: true, audit: true, deleteRecords: true },
+    business_manager: { sales: true, operations: true, inventory: true, finance: true, hr: true, reports: true, settings: true, suppliersPay: true, audit: false, deleteRecords: false },
+    branch_manager: { sales: true, operations: true, inventory: true, finance: true, hr: false, reports: true, settings: false, suppliersPay: true, audit: false, deleteRecords: false },
+    accountant: { sales: true, operations: false, inventory: true, finance: true, hr: true, reports: true, settings: false, suppliersPay: true, audit: true, deleteRecords: false },
+    account_officer: { sales: true, operations: false, inventory: true, finance: true, hr: false, reports: true, settings: false, suppliersPay: false, audit: false, deleteRecords: false },
+    hr_manager: { sales: false, operations: false, inventory: false, finance: false, hr: true, reports: true, settings: false, suppliersPay: false, audit: false, deleteRecords: false },
+    sales_officer: { sales: true, operations: true, inventory: false, finance: false, hr: false, reports: false, settings: false, suppliersPay: false, audit: false, deleteRecords: false },
+    cashier: { sales: true, operations: false, inventory: false, finance: true, hr: false, reports: false, settings: false, suppliersPay: false, audit: false, deleteRecords: false },
+    supervisor: { sales: true, operations: true, inventory: true, finance: false, hr: false, reports: false, settings: false, suppliersPay: false, audit: false, deleteRecords: false },
+    staff: { sales: true, operations: true, inventory: true, finance: false, hr: false, reports: false, settings: false, suppliersPay: false, audit: false, deleteRecords: false },
+  };
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -382,6 +721,9 @@ function createInitialState(): DatabaseState {
         phone: '0244112233',
         email: 'sales@accramediadepot.gh',
         address: 'Circle Odawna, Accra',
+        momoNumber: '0244112233',
+        momoNetwork: 'MTN MoMo',
+        paymentAccountName: 'Accra Media & Flexy Depot',
         category: 'Flexy & SAV Rolls',
       },
       {
@@ -390,11 +732,15 @@ function createInitialState(): DatabaseState {
         name: 'Cape Coast Ink & Paper Supply',
         contactPerson: 'Esi Mensah',
         phone: '0208776655',
+        momoNumber: '0208776655',
+        momoNetwork: 'Telecel Cash',
+        paymentAccountName: 'Cape Coast Ink Supply Ltd',
         email: 'orders@ccinks.gh',
         address: 'Kotokuraba Road, Cape Coast',
         category: 'Eco-Solvent Inks & A4 Paper',
       },
     ],
+    supplierPayments: [],
     items: [
       { id: '81ea8f72-7690-4d15-9f21-b2b2826bbdb8', businessId: BIZ_PRINTING_ID, code: 'PRT-0051', name: 'FLEXY - 3 X 1', kind: 'service', unit: 'piece', unitPrice: 12, costPrice: 8.88, taxRate: 0, status: 'active' },
       { id: 'itm-2', businessId: BIZ_PRINTING_ID, code: 'PRT-0053', name: 'FLEXY - 3 X 2', kind: 'service', unit: 'piece', unitPrice: 24, costPrice: 17.76, taxRate: 0, status: 'active' },
@@ -650,6 +996,8 @@ function createInitialState(): DatabaseState {
       { id: 'stk-3', businessId: BIZ_PRINTING_ID, sku: 'INK-ECO-C', name: 'Eco-Solvent Ink Set (CMYK 1L Bottles)', unit: 'set', quantityOnHand: 2, reorderLevel: 2, unitCost: 640 },
       { id: 'stk-4', businessId: BIZ_PRINTING_ID, sku: 'PAP-AA-A4', name: 'Double A 80gsm A4 Paper Box', unit: 'box', quantityOnHand: 9, reorderLevel: 4, unitCost: 295 },
     ],
+    stockCounts: [],
+    dailyClosings: [],
     purchaseOrders: [
       {
         id: 'po-1',
@@ -746,6 +1094,7 @@ function createInitialState(): DatabaseState {
         createdAt: '2026-11-30T17:00:00.000Z',
       },
     ],
+    archivedJournalEntries: [],
     employees: [
       {
         id: 'a5880d89-3e22-43a7-b0ef-edbe448828fb',
@@ -945,6 +1294,7 @@ function createInitialState(): DatabaseState {
       },
     ],
     apprenticeshipApplications: [],
+    apprenticeshipVouchers: [],
     freeGrants: [
       {
         id: 'fg-1',
@@ -1006,6 +1356,10 @@ function createInitialState(): DatabaseState {
         createdAt: '2026-12-02T14:15:00.000Z',
       },
     ],
+    letterTemplates: getDefaultLetterTemplates(),
+    customFormQuestions: getDefaultFormQuestions(),
+    applicationFormConfigs: getDefaultApplicationFormConfigs(),
+    rolePermissions: getDefaultRolePermissions(),
   };
 }
 
@@ -1013,9 +1367,27 @@ let cachedState: DatabaseState | null = null;
 
 function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
   const fresh = createInitialState();
+  const primaryBizId = parsed.businesses?.[0]?.id;
   return {
     ...fresh,
     ...parsed,
+    supplierPayments: parsed.supplierPayments ?? [],
+    stockCounts: parsed.stockCounts ?? [],
+    dailyClosings: parsed.dailyClosings ?? [],
+    archivedJournalEntries: parsed.archivedJournalEntries ?? [],
+    letterTemplates:
+      parsed.letterTemplates && parsed.letterTemplates.length > 0
+        ? parsed.letterTemplates
+        : getDefaultLetterTemplates(primaryBizId),
+    customFormQuestions:
+      parsed.customFormQuestions && parsed.customFormQuestions.length > 0
+        ? parsed.customFormQuestions
+        : getDefaultFormQuestions(primaryBizId),
+    applicationFormConfigs:
+      parsed.applicationFormConfigs && parsed.applicationFormConfigs.length > 0
+        ? parsed.applicationFormConfigs
+        : getDefaultApplicationFormConfigs(primaryBizId),
+    rolePermissions: { ...getDefaultRolePermissions(), ...(parsed.rolePermissions || {}) },
     invoiceRequests: parsed.invoiceRequests ?? fresh.invoiceRequests,
     momoJournal: parsed.momoJournal ?? fresh.momoJournal,
     journalEntries: parsed.journalEntries ?? fresh.journalEntries,
@@ -1023,6 +1395,7 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     leaveRequests: parsed.leaveRequests ?? fresh.leaveRequests,
     hrLetters: parsed.hrLetters ?? fresh.hrLetters,
     resignations: parsed.resignations ?? fresh.resignations,
+    apprenticeshipVouchers: parsed.apprenticeshipVouchers ?? [],
     freeGrants: parsed.freeGrants ?? fresh.freeGrants,
   };
 }

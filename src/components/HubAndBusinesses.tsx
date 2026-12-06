@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Banknote,
@@ -27,6 +27,7 @@ import {
   Trash2,
   TrendingDown,
   TrendingUp,
+  Upload,
   UserCheck,
   Users,
   Wallet,
@@ -63,9 +64,153 @@ const GHANA_REGIONS = [
   'Western North',
 ];
 
+async function resizeBusinessLogoToPng(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read logo file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () =>
+        reject(new Error('Unsupported image format. Please upload PNG, JPG, WebP, or SVG.'));
+      img.onload = () => {
+        const size = 400;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not process logo image.'));
+          return;
+        }
+        ctx.clearRect(0, 0, size, size);
+        const scale = Math.min(size / img.width, size / img.height);
+        const drawW = Math.max(1, Math.round(img.width * scale));
+        const drawH = Math.max(1, Math.round(img.height * scale));
+        const dx = Math.round((size - drawW) / 2);
+        const dy = Math.round((size - drawH) / 2);
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function BusinessLogoUploader({
+  value,
+  businessName,
+  disabled = false,
+  onChange,
+  onError,
+}: {
+  value: string;
+  businessName?: string;
+  disabled?: boolean;
+  onChange: (next: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!/^image\/(png|jpeg|jpg|webp|svg\+xml)$/i.test(file.type)) {
+      onError('Please upload a PNG, JPG, WebP, or SVG logo image.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      onError('Logo file must be 10MB or smaller.');
+      e.target.value = '';
+      return;
+    }
+    setBusy(true);
+    try {
+      const pngDataUrl = await resizeBusinessLogoToPng(file);
+      onChange(pngDataUrl);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Failed to process logo.');
+    } finally {
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-border bg-muted/25 p-4 flex flex-col sm:flex-row items-start sm:items-center gap-4">
+      <div className="size-20 shrink-0 rounded-xl border border-border bg-white p-1.5 flex items-center justify-center overflow-hidden shadow-xs">
+        {value ? (
+          <img
+            src={value}
+            alt={`${businessName || 'Business'} logo`}
+            className="size-full object-contain rounded-lg"
+          />
+        ) : (
+          <Building2 className="size-8 text-muted-foreground/50" />
+        )}
+      </div>
+      <div className="space-y-2 min-w-0 flex-1">
+        <div>
+          <p className="text-sm font-semibold text-foreground">Business Logo</p>
+          <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+            Appears on generated statements, receipts, invoices, quotations, job &amp; apprenticeship
+            application forms, offer letters, appointment letters, and payslips. PNG with
+            transparent background works best.
+          </p>
+        </div>
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/svg+xml"
+          disabled={disabled || busy}
+          onChange={(e) => void handleFile(e)}
+          className="hidden"
+        />
+        {!disabled && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => inputRef.current?.click()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary cursor-pointer disabled:opacity-60"
+            >
+              <Upload className="size-3.5" />
+              {busy ? 'Processing logo…' : value ? 'Change logo' : 'Upload logo'}
+            </button>
+            {value && (
+              <button
+                type="button"
+                onClick={() => onChange('')}
+                className="inline-flex h-9 items-center gap-1 rounded-md px-2.5 text-xs font-medium text-destructive hover:bg-destructive/10 cursor-pointer"
+              >
+                <Trash2 className="size-3.5" />
+                Remove
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function GlobalHubPage() {
-  const { workspace, isAdmin, canCreateBusiness, navigate, setActiveBusinessId } = useApp();
+  const { workspace, user, activeBusiness, isAdmin, canCreateBusiness, navigate, setActiveBusinessId } = useApp();
+  const isCeo = user?.role === 'ceo';
   const businesses = workspace?.businesses || [];
+  const staffLandingPath = activeBusiness
+    ? `/businesses/${activeBusiness.id}`
+    : businesses[0]
+      ? `/businesses/${businesses[0].id}`
+      : '/businesses';
+
+  useEffect(() => {
+    if (user && !isCeo) {
+      navigate(staffLandingPath, { replace: true });
+    }
+  }, [user, isCeo, staffLandingPath, navigate]);
   const branches = workspace?.branches || [];
   const departments = workspace?.departments || [];
   const reviews = workspace?.serviceReviews || [];
@@ -140,6 +285,10 @@ export function GlobalHubPage() {
       timelinessAvg: avg(reviews.map((r) => r.timelinessRating)),
     };
   }, [reviews]);
+
+  if (!isCeo) {
+    return null;
+  }
 
   return (
     <div className="space-y-6">
@@ -725,6 +874,7 @@ export function NewBusinessPage() {
     registrationNumber: '',
     description: '',
     debtLimit: '200',
+    logoUrl: '',
   });
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -769,6 +919,12 @@ export function NewBusinessPage() {
             {errorMsg}
           </div>
         )}
+        <BusinessLogoUploader
+          value={form.logoUrl}
+          businessName={form.name}
+          onChange={(next) => setForm({ ...form, logoUrl: next })}
+          onError={(msg) => toast(msg, 'error')}
+        />
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block space-y-1 text-sm">
             <span className="font-medium">Business name *</span>
@@ -949,12 +1105,16 @@ export function BusinessDetailPage({
   businessId: string;
   initialTab?: string;
 }) {
-  const { workspace, canCreateBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const { workspace, user, canCreateBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
+  const STAFF_BIZ_TABS: BusinessTabId[] = ['overview', 'branches', 'departments'];
   const biz =
     workspace?.businesses.find((b) => b.id === businessId) || workspace?.businesses[0];
 
   const resolvedInitial: BusinessTabId =
-    initialTab && VALID_BIZ_TABS.includes(initialTab as BusinessTabId)
+    initialTab &&
+    VALID_BIZ_TABS.includes(initialTab as BusinessTabId) &&
+    (isCeo || STAFF_BIZ_TABS.includes(initialTab as BusinessTabId))
       ? (initialTab as BusinessTabId)
       : 'overview';
 
@@ -987,12 +1147,16 @@ export function BusinessDetailPage({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (initialTab && VALID_BIZ_TABS.includes(initialTab as BusinessTabId)) {
+    if (
+      initialTab &&
+      VALID_BIZ_TABS.includes(initialTab as BusinessTabId) &&
+      (isCeo || STAFF_BIZ_TABS.includes(initialTab as BusinessTabId))
+    ) {
       setTab(initialTab as BusinessTabId);
-    } else if (!initialTab) {
+    } else {
       setTab('overview');
     }
-  }, [initialTab, businessId]);
+  }, [initialTab, businessId, isCeo]);
 
   if (!biz) {
     return (
@@ -1222,19 +1386,23 @@ export function BusinessDetailPage({
         <div className="h-[3px] w-full rounded-full bg-primary" />
       </div>
 
-      {/* 9-Tab Navigation matching Screenshot */}
+      {/* Tab Navigation — staff only see Overview, Branches & Departments */}
       <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-muted/70 p-1">
         {(
           [
             { id: 'overview', label: 'Overview' },
             { id: 'branches', label: `Branches (${branches.length})` },
             { id: 'departments', label: `Departments (${departments.length})` },
-            { id: 'accounts', label: 'Bank & MoMo' },
-            { id: 'loans', label: `Loans (${loans.length})` },
-            { id: 'production', label: 'Production cost' },
-            { id: 'settings', label: 'Settings' },
-            { id: 'sms', label: 'SMS settings' },
-            { id: 'payment', label: 'Payment settings' },
+            ...(isCeo
+              ? [
+                  { id: 'accounts' as BusinessTabId, label: 'Bank & MoMo' },
+                  { id: 'loans' as BusinessTabId, label: `Loans (${loans.length})` },
+                  { id: 'production' as BusinessTabId, label: 'Production cost' },
+                  { id: 'settings' as BusinessTabId, label: 'Settings' },
+                  { id: 'sms' as BusinessTabId, label: 'SMS settings' },
+                  { id: 'payment' as BusinessTabId, label: 'Payment settings' },
+                ]
+              : []),
           ] as { id: BusinessTabId; label: string }[]
         ).map((t) => (
           <button
@@ -1255,177 +1423,233 @@ export function BusinessDetailPage({
       {/* TAB 1: OVERVIEW */}
       {tab === 'overview' && (
         <div className="space-y-6">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {[
-              {
-                label: 'Outstanding',
-                value: formatMoney(owed, biz.currency),
-                sub: `${debtors.length} unpaid invoices`,
-                icon: HandCoins,
-                danger: owed > 0,
-              },
-              {
-                label: 'Invoiced this month',
-                value: formatMoney(invoicedThisMonth, biz.currency),
-                sub: 'all sent invoices',
-                icon: FileSpreadsheet,
-                danger: false,
-              },
-              {
-                label: 'Receipts this month',
-                value: formatMoney(receiptsThisMonth, biz.currency),
-                sub: 'money collected',
-                icon: Banknote,
-                danger: false,
-              },
-              {
-                label: 'Expenses this month',
-                value: formatMoney(expensesThisMonth, biz.currency),
-                sub: 'money spent',
-                icon: TrendingDown,
-                danger: false,
-              },
-            ].map((stat) => {
-              const Icon = stat.icon;
-              return (
-                <div
-                  key={stat.label}
-                  className={`rounded-xl border border-border border-t-2 bg-card p-5 ${
-                    stat.danger ? 'border-t-destructive' : 'border-t-primary'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-muted-foreground">{stat.label}</div>
-                      <div
-                        className={`my-1.5 text-2xl font-bold tabular-nums ${
-                          stat.danger ? 'text-destructive' : 'text-foreground'
-                        }`}
-                      >
-                        {stat.value}
-                      </div>
-                      <div className="text-xs text-muted-foreground">{stat.sub}</div>
-                    </div>
-                    <span
-                      className={`grid size-9 shrink-0 place-items-center rounded-lg ${
-                        stat.danger
-                          ? 'bg-destructive/10 text-destructive'
-                          : 'bg-primary/10 text-primary'
+          {isCeo ? (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {[
+                  {
+                    label: 'Outstanding',
+                    value: formatMoney(owed, biz.currency),
+                    sub: `${debtors.length} unpaid invoices`,
+                    icon: HandCoins,
+                    danger: owed > 0,
+                  },
+                  {
+                    label: 'Invoiced this month',
+                    value: formatMoney(invoicedThisMonth, biz.currency),
+                    sub: 'all sent invoices',
+                    icon: FileSpreadsheet,
+                    danger: false,
+                  },
+                  {
+                    label: 'Receipts this month',
+                    value: formatMoney(receiptsThisMonth, biz.currency),
+                    sub: 'money collected',
+                    icon: Banknote,
+                    danger: false,
+                  },
+                  {
+                    label: 'Expenses this month',
+                    value: formatMoney(expensesThisMonth, biz.currency),
+                    sub: 'money spent',
+                    icon: TrendingDown,
+                    danger: false,
+                  },
+                ].map((stat) => {
+                  const Icon = stat.icon;
+                  return (
+                    <div
+                      key={stat.label}
+                      className={`rounded-xl border border-border border-t-2 bg-card p-5 ${
+                        stat.danger ? 'border-t-destructive' : 'border-t-primary'
                       }`}
                     >
-                      <Icon className="size-4" />
-                    </span>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-muted-foreground">{stat.label}</div>
+                          <div
+                            className={`my-1.5 text-2xl font-bold tabular-nums ${
+                              stat.danger ? 'text-destructive' : 'text-foreground'
+                            }`}
+                          >
+                            {stat.value}
+                          </div>
+                          <div className="text-xs text-muted-foreground">{stat.sub}</div>
+                        </div>
+                        <span
+                          className={`grid size-9 shrink-0 place-items-center rounded-lg ${
+                            stat.danger
+                              ? 'bg-destructive/10 text-destructive'
+                              : 'bg-primary/10 text-primary'
+                          }`}
+                        >
+                          <Icon className="size-4" />
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="grid gap-4 lg:grid-cols-3">
+                <div className="rounded-xl border border-border bg-card p-5 lg:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
+                    <div>
+                      <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                        {overviewPeriod === 'month' ? 'Month to date' : 'All time cumulative'}
+                      </p>
+                      <h2 className="text-lg font-semibold">Financial overview</h2>
+                    </div>
+                    <div className="inline-flex rounded-md border border-border bg-muted/50 p-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setOverviewPeriod('month')}
+                        className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                          overviewPeriod === 'month' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground'
+                        }`}
+                      >
+                        This Month
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOverviewPeriod('all')}
+                        className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                          overviewPeriod === 'all' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground'
+                        }`}
+                      >
+                        All Time
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-5 space-y-5">
+                    {[
+                      { label: 'Invoiced', value: invoicedDisplay, color: 'fill-chart-3' },
+                      { label: 'Receipts', value: receiptsDisplay, color: 'fill-chart-1' },
+                      { label: 'Expenses', value: expensesDisplay, color: 'fill-chart-2' },
+                    ].map((bar) => (
+                      <div key={bar.label} className="space-y-1.5">
+                        <div className="flex justify-between text-sm">
+                          <span className="text-muted-foreground">{bar.label}</span>
+                          <span className="font-semibold tabular-nums">
+                            {formatMoney(bar.value, biz.currency)}
+                          </span>
+                        </div>
+                        <svg viewBox="0 0 600 14" className="h-3.5 w-full" preserveAspectRatio="none">
+                          <rect width="600" height="14" rx="3" className="fill-muted" />
+                          <rect
+                            width={bar.value > 0 ? Math.max(8, (bar.value / maxBar) * 600) : 0}
+                            height="14"
+                            rx="3"
+                            className={bar.color}
+                          />
+                        </svg>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              );
-            })}
-          </div>
 
-          <div className="grid gap-4 lg:grid-cols-3">
-            <div className="rounded-xl border border-border bg-card p-5 lg:col-span-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
-                <div>
+                <div className="rounded-xl border border-primary/20 bg-primary/5 p-5">
                   <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                    {overviewPeriod === 'month' ? 'Month to date' : 'All time cumulative'}
+                    Receipts less expenses
                   </p>
-                  <h2 className="text-lg font-semibold">Financial overview</h2>
-                </div>
-                <div className="inline-flex rounded-md border border-border bg-muted/50 p-0.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setOverviewPeriod('month')}
-                    className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
-                      overviewPeriod === 'month' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground'
+                  <h2 className="text-lg font-semibold">Net movement</h2>
+                  <p
+                    className={`mt-2 text-2xl font-bold tabular-nums ${
+                      netMovement >= 0 ? 'text-primary' : 'text-destructive'
                     }`}
                   >
-                    This Month
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOverviewPeriod('all')}
-                    className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
-                      overviewPeriod === 'all' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground'
-                    }`}
-                  >
-                    All Time
-                  </button>
-                </div>
-              </div>
-              <div className="mt-5 space-y-5">
-                {[
-                  { label: 'Invoiced', value: invoicedDisplay, color: 'fill-chart-3' },
-                  { label: 'Receipts', value: receiptsDisplay, color: 'fill-chart-1' },
-                  { label: 'Expenses', value: expensesDisplay, color: 'fill-chart-2' },
-                ].map((bar) => (
-                  <div key={bar.label} className="space-y-1.5">
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">{bar.label}</span>
-                      <span className="font-semibold tabular-nums">
-                        {formatMoney(bar.value, biz.currency)}
-                      </span>
-                    </div>
-                    <svg viewBox="0 0 600 14" className="h-3.5 w-full" preserveAspectRatio="none">
-                      <rect width="600" height="14" rx="3" className="fill-muted" />
-                      <rect
-                        width={bar.value > 0 ? Math.max(8, (bar.value / maxBar) * 600) : 0}
-                        height="14"
-                        rx="3"
-                        className={bar.color}
-                      />
+                    {formatMoney(netMovement, biz.currency)}
+                  </p>
+                  <div className="my-5 flex justify-center">
+                    <svg viewBox="0 0 160 160" className="size-36">
+                      <circle cx="80" cy="80" r="60" fill="none" strokeWidth="14" className="stroke-muted" />
+                      {totalCashFlow > 0 && (
+                        <>
+                          <circle cx="80" cy="80" r="60" fill="none" strokeWidth="14" className="stroke-chart-2" />
+                          <circle
+                            cx="80"
+                            cy="80"
+                            r="60"
+                            fill="none"
+                            strokeWidth="14"
+                            pathLength={100}
+                            strokeDasharray={`${receiptsShare * 100} 100`}
+                            transform="rotate(-90 80 80)"
+                            className="stroke-chart-1"
+                          />
+                        </>
+                      )}
+                      <text x="80" y="78" textAnchor="middle" className="fill-foreground text-xl font-semibold">
+                        {Math.round(receiptsShare * 100)}%
+                      </text>
+                      <text x="80" y="98" textAnchor="middle" className="fill-muted-foreground text-xs">
+                        Receipts share
+                      </text>
                     </svg>
                   </div>
-                ))}
+                </div>
               </div>
-            </div>
-
-            <div className="rounded-xl border border-primary/20 bg-primary/5 p-5">
-              <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Receipts less expenses
-              </p>
-              <h2 className="text-lg font-semibold">Net movement</h2>
-              <p
-                className={`mt-2 text-2xl font-bold tabular-nums ${
-                  netMovement >= 0 ? 'text-primary' : 'text-destructive'
+            </>
+          ) : (
+            /* Staff View: ONLY Debtors Balance, Branches & Departments */
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div
+                className={`rounded-xl border border-border border-t-2 bg-card p-5 ${
+                  owed > 0 ? 'border-t-destructive' : 'border-t-primary'
                 }`}
               >
-                {formatMoney(netMovement, biz.currency)}
-              </p>
-              <div className="my-5 flex justify-center">
-                <svg viewBox="0 0 160 160" className="size-36">
-                  <circle cx="80" cy="80" r="60" fill="none" strokeWidth="14" className="stroke-muted" />
-                  {totalCashFlow > 0 && (
-                    <>
-                      <circle cx="80" cy="80" r="60" fill="none" strokeWidth="14" className="stroke-chart-2" />
-                      <circle
-                        cx="80"
-                        cy="80"
-                        r="60"
-                        fill="none"
-                        strokeWidth="14"
-                        pathLength={100}
-                        strokeDasharray={`${receiptsShare * 100} 100`}
-                        transform="rotate(-90 80 80)"
-                        className="stroke-chart-1"
-                      />
-                    </>
-                  )}
-                  <text x="80" y="78" textAnchor="middle" className="fill-foreground text-xl font-semibold">
-                    {Math.round(receiptsShare * 100)}%
-                  </text>
-                  <text x="80" y="98" textAnchor="middle" className="fill-muted-foreground text-xs">
-                    Receipts share
-                  </text>
-                </svg>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-muted-foreground">Total Debtors Balance</div>
+                    <div
+                      className={`my-1.5 text-2xl font-bold tabular-nums ${
+                        owed > 0 ? 'text-destructive' : 'text-foreground'
+                      }`}
+                    >
+                      {formatMoney(owed, biz.currency)}
+                    </div>
+                    <div className="text-xs text-muted-foreground">{debtors.length} unpaid invoice(s)</div>
+                  </div>
+                  <span
+                    className={`grid size-9 shrink-0 place-items-center rounded-lg ${
+                      owed > 0 ? 'bg-destructive/10 text-destructive' : 'bg-primary/10 text-primary'
+                    }`}
+                  >
+                    <HandCoins className="size-4" />
+                  </span>
+                </div>
               </div>
-            </div>
-          </div>
 
-          <div className="grid gap-4 lg:grid-cols-3">
-            <div className="rounded-xl border border-border bg-card lg:col-span-2 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => selectTab('branches')}
+                className="rounded-xl border border-border border-t-2 border-t-primary bg-card p-5 text-left hover:bg-muted/25 transition-colors cursor-pointer"
+              >
+                <div className="text-xs font-medium text-muted-foreground">Branches</div>
+                <div className="my-1.5 text-2xl font-bold tabular-nums text-foreground">{branches.length}</div>
+                <div className="text-xs text-primary font-medium">View branches →</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => selectTab('departments')}
+                className="rounded-xl border border-border border-t-2 border-t-primary bg-card p-5 text-left hover:bg-muted/25 transition-colors cursor-pointer"
+              >
+                <div className="text-xs font-medium text-muted-foreground">Departments</div>
+                <div className="my-1.5 text-2xl font-bold tabular-nums text-foreground">{departments.length}</div>
+                <div className="text-xs text-primary font-medium">View departments →</div>
+              </button>
+            </div>
+          )}
+
+          <div className={`grid gap-4 ${isCeo ? 'lg:grid-cols-3' : 'grid-cols-1'}`}>
+            <div className={`rounded-xl border border-border bg-card overflow-hidden ${isCeo ? 'lg:col-span-2' : ''}`}>
               <div className="flex items-center justify-between border-b border-border p-4">
                 <div>
-                  <h3 className="font-semibold">Top debtors</h3>
-                  <p className="text-xs text-muted-foreground">Customers with unpaid balances</p>
+                  <h3 className="font-semibold">{isCeo ? 'Top debtors' : 'Debtors list & balance'}</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Customers with unpaid balances · Total {formatMoney(owed, biz.currency)}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -1453,7 +1677,7 @@ export function BusinessDetailPage({
                         </td>
                       </tr>
                     ) : (
-                      debtors.slice(0, 5).map((d) => (
+                      (isCeo ? debtors.slice(0, 5) : debtors).map((d) => (
                         <tr key={d.id} className="hover:bg-muted/30">
                           <td className="px-4 py-2.5 font-mono text-primary font-medium">{d.invoiceNumber}</td>
                           <td className="px-4 py-2.5">{d.customerName}</td>
@@ -1469,24 +1693,26 @@ export function BusinessDetailPage({
               </div>
             </div>
 
-            <div className="space-y-4">
-              <div className="rounded-xl border border-border bg-card p-5 grid grid-cols-2 gap-4">
-                <div>
-                  <div className="text-xs uppercase tracking-wide text-muted-foreground">Branches</div>
-                  <div className="mt-1 text-2xl font-semibold tabular-nums">{branches.length}</div>
+            {isCeo && (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-border bg-card p-5 grid grid-cols-2 gap-4">
+                  <div>
+                    <div className="text-xs uppercase tracking-wide text-muted-foreground">Branches</div>
+                    <div className="mt-1 text-2xl font-semibold tabular-nums">{branches.length}</div>
+                  </div>
+                  <div>
+                    <div className="text-xs uppercase tracking-wide text-muted-foreground">Departments</div>
+                    <div className="mt-1 text-2xl font-semibold tabular-nums">{departments.length}</div>
+                  </div>
                 </div>
-                <div>
-                  <div className="text-xs uppercase tracking-wide text-muted-foreground">Departments</div>
-                  <div className="mt-1 text-2xl font-semibold tabular-nums">{departments.length}</div>
+                <div className="rounded-xl border border-border bg-card p-5 space-y-1.5 text-sm">
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">Registration</div>
+                  <div className="font-medium">{biz.registrationNumber || 'Not provided'}</div>
+                  <div className="text-muted-foreground">TIN: {biz.taxId || '—'}</div>
+                  <div className="text-muted-foreground font-mono">GPS: {biz.ghanaPostGps || '—'}</div>
                 </div>
               </div>
-              <div className="rounded-xl border border-border bg-card p-5 space-y-1.5 text-sm">
-                <div className="text-xs uppercase tracking-wide text-muted-foreground">Registration</div>
-                <div className="font-medium">{biz.registrationNumber || 'Not provided'}</div>
-                <div className="text-muted-foreground">TIN: {biz.taxId || '—'}</div>
-                <div className="text-muted-foreground font-mono">GPS: {biz.ghanaPostGps || '—'}</div>
-              </div>
-            </div>
+            )}
           </div>
         </div>
       )}
@@ -1691,7 +1917,7 @@ export function BusinessDetailPage({
       )}
 
       {/* TAB 4: BANK & MOMO */}
-      {tab === 'accounts' && (
+      {isCeo && tab === 'accounts' && (
         <div className="space-y-5">
           {canCreateBusiness && (
             <form onSubmit={addMoneyAccount} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-6 items-end">
@@ -1807,7 +2033,7 @@ export function BusinessDetailPage({
       )}
 
       {/* TAB 5: LOANS */}
-      {tab === 'loans' && (
+      {isCeo && tab === 'loans' && (
         <div className="space-y-5">
           {canCreateBusiness && (
             <form onSubmit={addLoan} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-5 items-end">
@@ -1938,22 +2164,22 @@ export function BusinessDetailPage({
       )}
 
       {/* TAB 6: PRODUCTION COST */}
-      {tab === 'production' && (
+      {isCeo && tab === 'production' && (
         <ProductionCostTab business={biz} readOnly={!canCreateBusiness} />
       )}
 
       {/* TAB 7: SETTINGS */}
-      {tab === 'settings' && (
+      {isCeo && tab === 'settings' && (
         <EditBusinessForm business={biz} readOnly={!canCreateBusiness} />
       )}
 
       {/* TAB 8: SMS SETTINGS */}
-      {tab === 'sms' && (
+      {isCeo && tab === 'sms' && (
         <SmsSettingsTab business={biz} readOnly={!canCreateBusiness} />
       )}
 
       {/* TAB 9: PAYMENT SETTINGS */}
-      {tab === 'payment' && (
+      {isCeo && tab === 'payment' && (
         <PaymentSettingsTab business={biz} readOnly={!canCreateBusiness} />
       )}
 
@@ -2172,6 +2398,8 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
         sendPaymentReceiptAlert: form.sendPaymentReceiptAlert,
         sendDebtorReminderAlert: form.sendDebtorReminderAlert,
         sendJobReadyAlert: form.sendJobReadyAlert,
+        autoDailyDebtorSms: form.autoDailyDebtorSms !== false,
+        dailyDebtorSmsTime: form.dailyDebtorSmsTime || '09:00',
       };
       if (apiKeyInput.trim()) {
         payload.apiKey = apiKeyInput.trim();
@@ -2358,6 +2586,61 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
               </label>
             );
           })}
+        </div>
+      </div>
+
+      {/* Automatic Daily Debtor SMS Schedule */}
+      <div className="rounded-xl border border-border bg-muted/25 p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="text-sm font-semibold text-foreground">Automatic Daily Debtor SMS</div>
+            <p className="text-xs text-muted-foreground">
+              Automatically sends one daily SMS reminder with a direct online payment link to every customer with an unpaid invoice balance.
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+            <input
+              disabled={readOnly}
+              type="checkbox"
+              checked={form.autoDailyDebtorSms !== false && form.sendDebtorReminderAlert}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  sendDebtorReminderAlert: e.target.checked ? true : form.sendDebtorReminderAlert,
+                  autoDailyDebtorSms: e.target.checked,
+                })
+              }
+              className="size-4 accent-primary"
+            />
+            <span>Run daily</span>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <label className="block space-y-1 text-xs font-medium">
+            <span>Daily send time (GMT)</span>
+            <input
+              disabled={readOnly || form.autoDailyDebtorSms === false || !form.sendDebtorReminderAlert}
+              type="time"
+              value={form.dailyDebtorSmsTime || '09:00'}
+              onChange={(e) => setForm({ ...form, dailyDebtorSmsTime: e.target.value || '09:00' })}
+              className="h-9 rounded-md border border-input bg-background px-3 text-xs tabular-nums disabled:opacity-50"
+            />
+          </label>
+          {business.smsSettings?.lastDailyDebtorSmsAt && (
+            <div className="text-[11px] text-muted-foreground">
+              Last daily run: <strong>{formatDateTime(business.smsSettings.lastDailyDebtorSmsAt)}</strong> ·{' '}
+              {business.smsSettings.lastDailyDebtorSmsSummary}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-md border border-border bg-background/80 p-2.5 text-[11px] space-y-1">
+          <div className="font-semibold text-muted-foreground">Daily Debtor SMS Preview</div>
+          <p className="font-mono text-foreground break-all">
+            [{form.senderId || 'GGAP'}] Hello Customer Name, reminder from {business.name}: Invoice INV-2026-001 has an outstanding balance of {business.currency} 250.00. Pay online:{' '}
+            {(business.paymentSettings?.paymentLinkBaseUrl || window.location.origin).replace(/\/+$/, '')}/pay/INV-ID
+          </p>
         </div>
       </div>
 
@@ -3080,10 +3363,11 @@ function EditBusinessForm({
   business: Business;
   readOnly?: boolean;
 }) {
-  const { refreshWorkspace, toast } = useApp();
+  const { refreshWorkspace, refreshPublic, toast } = useApp();
   const buildForm = () => ({
     name: business.name,
     tradingName: business.tradingName,
+    logoUrl: business.logoUrl || '',
     slogan: business.slogan,
     phone: business.phone,
     email: business.email || '',
@@ -3112,7 +3396,7 @@ function EditBusinessForm({
 
   useEffect(() => {
     setForm(buildForm());
-  }, [business.id]);
+  }, [business.id, business.logoUrl]);
 
   async function performSave() {
     setSaving(true);
@@ -3120,6 +3404,7 @@ function EditBusinessForm({
       await api.updateBusiness(business.id, {
         name: form.name,
         tradingName: form.tradingName,
+        logoUrl: form.logoUrl,
         slogan: form.slogan,
         phone: form.phone,
         email: form.email,
@@ -3142,7 +3427,7 @@ function EditBusinessForm({
         savPricePerSqftDesigner: Number(form.savPricePerSqftDesigner),
         flexyPricePerSqftDesigner: Number(form.flexyPricePerSqftDesigner),
       });
-      await refreshWorkspace();
+      await Promise.all([refreshWorkspace(), refreshPublic()]);
       toast('Business settings updated.');
     } catch (err) {
       toast((err as Error).message, 'error');
@@ -3174,6 +3459,13 @@ function EditBusinessForm({
           </div>
           <StatusLabel status={form.status} />
         </div>
+        <BusinessLogoUploader
+          value={form.logoUrl}
+          businessName={form.name}
+          disabled={readOnly}
+          onChange={(next) => setForm({ ...form, logoUrl: next })}
+          onError={(msg) => toast(msg, 'error')}
+        />
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block space-y-1 text-sm">
             <span className="font-medium">Business name</span>

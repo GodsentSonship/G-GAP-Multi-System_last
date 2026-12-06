@@ -1,20 +1,33 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Boxes,
   Calculator,
   CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  MessageSquare,
+  PackageCheck,
   Pencil,
   Plus,
   Printer,
   ShoppingCart,
   Smartphone,
   Trash2,
+  UserCheck,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
-import { formatMoney } from '../lib/format';
+import { formatDate, formatDateTime, formatMoney } from '../lib/format';
 import { enqueueOutbox } from '../lib/outbox';
-import type { PrintJob, PrintJobStatus, PurchaseOrder, StockItem } from '../types/ggap';
+import type {
+  PrintJob,
+  PrintJobStatus,
+  PurchaseOrder,
+  StockItem,
+  SupplierPayment,
+} from '../types/ggap';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
 
 const JOB_STATUS_LABELS: Record<PrintJobStatus, string> = {
@@ -27,6 +40,15 @@ const JOB_STATUS_LABELS: Record<PrintJobStatus, string> = {
   cancelled: 'Cancelled',
 };
 
+const STAGE_ORDER: PrintJobStatus[] = [
+  'new',
+  'designing',
+  'printing',
+  'finishing',
+  'ready',
+  'delivered',
+];
+
 const NEXT_STATUS: Partial<Record<PrintJobStatus, PrintJobStatus>> = {
   new: 'designing',
   designing: 'printing',
@@ -38,6 +60,7 @@ const NEXT_STATUS: Partial<Record<PrintJobStatus, PrintJobStatus>> = {
 export function PrintJobsPage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
+  const currency = activeBusiness?.currency || 'GHS';
   const jobs = (workspace?.printJobs || []).filter((j) => j.businessId === bizId);
   const customers = (workspace?.customers || []).filter((c) => c.businessId === bizId);
   const employees = (workspace?.employees || []).filter((e) => e.businessId === bizId);
@@ -73,11 +96,25 @@ export function PrintJobsPage() {
   const [dueDate, setDueDate] = useState(new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
 
+  const stageCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: jobs.length };
+    Object.keys(JOB_STATUS_LABELS).forEach((k) => {
+      counts[k] = jobs.filter((j) => j.status === k).length;
+    });
+    return counts;
+  }, [jobs]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return jobs
       .filter((j) => statusFilter === 'all' || j.status === statusFilter)
-      .filter((j) => !q || `${j.jobNumber} ${j.title} ${j.customerName}`.toLowerCase().includes(q));
+      .filter(
+        (j) =>
+          !q ||
+          `${j.jobNumber} ${j.title} ${j.customerName} ${j.assignedEmployeeName} ${j.createdByName || ''}`
+            .toLowerCase()
+            .includes(q)
+      );
   }, [jobs, search, statusFilter]);
 
   const activeJobs = filtered.filter((j) => j.status !== 'delivered' && j.status !== 'cancelled');
@@ -104,7 +141,7 @@ export function PrintJobsPage() {
       setNotes('');
       setShowNew(false);
       await refreshWorkspace();
-      toast('Print job card created!');
+      toast('Print job card created.');
     } catch (err) {
       toast((err as Error).message, 'error');
     }
@@ -114,7 +151,11 @@ export function PrintJobsPage() {
     try {
       await api.updatePrintJob(job.id, { status });
       await refreshWorkspace();
-      toast(`${job.jobNumber} moved to ${JOB_STATUS_LABELS[status]}.`);
+      if (status === 'ready') {
+        toast(`${job.jobNumber} is Ready for pickup — customer pickup SMS triggered.`);
+      } else {
+        toast(`${job.jobNumber} moved to ${JOB_STATUS_LABELS[status]} (no SMS sent).`);
+      }
     } catch (err) {
       toast((err as Error).message, 'error');
     }
@@ -127,6 +168,7 @@ export function PrintJobsPage() {
     try {
       await api.updatePrintJob(editingJob.id, {
         title: editingJob.title,
+        assignedEmployeeId: editingJob.assignedEmployeeId,
         quotedAmount: Number(editingJob.quotedAmount),
         dueDate: editingJob.dueDate,
         notes: editingJob.notes,
@@ -166,7 +208,7 @@ export function PrintJobsPage() {
             Print Jobs
           </h1>
           <p className="text-sm text-muted-foreground">
-            Large-format Flexy &amp; SAV press production board and square-foot job pricing.
+            Track job creator, assigned handler, and production stage. Customer SMS is sent strictly when a job becomes Ready for pickup.
           </p>
         </div>
         <button
@@ -179,6 +221,28 @@ export function PrintJobsPage() {
         </button>
       </div>
 
+      {/* Stage Filter Strip */}
+      <div className="flex flex-wrap gap-2">
+        {[
+          { key: 'all', label: 'All' },
+          ...STAGE_ORDER.map((s) => ({ key: s, label: JOB_STATUS_LABELS[s] })),
+          { key: 'cancelled', label: 'Cancelled' },
+        ].map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => setStatusFilter(tab.key)}
+            className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer tabular-nums ${
+              statusFilter === tab.key
+                ? 'border-primary bg-primary text-primary-foreground'
+                : 'border-border bg-card text-foreground hover:bg-secondary'
+            }`}
+          >
+            {tab.label} ({stageCounts[tab.key] ?? 0})
+          </button>
+        ))}
+      </div>
+
       {/* Live Sqft Pricing Calculator */}
       <div className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -187,7 +251,8 @@ export function PrintJobsPage() {
             Large-Format Pricing Calculator
           </div>
           <div className="text-xs text-muted-foreground tabular-nums">
-            Flexy: {formatMoney(flexyStd)}/sqft ({formatMoney(flexyDes)} designer) · SAV: {formatMoney(savStd)}/sqft ({formatMoney(savDes)} designer)
+            Flexy: {formatMoney(flexyStd, currency)}/sqft ({formatMoney(flexyDes, currency)} designer) · SAV:{' '}
+            {formatMoney(savStd, currency)}/sqft ({formatMoney(savDes, currency)} designer)
           </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-6 items-end">
@@ -242,9 +307,11 @@ export function PrintJobsPage() {
             Designer rate
           </label>
           <div className="rounded-md bg-card border border-border px-3 py-2 text-right">
-            <div className="text-[11px] text-muted-foreground">{sqft} sq.ft × {qty}</div>
+            <div className="text-[11px] text-muted-foreground">
+              {sqft} sq.ft × {qty}
+            </div>
             <div className="text-base font-bold text-primary tabular-nums">
-              {formatMoney(calculatedQuote, activeBusiness?.currency)}
+              {formatMoney(calculatedQuote, currency)}
             </div>
           </div>
         </div>
@@ -252,7 +319,9 @@ export function PrintJobsPage() {
 
       {showNew && (
         <form onSubmit={createJob} className="rounded-xl border border-border bg-card p-5 space-y-4">
-          <h2 className="text-base font-semibold">Create Job Card (Uses Calculator Quote: {formatMoney(calculatedQuote)})</h2>
+          <h2 className="text-base font-semibold">
+            Create Job Card (Uses Calculator Quote: {formatMoney(calculatedQuote, currency)})
+          </h2>
           <div className="grid gap-3 sm:grid-cols-3">
             <input
               required
@@ -279,7 +348,7 @@ export function PrintJobsPage() {
             >
               {employees.map((emp) => (
                 <option key={emp.id} value={emp.id}>
-                  Operator: {emp.fullName}
+                  Handler: {emp.fullName}
                 </option>
               ))}
             </select>
@@ -297,10 +366,17 @@ export function PrintJobsPage() {
             />
           </div>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowNew(false)} className="min-h-[38px] rounded-md border border-border px-4 text-sm cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setShowNew(false)}
+              className="min-h-[38px] rounded-md border border-border px-4 text-sm cursor-pointer"
+            >
               Cancel
             </button>
-            <button type="submit" className="min-h-[38px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer">
+            <button
+              type="submit"
+              className="min-h-[38px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer"
+            >
               Save job card
             </button>
           </div>
@@ -311,7 +387,11 @@ export function PrintJobsPage() {
         <form onSubmit={saveJobEdit} className="rounded-xl border border-primary/30 bg-primary/5 p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold">Edit job card {editingJob.jobNumber}</h2>
-            <button type="button" onClick={() => setEditingJob(null)} className="text-xs text-muted-foreground underline cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setEditingJob(null)}
+              className="text-xs text-muted-foreground underline cursor-pointer"
+            >
               Cancel
             </button>
           </div>
@@ -322,13 +402,18 @@ export function PrintJobsPage() {
               onChange={(e) => setEditingJob({ ...editingJob, title: e.target.value })}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
             />
-            <input
-              type="number"
-              step="0.01"
-              value={editingJob.quotedAmount}
-              onChange={(e) => setEditingJob({ ...editingJob, quotedAmount: Number(e.target.value) })}
-              className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
-            />
+            <select
+              value={editingJob.assignedEmployeeId || ''}
+              onChange={(e) => setEditingJob({ ...editingJob, assignedEmployeeId: e.target.value || null })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="">Unassigned</option>
+              {employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  Handler: {emp.fullName}
+                </option>
+              ))}
+            </select>
             <select
               value={editingJob.status}
               onChange={(e) => setEditingJob({ ...editingJob, status: e.target.value as PrintJobStatus })}
@@ -336,10 +421,17 @@ export function PrintJobsPage() {
             >
               {Object.entries(JOB_STATUS_LABELS).map(([k, lbl]) => (
                 <option key={k} value={k}>
-                  {lbl}
+                  {lbl} {k === 'ready' ? '(Sends SMS)' : ''}
                 </option>
               ))}
             </select>
+            <input
+              type="number"
+              step="0.01"
+              value={editingJob.quotedAmount}
+              onChange={(e) => setEditingJob({ ...editingJob, quotedAmount: Number(e.target.value) })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+            />
             <input
               type="date"
               value={editingJob.dueDate}
@@ -350,9 +442,13 @@ export function PrintJobsPage() {
               placeholder="Notes"
               value={editingJob.notes}
               onChange={(e) => setEditingJob({ ...editingJob, notes: e.target.value })}
-              className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             />
-            <button type="submit" disabled={busy} className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
+            <button
+              type="submit"
+              disabled={busy}
+              className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
+            >
               Save changes
             </button>
           </div>
@@ -362,13 +458,7 @@ export function PrintJobsPage() {
       <FilterBar
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder="Search job number, title, or customer..."
-        filterValue={statusFilter}
-        onFilterChange={setStatusFilter}
-        filterOptions={[
-          { value: 'all', label: 'All stages' },
-          ...Object.entries(JOB_STATUS_LABELS).map(([k, lbl]) => ({ value: k, label: lbl })),
-        ]}
+        searchPlaceholder="Search job number, title, customer, creator, or handler..."
       />
 
       {filtered.length === 0 ? (
@@ -384,25 +474,69 @@ export function PrintJobsPage() {
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {activeJobs.map((job) => {
               const next = NEXT_STATUS[job.status];
+              const stageIdx = STAGE_ORDER.indexOf(job.status);
               return (
-                <div key={job.id} className="rounded-xl border border-border bg-card p-5 flex flex-col justify-between gap-4">
-                  <div className="space-y-2">
+                <div
+                  key={job.id}
+                  className="rounded-xl border border-border bg-card p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-mono font-semibold text-muted-foreground">{job.jobNumber}</span>
                       <StatusLabel status={job.status} label={JOB_STATUS_LABELS[job.status]} />
                     </div>
                     <h3 className="text-base font-semibold">{job.title}</h3>
-                    <div className="text-sm text-muted-foreground space-y-0.5">
-                      <div>Customer: {job.customerName}</div>
-                      <div>
-                        {job.quantity} pcs · {job.paperSize} · {job.colors}
+
+                    {/* Stage Pipeline Progress */}
+                    <div className="space-y-1">
+                      <div className="grid grid-cols-6 gap-1">
+                        {STAGE_ORDER.map((st, idx) => (
+                          <div
+                            key={st}
+                            title={JOB_STATUS_LABELS[st]}
+                            className={`h-1.5 rounded-sm ${
+                              idx <= stageIdx ? 'bg-primary' : 'bg-muted'
+                            }`}
+                          />
+                        ))}
                       </div>
-                      <div>Handled by: {job.assignedEmployeeName}</div>
-                      {job.dueDate && <div>Due: {job.dueDate}</div>}
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>
+                          Stage {Math.max(1, stageIdx + 1)} of {STAGE_ORDER.length}:{' '}
+                          <strong className="text-foreground">{JOB_STATUS_LABELS[job.status]}</strong>
+                        </span>
+                        {job.stageUpdatedAt && <span>{formatDate(job.stageUpdatedAt)}</span>}
+                      </div>
                     </div>
+
+                    <div className="text-xs text-muted-foreground space-y-1 border-t border-border pt-2.5">
+                      <div>
+                        Customer: <span className="font-medium text-foreground">{job.customerName}</span>
+                      </div>
+                      <div>
+                        Specs: {job.quantity} pcs · {job.paperSize} · {job.colors}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <UserCheck className="size-3.5 text-primary shrink-0" />
+                        Created by:{' '}
+                        <span className="font-medium text-foreground">{job.createdByName || 'System'}</span>
+                      </div>
+                      <div>
+                        Assigned handler:{' '}
+                        <span className="font-medium text-foreground">{job.assignedEmployeeName || 'Unassigned'}</span>
+                      </div>
+                      {job.dueDate && <div>Due: {job.dueDate}</div>}
+                      {job.pickupSmsSentAt && (
+                        <div className="inline-flex items-center gap-1 text-emerald-700 font-medium pt-0.5">
+                          <MessageSquare className="size-3" />
+                          Pickup SMS sent {formatDateTime(job.pickupSmsSentAt)}
+                        </div>
+                      )}
+                    </div>
+
                     <div className="flex items-center justify-between pt-1">
                       <span className="text-base font-semibold tabular-nums">
-                        {formatMoney(job.quotedAmount, activeBusiness?.currency)}
+                        {formatMoney(job.quotedAmount, currency)}
                       </span>
                       <div className="flex gap-1.5">
                         <button
@@ -429,7 +563,9 @@ export function PrintJobsPage() {
                       onClick={() => void advanceStatus(job, next)}
                       className="min-h-[38px] w-full rounded-md border border-primary/30 bg-primary/5 text-xs font-semibold text-primary hover:bg-primary hover:text-primary-foreground transition-colors cursor-pointer"
                     >
-                      Move to {JOB_STATUS_LABELS[next]} →
+                      {next === 'ready'
+                        ? 'Mark Ready for Pickup (Sends SMS) →'
+                        : `Move to ${JOB_STATUS_LABELS[next]} →`}
                     </button>
                   )}
                 </div>
@@ -438,17 +574,38 @@ export function PrintJobsPage() {
           </div>
 
           {closedJobs.length > 0 && (
-            <div className="rounded-xl border border-border bg-card p-5 space-y-3">
-              <h2 className="text-base font-semibold">Completed &amp; delivered</h2>
-              <div className="divide-y divide-border text-sm">
-                {closedJobs.map((j) => (
-                  <div key={j.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                    <span className="font-mono text-xs text-muted-foreground">{j.jobNumber}</span>
-                    <span className="flex-1 font-medium">{j.title}</span>
-                    <StatusLabel status={j.status} label={JOB_STATUS_LABELS[j.status]} />
-                  </div>
-                ))}
+            <div className="rounded-xl border border-border bg-card overflow-x-auto">
+              <div className="border-b border-border px-4 py-3">
+                <h2 className="text-sm font-semibold">Completed &amp; delivered jobs</h2>
               </div>
+              <table className="w-full text-sm">
+                <thead className="bg-muted/50 text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-2.5 text-left font-medium">Job #</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Title</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Created By</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Handler</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Pickup SMS</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {closedJobs.map((j) => (
+                    <tr key={j.id}>
+                      <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">{j.jobNumber}</td>
+                      <td className="px-4 py-2.5 font-medium">{j.title}</td>
+                      <td className="px-4 py-2.5 text-xs text-muted-foreground">{j.createdByName || '—'}</td>
+                      <td className="px-4 py-2.5 text-xs text-muted-foreground">{j.assignedEmployeeName || '—'}</td>
+                      <td className="px-4 py-2.5 text-xs text-muted-foreground">
+                        {j.pickupSmsSentAt ? formatDate(j.pickupSmsSentAt) : '—'}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <StatusLabel status={j.status} label={JOB_STATUS_LABELS[j.status]} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </>
@@ -470,12 +627,53 @@ export function PrintJobsPage() {
 export function StockLevelsPage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
-  const allStock = (workspace?.stockItems || []).filter((s) => s.businessId === bizId);
+  const currency = activeBusiness?.currency || 'GHS';
+  const allStock = useMemo(
+    () => (workspace?.stockItems || []).filter((s) => s.businessId === bizId),
+    [workspace?.stockItems, bizId]
+  );
+  const pendingSupplierPayments = useMemo(
+    () =>
+      (workspace?.supplierPayments || []).filter(
+        (p) => p.businessId === bizId && !p.inventoryReceived
+      ),
+    [workspace?.supplierPayments, bizId]
+  );
+  const stockCounts = useMemo(
+    () =>
+      (workspace?.stockCounts || [])
+        .filter((c) => c.businessId === bizId)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+    [workspace?.stockCounts, bizId]
+  );
+
+  const [tab, setTab] = useState<'levels' | 'receiving' | 'eod'>('levels');
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState('all');
   const [form, setForm] = useState({ name: '', sku: '', unit: 'roll', quantityOnHand: '2', unitCost: '' });
   const [deleteTarget, setDeleteTarget] = useState<StockItem | null>(null);
+  const [receiveTarget, setReceiveTarget] = useState<SupplierPayment | null>(null);
+  const [receiveForm, setReceiveForm] = useState({
+    stockItemId: '',
+    newItemName: '',
+    unit: 'roll',
+    quantity: '1',
+    unitCost: '',
+    notes: '',
+  });
+  const [eodCounts, setEodCounts] = useState<Record<string, string>>({});
+  const [eodNotes, setEodNotes] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const nowMs = Date.now();
+  const overdueCount = pendingSupplierPayments.filter(
+    (p) => p.receiveAlertAt && new Date(p.receiveAlertAt).getTime() <= nowMs
+  ).length;
+  const lowStockCount = allStock.filter((s) => s.quantityOnHand <= s.reorderLevel).length;
+  const totalInventoryValue = allStock.reduce(
+    (s, item) => s + Number(item.quantityOnHand || 0) * Number(item.unitCost || 0),
+    0
+  );
 
   const stock = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -483,6 +681,71 @@ export function StockLevelsPage() {
       .filter((s) => stockFilter === 'all' || s.quantityOnHand <= s.reorderLevel)
       .filter((s) => !q || `${s.name} ${s.sku}`.toLowerCase().includes(q));
   }, [allStock, search, stockFilter]);
+
+  function openReceiveModal(sp: SupplierPayment) {
+    setReceiveTarget(sp);
+    setReceiveForm({
+      stockItemId: allStock[0]?.id || 'new',
+      newItemName: sp.itemsExpected || `Material from ${sp.supplierName}`,
+      unit: 'roll',
+      quantity: '1',
+      unitCost: String(sp.amount || ''),
+      notes: `Received from ${sp.supplierName}`,
+    });
+  }
+
+  async function submitReceive(e: React.FormEvent) {
+    e.preventDefault();
+    if (!receiveTarget) return;
+    setBusy(true);
+    try {
+      const isNew = !receiveForm.stockItemId || receiveForm.stockItemId === 'new';
+      await api.receiveSupplierPayment(receiveTarget.id, {
+        stockItemId: isNew ? undefined : receiveForm.stockItemId,
+        newItemName: isNew ? receiveForm.newItemName : undefined,
+        unit: receiveForm.unit,
+        quantity: Number(receiveForm.quantity || 1),
+        unitCost: Number(receiveForm.unitCost || 0),
+        notes: receiveForm.notes,
+      });
+      setReceiveTarget(null);
+      await refreshWorkspace();
+      toast('Supplier materials received into inventory.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitEodCount(e: React.FormEvent) {
+    e.preventDefault();
+    if (allStock.length === 0) return;
+    setBusy(true);
+    try {
+      const lines = allStock.map((item) => ({
+        stockItemId: item.id,
+        countedQty:
+          eodCounts[item.id] !== undefined && eodCounts[item.id] !== ''
+            ? Number(eodCounts[item.id])
+            : item.quantityOnHand,
+      }));
+      await api.submitEodStockCount({
+        businessId: bizId,
+        countDate: new Date().toISOString().slice(0, 10),
+        notes: eodNotes,
+        lines,
+      });
+      setEodCounts({});
+      setEodNotes('');
+      await refreshWorkspace();
+      toast('End-of-day physical stock count saved and stock levels updated.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function addStock(e: React.FormEvent) {
     e.preventDefault();
@@ -528,110 +791,520 @@ export function StockLevelsPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Stock Levels</h1>
-        <p className="text-sm text-muted-foreground">Track printing rolls, eco-solvent ink sets, and paper inventory.</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Inventory &amp; Stock Levels</h1>
+          <p className="text-sm text-muted-foreground">
+            Receive paid supplier deliveries (12-hour alert tracking), manage stock on hand, and run End-of-Day physical counts.
+          </p>
+        </div>
       </div>
 
-      <form onSubmit={addStock} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-5">
-        <input
-          required
-          placeholder="Material name"
-          value={form.name}
-          onChange={(e) => setForm({ ...form, name: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
-        />
-        <input
-          placeholder="Unit (roll, box, set)"
-          value={form.unit}
-          onChange={(e) => setForm({ ...form, unit: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-        />
-        <input
-          type="number"
-          placeholder="Unit cost (GHS)"
-          value={form.unitCost}
-          onChange={(e) => setForm({ ...form, unitCost: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
-        />
-        <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
-          Add material
+      {/* KPI Strip */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Tracked Materials</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{allStock.length}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">{lowStockCount} low-stock alerts</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Inventory Value</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">
+            {formatMoney(totalInventoryValue, currency)}
+          </div>
+          <div className="mt-0.5 text-xs text-muted-foreground">At current unit cost</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Pending Supplier Receipts</div>
+          <div className={`mt-1 text-2xl font-semibold tabular-nums ${overdueCount > 0 ? 'text-destructive' : ''}`}>
+            {pendingSupplierPayments.length}
+          </div>
+          <div className="mt-0.5 text-xs text-muted-foreground">
+            {overdueCount > 0 ? `${overdueCount} overdue (12h+)` : 'Within 12-hour window'}
+          </div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">EOD Stock Counts</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{stockCounts.length}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">
+            {stockCounts[0] ? `Last: ${formatDate(stockCounts[0].countDate)}` : 'No count logged yet'}
+          </div>
+        </div>
+      </div>
+
+      {/* Sub-tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-border pb-3">
+        <button
+          type="button"
+          onClick={() => setTab('levels')}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-3.5 py-2 text-xs font-medium cursor-pointer ${
+            tab === 'levels'
+              ? 'border-primary bg-primary text-primary-foreground'
+              : 'border-border bg-card hover:bg-secondary'
+          }`}
+        >
+          <Boxes className="size-3.5" />
+          Stock On Hand ({allStock.length})
         </button>
-      </form>
+        <button
+          type="button"
+          onClick={() => setTab('receiving')}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-3.5 py-2 text-xs font-medium cursor-pointer ${
+            tab === 'receiving'
+              ? 'border-primary bg-primary text-primary-foreground'
+              : overdueCount > 0
+                ? 'border-destructive/40 bg-destructive/5 text-destructive hover:bg-destructive/10'
+                : 'border-border bg-card hover:bg-secondary'
+          }`}
+        >
+          <PackageCheck className="size-3.5" />
+          Receive Supplier Deliveries ({pendingSupplierPayments.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('eod')}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-3.5 py-2 text-xs font-medium cursor-pointer ${
+            tab === 'eod'
+              ? 'border-primary bg-primary text-primary-foreground'
+              : 'border-border bg-card hover:bg-secondary'
+          }`}
+        >
+          <ClipboardCheck className="size-3.5" />
+          End-of-Day Physical Count
+        </button>
+      </div>
 
-      <FilterBar
-        search={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Search SKU or material..."
-        filterValue={stockFilter}
-        onFilterChange={setStockFilter}
-        filterOptions={[
-          { value: 'all', label: 'All materials' },
-          { value: 'low', label: 'Low stock alerts only' },
-        ]}
-      />
-
-      {stock.length === 0 ? (
-        <EmptyState
-          icon={Boxes}
-          title="No stock materials found"
-          description="Add a material above or switch the stock filter to view all items."
-        />
-      ) : (
-        <div className="rounded-xl border border-border bg-card overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-muted/50 text-xs text-muted-foreground">
-              <tr>
-                <th className="px-4 py-3 text-left">SKU</th>
-                <th className="px-4 py-3 text-left">Material</th>
-                <th className="px-4 py-3 text-right">Unit cost</th>
-                <th className="px-4 py-3 text-right">On hand</th>
-                <th className="px-4 py-3 text-right">Adjust / Delete</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {stock.map((s) => {
-                const low = s.quantityOnHand <= s.reorderLevel;
-                return (
-                  <tr key={s.id}>
-                    <td className="px-4 py-3 font-mono text-xs text-muted-foreground">{s.sku}</td>
-                    <td className="px-4 py-3 font-medium">
-                      {s.name}
-                      {low && <span className="ml-2 text-xs font-semibold text-amber-600">· Low stock</span>}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums">{formatMoney(s.unitCost)}</td>
-                    <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                      {s.quantityOnHand} {s.unit}
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
-                      <button
-                        type="button"
-                        onClick={() => void adjust(s.id, s.quantityOnHand - 1)}
-                        className="inline-flex size-8 items-center justify-center rounded border border-border hover:bg-secondary cursor-pointer"
-                      >
-                        −
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void adjust(s.id, s.quantityOnHand + 1)}
-                        className="inline-flex size-8 items-center justify-center rounded border border-border hover:bg-secondary cursor-pointer"
-                      >
-                        +
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget(s)}
-                        aria-label={`Delete ${s.name}`}
-                        className="inline-flex size-8 items-center justify-center rounded border border-destructive/30 text-destructive hover:bg-destructive/10 cursor-pointer"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </button>
-                    </td>
+      {tab === 'receiving' && (
+        <div className="space-y-4">
+          {pendingSupplierPayments.length === 0 ? (
+            <EmptyState
+              icon={PackageCheck}
+              title="All supplier deliveries received"
+              description="When you pay a supplier on the Suppliers page, it appears here with a 12-hour alert until received into stock."
+            />
+          ) : (
+            <div className="rounded-xl border border-border bg-card overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-muted/50 text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-3 text-left font-medium">Paid On</th>
+                    <th className="px-4 py-3 text-left font-medium">Supplier</th>
+                    <th className="px-4 py-3 text-left font-medium">Expected Materials</th>
+                    <th className="px-4 py-3 text-right font-medium">Amount Paid</th>
+                    <th className="px-4 py-3 text-left font-medium">12h Alert Status</th>
+                    <th className="px-4 py-3 text-right font-medium">Action</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {pendingSupplierPayments.map((sp) => {
+                    const isOverdue =
+                      sp.receiveAlertAt && new Date(sp.receiveAlertAt).getTime() <= nowMs;
+                    const hoursLeft = sp.receiveAlertAt
+                      ? Math.max(0, Math.ceil((new Date(sp.receiveAlertAt).getTime() - nowMs) / 3600000))
+                      : 0;
+                    return (
+                      <tr key={sp.id}>
+                        <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
+                          {formatDateTime(sp.paidAt || sp.paymentDate)}
+                        </td>
+                        <td className="px-4 py-3 font-medium">{sp.supplierName}</td>
+                        <td className="px-4 py-3 text-xs text-muted-foreground">{sp.itemsExpected}</td>
+                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                          {formatMoney(sp.amount, currency)}
+                        </td>
+                        <td className="px-4 py-3 text-xs">
+                          {isOverdue ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-destructive">
+                              <AlertTriangle className="size-3.5" />
+                              Overdue (12h+ elapsed)
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-amber-700">
+                              <Clock className="size-3.5" />
+                              {hoursLeft}h remaining
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => openReceiveModal(sp)}
+                            className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground cursor-pointer"
+                          >
+                            <CheckCircle2 className="size-3.5" />
+                            Receive into Stock
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'eod' && (
+        <div className="space-y-5">
+          <form onSubmit={submitEodCount} className="rounded-xl border border-border bg-card overflow-hidden">
+            <div className="border-b border-border px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold">End-of-Day Physical Stock Count</h2>
+                <p className="text-xs text-muted-foreground">
+                  Enter the actual physical count remaining for each item at close of business. Variances are logged automatically.
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={busy || allStock.length === 0}
+                className="h-9 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground cursor-pointer"
+              >
+                {busy ? 'Saving...' : 'Save EOD Stock Count'}
+              </button>
+            </div>
+            {allStock.length === 0 ? (
+              <div className="p-6 text-sm text-muted-foreground">Add stock materials first to run a count.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted/50 text-xs text-muted-foreground">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left font-medium">SKU</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Material</th>
+                      <th className="px-4 py-2.5 text-right font-medium">System Qty</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Physical Count</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Variance</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Variance Value</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {allStock.map((item) => {
+                      const raw = eodCounts[item.id];
+                      const counted = raw !== undefined && raw !== '' ? Number(raw) : item.quantityOnHand;
+                      const variance = counted - item.quantityOnHand;
+                      const varVal = variance * Number(item.unitCost || 0);
+                      return (
+                        <tr key={item.id}>
+                          <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">{item.sku}</td>
+                          <td className="px-4 py-2.5 font-medium">{item.name}</td>
+                          <td className="px-4 py-2.5 text-right tabular-nums text-muted-foreground">
+                            {item.quantityOnHand} {item.unit}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={raw !== undefined ? raw : String(item.quantityOnHand)}
+                              onChange={(e) => setEodCounts({ ...eodCounts, [item.id]: e.target.value })}
+                              className="h-8 w-24 rounded-md border border-input bg-background px-2 text-right text-sm tabular-nums"
+                            />
+                          </td>
+                          <td
+                            className={`px-4 py-2.5 text-right text-xs font-semibold tabular-nums ${
+                              variance < 0
+                                ? 'text-destructive'
+                                : variance > 0
+                                  ? 'text-emerald-700'
+                                  : 'text-muted-foreground'
+                            }`}
+                          >
+                            {variance > 0 ? `+${variance}` : variance} {item.unit}
+                          </td>
+                          <td className="px-4 py-2.5 text-right text-xs tabular-nums">
+                            {formatMoney(varVal, currency)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <div className="border-t border-border p-4">
+              <input
+                placeholder="Notes on usage, spoilage, or discrepancies..."
+                value={eodNotes}
+                onChange={(e) => setEodNotes(e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+              />
+            </div>
+          </form>
+
+          {stockCounts.length > 0 && (
+            <div className="rounded-xl border border-border bg-card overflow-x-auto">
+              <div className="border-b border-border px-4 py-3">
+                <h3 className="text-sm font-semibold">Recent Physical Stock Counts</h3>
+              </div>
+              <table className="w-full text-sm">
+                <thead className="bg-muted/50 text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-2.5 text-left font-medium">Date</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Recorded By</th>
+                    <th className="px-4 py-2.5 text-right font-medium">Items Counted</th>
+                    <th className="px-4 py-2.5 text-right font-medium">Total Variance Value</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Notes</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {stockCounts.slice(0, 10).map((c) => (
+                    <tr key={c.id}>
+                      <td className="px-4 py-2.5 text-xs">{formatDate(c.countDate)}</td>
+                      <td className="px-4 py-2.5 text-xs font-medium">{c.recordedBy}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums text-xs">{c.lines.length}</td>
+                      <td
+                        className={`px-4 py-2.5 text-right tabular-nums text-xs font-semibold ${
+                          c.totalVarianceValue < 0
+                            ? 'text-destructive'
+                            : c.totalVarianceValue > 0
+                              ? 'text-emerald-700'
+                              : 'text-muted-foreground'
+                        }`}
+                      >
+                        {formatMoney(c.totalVarianceValue, currency)}
+                      </td>
+                      <td className="px-4 py-2.5 text-xs text-muted-foreground">{c.notes || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'levels' && (
+        <>
+          <form onSubmit={addStock} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-6">
+            <input
+              required
+              placeholder="Material name"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
+            />
+            <input
+              placeholder="SKU (optional)"
+              value={form.sku}
+              onChange={(e) => setForm({ ...form, sku: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm font-mono"
+            />
+            <input
+              placeholder="Unit (roll, box, set)"
+              value={form.unit}
+              onChange={(e) => setForm({ ...form, unit: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              type="number"
+              step="0.01"
+              placeholder={`Unit cost (${currency})`}
+              value={form.unitCost}
+              onChange={(e) => setForm({ ...form, unitCost: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+            />
+            <button
+              type="submit"
+              className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
+            >
+              Add material
+            </button>
+          </form>
+
+          <FilterBar
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Search SKU or material..."
+            filterValue={stockFilter}
+            onFilterChange={setStockFilter}
+            filterOptions={[
+              { value: 'all', label: 'All materials' },
+              { value: 'low', label: 'Low stock alerts only' },
+            ]}
+          />
+
+          {stock.length === 0 ? (
+            <EmptyState
+              icon={Boxes}
+              title="No stock materials found"
+              description="Add a material above or switch the stock filter to view all items."
+            />
+          ) : (
+            <div className="rounded-xl border border-border bg-card overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-muted/50 text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-3 text-left font-medium">SKU</th>
+                    <th className="px-4 py-3 text-left font-medium">Material</th>
+                    <th className="px-4 py-3 text-right font-medium">Unit Cost</th>
+                    <th className="px-4 py-3 text-right font-medium">On Hand</th>
+                    <th className="px-4 py-3 text-right font-medium">Stock Value</th>
+                    <th className="px-4 py-3 text-right font-medium">Adjust / Delete</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {stock.map((s) => {
+                    const low = s.quantityOnHand <= s.reorderLevel;
+                    return (
+                      <tr key={s.id} className="hover:bg-muted/30">
+                        <td className="px-4 py-3 font-mono text-xs text-muted-foreground">{s.sku}</td>
+                        <td className="px-4 py-3 font-medium">
+                          {s.name}
+                          {low && <span className="ml-2 text-xs font-semibold text-amber-600">· Low stock</span>}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums">{formatMoney(s.unitCost, currency)}</td>
+                        <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                          {s.quantityOnHand} {s.unit}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-muted-foreground">
+                          {formatMoney(s.quantityOnHand * s.unitCost, currency)}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => void adjust(s.id, s.quantityOnHand - 1)}
+                            className="inline-flex size-8 items-center justify-center rounded border border-border hover:bg-secondary cursor-pointer"
+                          >
+                            −
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void adjust(s.id, s.quantityOnHand + 1)}
+                            className="inline-flex size-8 items-center justify-center rounded border border-border hover:bg-secondary cursor-pointer"
+                          >
+                            +
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(s)}
+                            aria-label={`Delete ${s.name}`}
+                            className="inline-flex size-8 items-center justify-center rounded border border-destructive/30 text-destructive hover:bg-destructive/10 cursor-pointer"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Receive Supplier Payment Modal */}
+      {receiveTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <form
+            onSubmit={submitReceive}
+            className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold">Receive Supplier Delivery</h2>
+                <p className="text-xs text-muted-foreground">
+                  {receiveTarget.supplierName} · Paid {formatMoney(receiveTarget.amount, currency)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiveTarget(null)}
+                className="rounded p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+              Expected: <strong className="text-foreground">{receiveTarget.itemsExpected}</strong>
+            </div>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Add Quantity To</span>
+              <select
+                value={receiveForm.stockItemId}
+                onChange={(e) => setReceiveForm({ ...receiveForm, stockItemId: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              >
+                <option value="new">+ Create new stock material</option>
+                {allStock.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} (Current: {s.quantityOnHand} {s.unit})
+                  </option>
+                ))}
+              </select>
+            </label>
+            {receiveForm.stockItemId === 'new' && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>New Material Name *</span>
+                  <input
+                    required
+                    value={receiveForm.newItemName}
+                    onChange={(e) => setReceiveForm({ ...receiveForm, newItemName: e.target.value })}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  />
+                </label>
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Unit</span>
+                  <input
+                    value={receiveForm.unit}
+                    onChange={(e) => setReceiveForm({ ...receiveForm, unit: e.target.value })}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  />
+                </label>
+              </div>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block space-y-1 text-xs font-medium">
+                <span>Quantity Received *</span>
+                <input
+                  required
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={receiveForm.quantity}
+                  onChange={(e) => setReceiveForm({ ...receiveForm, quantity: e.target.value })}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+                />
+              </label>
+              <label className="block space-y-1 text-xs font-medium">
+                <span>Unit Cost ({currency})</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={receiveForm.unitCost}
+                  onChange={(e) => setReceiveForm({ ...receiveForm, unitCost: e.target.value })}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+                />
+              </label>
+            </div>
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Receiving Notes</span>
+              <input
+                value={receiveForm.notes}
+                onChange={(e) => setReceiveForm({ ...receiveForm, notes: e.target.value })}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setReceiveTarget(null)}
+                className="h-9 rounded-md border border-border px-4 text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="h-9 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground cursor-pointer"
+              >
+                {busy ? 'Receiving...' : 'Confirm Receipt'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -651,24 +1324,51 @@ export function StockLevelsPage() {
 export function PurchaseOrdersPage() {
   const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
+  const currency = activeBusiness?.currency || 'GHS';
   const orders = (workspace?.purchaseOrders || []).filter((p) => p.businessId === bizId);
-  const [form, setForm] = useState({ supplierName: '', itemsSummary: '', totalAmount: '' });
+  const moneyAccounts = (workspace?.moneyAccounts || []).filter((m) => m.businessId === bizId);
+
+  const [form, setForm] = useState({
+    supplierName: '',
+    supplierPhone: '',
+    itemsSummary: '',
+    totalAmount: '',
+    paymentMethod: 'cash' as 'cash' | 'mobile_money' | 'bank_transfer',
+    moneyAccountId: '',
+  });
   const [deletePo, setDeletePo] = useState<PurchaseOrder | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const totalSpent = orders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+
   async function createPo(e: React.FormEvent) {
     e.preventDefault();
+    setBusy(true);
     try {
       await api.createPurchaseOrder({
         businessId: bizId,
-        ...form,
+        supplierName: form.supplierName,
+        supplierPhone: form.supplierPhone,
+        isUnknownSupplier: true,
+        itemsSummary: form.itemsSummary,
         totalAmount: Number(form.totalAmount || 0),
+        paymentMethod: form.paymentMethod,
+        moneyAccountId: form.moneyAccountId || moneyAccounts[0]?.id || '',
       });
-      setForm({ supplierName: '', itemsSummary: '', totalAmount: '' });
+      setForm({
+        supplierName: '',
+        supplierPhone: '',
+        itemsSummary: '',
+        totalAmount: '',
+        paymentMethod: 'cash',
+        moneyAccountId: '',
+      });
       await refreshWorkspace();
-      toast('Purchase order created.');
+      toast('Walk-in purchase recorded and automatically logged as an Expense.');
     } catch (err) {
       toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -699,55 +1399,131 @@ export function PurchaseOrdersPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Purchase Orders</h1>
-        <p className="text-sm text-muted-foreground">Supplier restock orders for production materials.</p>
-      </div>
-      <form onSubmit={createPo} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-4">
-        <input
-          required
-          placeholder="Supplier name"
-          value={form.supplierName}
-          onChange={(e) => setForm({ ...form, supplierName: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-        />
-        <input
-          required
-          placeholder="Items summary"
-          value={form.itemsSummary}
-          onChange={(e) => setForm({ ...form, itemsSummary: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-        />
-        <input
-          required
-          type="number"
-          placeholder="Total (GHS)"
-          value={form.totalAmount}
-          onChange={(e) => setForm({ ...form, totalAmount: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
-        />
-        <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
-          Create PO
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Purchase Orders (One-Off / Walk-In)</h1>
+          <p className="text-sm text-muted-foreground">
+            For purchases from unknown or one-off walk-in vendors. Every purchase is automatically recorded as an Expense and deducted from your selected account.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('/sales/suppliers')}
+          className="h-9 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+        >
+          Pay Registered Supplier →
         </button>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Walk-In Orders</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{orders.length}</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Total Expensed</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(totalSpent, currency)}</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Awaiting Delivery</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">
+            {orders.filter((o) => o.status === 'ordered').length}
+          </div>
+        </div>
+      </div>
+
+      <form onSubmit={createPo} className="rounded-xl border border-border bg-card p-5 space-y-3">
+        <div className="text-sm font-semibold">Record one-off / unknown supplier purchase</div>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <input
+            required
+            placeholder="Walk-in vendor / shop name *"
+            value={form.supplierName}
+            onChange={(e) => setForm({ ...form, supplierName: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+          />
+          <input
+            placeholder="Vendor phone (optional)"
+            value={form.supplierPhone}
+            onChange={(e) => setForm({ ...form, supplierPhone: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm font-mono"
+          />
+          <input
+            required
+            type="number"
+            step="0.01"
+            min="0.01"
+            placeholder={`Total paid (${currency}) *`}
+            value={form.totalAmount}
+            onChange={(e) => setForm({ ...form, totalAmount: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+          />
+          <input
+            required
+            placeholder="Items / materials bought *"
+            value={form.itemsSummary}
+            onChange={(e) => setForm({ ...form, itemsSummary: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+          />
+          <select
+            value={form.paymentMethod}
+            onChange={(e) =>
+              setForm({
+                ...form,
+                paymentMethod: e.target.value as 'cash' | 'mobile_money' | 'bank_transfer',
+              })
+            }
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+          >
+            <option value="cash">Paid by Cash</option>
+            <option value="mobile_money">Paid by Mobile Money</option>
+            <option value="bank_transfer">Paid by Bank Transfer</option>
+          </select>
+          <select
+            value={form.moneyAccountId || moneyAccounts[0]?.id || ''}
+            onChange={(e) => setForm({ ...form, moneyAccountId: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+          >
+            {moneyAccounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                Deduct: {a.name} ({formatMoney(a.balance, currency)})
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <span className="text-xs text-muted-foreground">
+            Automatically creates a matching Expense entry and updates the chosen account balance.
+          </span>
+          <button
+            type="submit"
+            disabled={busy}
+            className="h-9 rounded-md bg-primary px-5 text-xs font-medium text-primary-foreground cursor-pointer"
+          >
+            {busy ? 'Recording...' : 'Record PO & Log Expense'}
+          </button>
+        </div>
       </form>
+
       {orders.length === 0 ? (
         <EmptyState
           icon={ShoppingCart}
-          title="No purchase orders yet"
-          description="Create a restock order above when ordering ink, paper, or consumables from suppliers."
+          title="No walk-in purchase orders yet"
+          description="Use the form above for one-off purchases from unknown vendors. For regular suppliers, use the Suppliers page."
         />
       ) : (
         <div className="rounded-xl border border-border bg-card overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-muted/50 text-xs text-muted-foreground">
               <tr>
-                <th className="px-4 py-3 text-left">PO #</th>
-                <th className="px-4 py-3 text-left">Supplier</th>
-                <th className="px-4 py-3 text-left">Summary</th>
-                <th className="px-4 py-3 text-left">Date</th>
-                <th className="px-4 py-3 text-right">Total</th>
-                <th className="px-4 py-3 text-left">Status</th>
-                <th className="px-4 py-3 text-right">Action</th>
+                <th className="px-4 py-3 text-left font-medium">PO #</th>
+                <th className="px-4 py-3 text-left font-medium">Vendor</th>
+                <th className="px-4 py-3 text-left font-medium">Items</th>
+                <th className="px-4 py-3 text-left font-medium">Date</th>
+                <th className="px-4 py-3 text-left font-medium">Expense Sync</th>
+                <th className="px-4 py-3 text-right font-medium">Total</th>
+                <th className="px-4 py-3 text-left font-medium">Status</th>
+                <th className="px-4 py-3 text-right font-medium">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -759,10 +1535,24 @@ export function PurchaseOrdersPage() {
                   >
                     {po.poNumber}
                   </td>
-                  <td className="px-4 py-3">{po.supplierName}</td>
+                  <td className="px-4 py-3">
+                    <div className="font-medium">{po.supplierName}</div>
+                    {po.supplierPhone && (
+                      <div className="text-[11px] font-mono text-muted-foreground">{po.supplierPhone}</div>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-muted-foreground">{po.itemsSummary}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{po.orderDate}</td>
-                  <td className="px-4 py-3 text-right font-semibold tabular-nums">{formatMoney(po.totalAmount)}</td>
+                  <td className="px-4 py-3 text-xs text-muted-foreground">{po.orderDate}</td>
+                  <td className="px-4 py-3 text-xs">
+                    {po.expenseId ? (
+                      <span className="font-medium text-emerald-700">Auto-expensed</span>
+                    ) : (
+                      <span className="text-muted-foreground">Manual</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-right font-semibold tabular-nums">
+                    {formatMoney(po.totalAmount, currency)}
+                  </td>
                   <td className="px-4 py-3">
                     <StatusLabel status={po.status} />
                   </td>
@@ -850,13 +1640,21 @@ export function PurchaseOrderDetailPage({ poId }: { poId: string }) {
       <div className="rounded-xl border border-border bg-card p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-primary">Purchase Order</p>
+            <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+              Walk-In Purchase Order
+            </p>
             <h1 className="text-2xl font-semibold font-mono">{po.poNumber}</h1>
-            <p className="text-sm text-muted-foreground">Supplier: {po.supplierName}</p>
+            <p className="text-sm text-muted-foreground">
+              Vendor: {po.supplierName}
+              {po.supplierPhone ? ` · ${po.supplierPhone}` : ''}
+            </p>
           </div>
           <div className="text-right text-sm">
             <div>Order Date: {po.orderDate}</div>
             <div className="font-semibold capitalize text-primary">Status: {po.status}</div>
+            {po.expenseId && (
+              <div className="text-xs text-emerald-700 font-medium mt-0.5">Linked to Expense Ledger</div>
+            )}
           </div>
         </div>
         <div className="text-sm">
@@ -882,8 +1680,9 @@ export function PurchaseOrderDetailPage({ poId }: { poId: string }) {
 }
 
 export function MomoBalancesPage() {
-  const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
+  const isMomoBiz = activeBusiness?.industry === 'mobile_money_services';
   const records = (workspace?.momoBalances || []).filter((m) => m.businessId === bizId);
   const [form, setForm] = useState({
     network: 'MTN MoMo',
@@ -893,6 +1692,25 @@ export function MomoBalancesPage() {
     closingFloat: '',
     commissionEarned: '',
   });
+
+  if (!isMomoBiz) {
+    return (
+      <div className="rounded-xl border border-border bg-card p-8 text-center space-y-3">
+        <Smartphone className="mx-auto size-8 text-muted-foreground" />
+        <h1 className="text-lg font-semibold">Mobile Money Operations Not Enabled</h1>
+        <p className="text-sm text-muted-foreground max-w-md mx-auto">
+          Daily MoMo float and commission tracking is only available under a Mobile Money Services business. Switch to your Mobile Money business from the header selector.
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate('/hub')}
+          className="h-9 rounded-md border border-border px-4 text-xs font-medium hover:bg-secondary cursor-pointer"
+        >
+          Back to Global Hub
+        </button>
+      </div>
+    );
+  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -943,7 +1761,10 @@ export function MomoBalancesPage() {
         </p>
       </div>
 
-      <form onSubmit={save} className="rounded-xl border border-border bg-card p-5 grid gap-3 sm:grid-cols-3 lg:grid-cols-6 items-end">
+      <form
+        onSubmit={save}
+        className="rounded-xl border border-border bg-card p-5 grid gap-3 sm:grid-cols-3 lg:grid-cols-7 items-end"
+      >
         <label className="block space-y-1 text-xs font-medium">
           <span>Network</span>
           <select
@@ -996,7 +1817,20 @@ export function MomoBalancesPage() {
             className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
           />
         </label>
-        <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
+        <label className="block space-y-1 text-xs font-medium">
+          <span>Commission</span>
+          <input
+            type="number"
+            step="0.01"
+            value={form.commissionEarned}
+            onChange={(e) => setForm({ ...form, commissionEarned: e.target.value })}
+            className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+          />
+        </label>
+        <button
+          type="submit"
+          className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
+        >
           Log day
         </button>
       </form>

@@ -1,0 +1,587 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { Building2, Camera, FileText, Printer, Trash2, Upload } from 'lucide-react';
+import type { Business, FormQuestionSection } from '../types/ggap';
+
+// ============================================================================
+// SAFE RICH-TEXT RENDERER (Allowlist DOMParser -> React nodes, zero raw HTML)
+// ============================================================================
+
+const SAFE_COLOR_RE = /^(#[0-9a-f]{3,6}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|[a-z]{3,20})$/i;
+
+function extractSafeStyle(el: HTMLElement): React.CSSProperties | undefined {
+  const style: React.CSSProperties = {};
+  const color = el.style?.color || el.getAttribute('color') || '';
+  if (color && SAFE_COLOR_RE.test(color.trim())) {
+    style.color = color.trim();
+  }
+  const fontFamily = el.style?.fontFamily || el.getAttribute('face') || '';
+  if (fontFamily) {
+    if (/serif/i.test(fontFamily) && !/sans/i.test(fontFamily)) {
+      style.fontFamily = 'Lora, Georgia, serif';
+    } else if (/mono/i.test(fontFamily)) {
+      style.fontFamily = 'JetBrains Mono, monospace';
+    }
+  }
+  const sizeAttr = el.getAttribute('size');
+  if (sizeAttr === '2') style.fontSize = '0.8125rem';
+  else if (sizeAttr === '3') style.fontSize = '0.9375rem';
+  else if (sizeAttr === '4') style.fontSize = '1.125rem';
+  else if (sizeAttr === '5' || sizeAttr === '6') style.fontSize = '1.3125rem';
+
+  const fw = el.style?.fontWeight;
+  if (fw === 'bold' || fw === '600' || fw === '700') style.fontWeight = 700;
+  if (el.style?.fontStyle === 'italic') style.fontStyle = 'italic';
+  if (el.style?.textDecoration?.includes('underline')) style.textDecoration = 'underline';
+
+  return Object.keys(style).length > 0 ? style : undefined;
+}
+
+function domNodeToReact(node: ChildNode, key: string): React.ReactNode {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return node.textContent;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return null;
+  const el = node as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+  if (['script', 'iframe', 'object', 'embed', 'style', 'link', 'meta'].includes(tag)) {
+    return null;
+  }
+  const children = Array.from(el.childNodes).map((child, i) => domNodeToReact(child, `${key}-${i}`));
+  const style = extractSafeStyle(el);
+
+  switch (tag) {
+    case 'br':
+      return <br key={key} />;
+    case 'b':
+    case 'strong':
+      return (
+        <strong key={key} style={style} className="font-semibold text-foreground">
+          {children}
+        </strong>
+      );
+    case 'i':
+    case 'em':
+      return (
+        <em key={key} style={style}>
+          {children}
+        </em>
+      );
+    case 'u':
+      return (
+        <u key={key} style={style}>
+          {children}
+        </u>
+      );
+    case 'ul':
+      return (
+        <ul key={key} className="list-disc pl-5 space-y-1.5 my-2 marker:text-[#111815]">
+          {children}
+        </ul>
+      );
+    case 'ol':
+      return (
+        <ol key={key} className="list-decimal pl-5 space-y-1.5 my-2">
+          {children}
+        </ol>
+      );
+    case 'li':
+      return (
+        <li key={key} style={style} className="leading-[1.6]">
+          {children}
+        </li>
+      );
+    case 'h1':
+    case 'h2':
+      return (
+        <h3 key={key} style={style} className="text-[16px] font-bold text-[#111815] mt-4 mb-1.5">
+          {children}
+        </h3>
+      );
+    case 'h3':
+    case 'h4':
+      return (
+        <h4 key={key} style={style} className="text-[15px] font-bold text-[#111815] mt-3.5 mb-1">
+          {children}
+        </h4>
+      );
+    case 'p':
+    case 'div':
+      return (
+        <p key={key} style={style} className="my-2 leading-[1.6]">
+          {children}
+        </p>
+      );
+    case 'span':
+    case 'font':
+      return (
+        <span key={key} style={style}>
+          {children}
+        </span>
+      );
+    default:
+      return <React.Fragment key={key}>{children}</React.Fragment>;
+  }
+}
+
+export function SafeRichTextBlock({
+  content,
+  className = 'text-[15px] text-[#1a1f1c] leading-[1.6]',
+}: {
+  content: string;
+  className?: string;
+}) {
+  const nodes = useMemo(() => {
+    const trimmed = (content || '').trim();
+    if (!trimmed) return null;
+    if (!trimmed.includes('<')) {
+      const lines = trimmed.split('\n');
+      const out: React.ReactNode[] = [];
+      let bulletBuf: string[] = [];
+      const flushBullets = (keyPrefix: number) => {
+        if (bulletBuf.length === 0) return;
+        out.push(
+          <ul key={`ul-${keyPrefix}`} className="list-disc pl-5 space-y-1.5 my-2 marker:text-[#111815]">
+            {bulletBuf.map((b, bi) => (
+              <li key={bi} className="leading-[1.6]">
+                {b}
+              </li>
+            ))}
+          </ul>
+        );
+        bulletBuf = [];
+      };
+      lines.forEach((rawLine, idx) => {
+        const line = rawLine.trim();
+        const bulletMatch = /^[•\-*]\s+(.+)$/.exec(line);
+        if (bulletMatch) {
+          bulletBuf.push(bulletMatch[1]);
+        } else {
+          flushBullets(idx);
+          if (!line) {
+            out.push(<div key={`sp-${idx}`} className="h-2" />);
+          } else {
+            out.push(
+              <p key={`p-${idx}`} className="my-1.5 leading-[1.6]">
+                {rawLine}
+              </p>
+            );
+          }
+        }
+      });
+      flushBullets(lines.length);
+      return out;
+    }
+    if (typeof DOMParser === 'undefined') {
+      return trimmed.replace(/<[^>]+>/g, '');
+    }
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(trimmed, 'text/html');
+    return Array.from(doc.body.childNodes).map((n, i) => domNodeToReact(n, `rt-${i}`));
+  }, [content]);
+
+  if (!nodes) return null;
+  return <div className={className}>{nodes}</div>;
+}
+
+// ============================================================================
+// PASSPORT-SIZED PHOTO UPLOADER (Resizes cleanly to 360x450 JPEG)
+// ============================================================================
+
+async function compressPassportImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read photo file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported image format. Please upload JPG, PNG or WebP.'));
+      img.onload = () => {
+        const maxW = 420;
+        const maxH = 540;
+        let { width, height } = img;
+        const scale = Math.min(maxW / width, maxH / height, 1);
+        width = Math.max(1, Math.round(width * scale));
+        height = Math.max(1, Math.round(height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not process image.'));
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function PassportPhotoUploader({
+  value,
+  onChange,
+  required = true,
+  onError,
+}: {
+  value: string;
+  onChange: (dataUrl: string) => void;
+  required?: boolean;
+  onError?: (msg: string) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [processing, setProcessing] = useState(false);
+
+  async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
+      onError?.('Please select a JPG, PNG, or WebP passport photo.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      onError?.('Photo file is too large (max 10MB before auto-resize).');
+      return;
+    }
+    setProcessing(true);
+    try {
+      const dataUrl = await compressPassportImage(file);
+      onChange(dataUrl);
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Failed to process photo.');
+    } finally {
+      setProcessing(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  }
+
+  return (
+    <div className="rounded-md border border-border bg-muted/25 p-4 flex flex-col sm:flex-row items-start sm:items-center gap-4">
+      {/* 35x45mm passport ratio frame */}
+      <div className="relative h-32 w-26 shrink-0 overflow-hidden rounded-sm border-2 border-dashed border-border bg-card flex flex-col items-center justify-center text-center">
+        {value ? (
+          <img
+            src={value}
+            alt="Applicant passport preview"
+            className="size-full object-cover object-top"
+          />
+        ) : (
+          <div className="p-2 space-y-1 text-muted-foreground">
+            <Camera className="size-6 mx-auto opacity-60" />
+            <p className="text-[10px] font-medium leading-tight">Passport Photo</p>
+            <p className="text-[9px] opacity-75">35 × 45 mm</p>
+          </div>
+        )}
+      </div>
+
+      <div className="space-y-2 min-w-0 flex-1">
+        <div>
+          <p className="text-sm font-semibold text-foreground">
+            Passport-sized photograph {required ? <span className="text-destructive">*</span> : null}
+          </p>
+          <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+            Upload a recent clear head-and-shoulders photo on a plain background (JPG, PNG, or WebP).
+            Large phone photos are automatically resized.
+          </p>
+        </div>
+
+        <input
+          ref={inputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          onChange={(e) => void handleFile(e)}
+          className="hidden"
+        />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={processing}
+            onClick={() => inputRef.current?.click()}
+            className="inline-flex h-9 items-center gap-1.5 rounded-sm border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary cursor-pointer disabled:opacity-60"
+          >
+            <Upload className="size-3.5" />
+            {processing ? 'Processing photo…' : value ? 'Change photo' : 'Upload passport photo'}
+          </button>
+          {value && (
+            <button
+              type="button"
+              onClick={() => onChange('')}
+              className="inline-flex h-9 items-center gap-1 rounded-sm px-2.5 text-xs font-medium text-destructive hover:bg-destructive/10 cursor-pointer"
+            >
+              <Trash2 className="size-3.5" />
+              Remove
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// STANDALONE APPLICATION FORM SHEET PRIMITIVES (Matches G'GAP Public Form UI)
+// ============================================================================
+
+export const SHEET_INPUT_CLASS =
+  'h-11 w-full rounded-lg border border-[#cfd8d2] bg-white px-3.5 text-[15px] text-[#111815] placeholder:text-[#8b9690] focus:outline-none focus:border-[#0b5d36] focus:ring-2 focus:ring-[#0b5d36]/15 transition-colors';
+
+export const SHEET_TEXTAREA_CLASS =
+  'w-full rounded-lg border border-[#cfd8d2] bg-white p-3.5 text-[15px] text-[#111815] placeholder:text-[#8b9690] focus:outline-none focus:border-[#0b5d36] focus:ring-2 focus:ring-[#0b5d36]/15 transition-colors';
+
+export function PublicFormSheetLayout({
+  children,
+  footer,
+}: {
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+}) {
+  return (
+    <div className="min-h-screen bg-[#f2f6f3] text-[#111815] py-5 sm:py-9 px-3.5 sm:px-6">
+      <div className="mx-auto max-w-[660px] space-y-4">
+        {children}
+        {footer && <div className="pt-2 pb-6 text-center">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function PublicFormHeroCard({
+  business,
+  logoUrl,
+  formKindLabel,
+  title,
+  chips,
+  children,
+}: {
+  business?: Business;
+  logoUrl?: string;
+  formKindLabel: string;
+  title: string;
+  chips: Array<{ icon: React.ReactNode; label: string }>;
+  children?: React.ReactNode;
+}) {
+  const bizName = (business?.name || "G'GAP BUSINESS ENTERPRISE").toUpperCase();
+  const isPrinting = business?.industry === 'printing_press' || /print/i.test(bizName);
+  const resolvedLogo = logoUrl || business?.logoUrl;
+
+  return (
+    <article className="rounded-2xl border border-[#dce4df] bg-white shadow-[0_1px_3px_rgba(11,93,54,0.06)] overflow-hidden">
+      {/* Deep emerald top accent strip */}
+      <div className="h-2.5 w-full bg-[#0b5d36]" />
+
+      {/* Header block */}
+      <div className="p-6 sm:p-8 space-y-4">
+        {/* Rounded-square logo tile */}
+        <div className="size-20 rounded-2xl border border-[#dce4df] bg-white p-2 flex items-center justify-center shadow-[0_1px_2px_rgba(0,0,0,0.04)] overflow-hidden">
+          {resolvedLogo ? (
+            <img
+              src={resolvedLogo}
+              alt={`${business?.name || "G'GAP"} logo`}
+              className="size-full object-contain rounded-xl"
+            />
+          ) : (
+            <div className="size-full rounded-full bg-gradient-to-br from-[#c81d6f] to-[#7c185c] flex flex-col items-center justify-center text-white p-1.5">
+              {isPrinting ? (
+                <Printer className="size-7 stroke-[2]" />
+              ) : (
+                <Building2 className="size-7 stroke-[2]" />
+              )}
+              <span className="text-[7px] font-extrabold tracking-tight leading-none mt-0.5">
+                G&apos;GAP
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Tracked green eyebrow + bold title */}
+        <div className="space-y-1.5">
+          <p className="text-[12px] sm:text-[13px] font-bold uppercase tracking-[0.14em] text-[#0b5d36] leading-snug">
+            {bizName} &middot; {formKindLabel}
+          </p>
+          <h1 className="text-[28px] sm:text-[32px] font-bold text-[#111815] tracking-tight leading-[1.18]">
+            {title}
+          </h1>
+        </div>
+
+        {/* Metadata chips */}
+        {chips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {chips.map((chip, idx) => (
+              <span
+                key={idx}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#d6ded9] bg-[#f4f7f5] px-3.5 py-1.5 text-[13px] font-medium text-[#36413b]"
+              >
+                <span className="text-[#4a5750] flex items-center">{chip.icon}</span>
+                {chip.label}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Vacancy / programme description body */}
+      {children && (
+        <div className="border-t border-[#e5ebe7] px-6 py-6 sm:px-8 sm:py-7 space-y-4 text-[15px] text-[#1a1f1c] leading-[1.6]">
+          {children}
+        </div>
+      )}
+    </article>
+  );
+}
+
+export function PublicFormRequiredNotice() {
+  return (
+    <div className="rounded-xl border border-[#b9d4c4] bg-[#eaf2ec] px-5 py-4 text-[14.5px] leading-[1.55] text-[#1d2b22]">
+      Answer every question marked{' '}
+      <span className="font-bold text-[#dc2626]">*</span>; questions you may skip are
+      marked &ldquo;optional&rdquo;. Where a question does not apply to you, write
+      &ldquo;None&rdquo;.
+    </div>
+  );
+}
+
+export function PublicFormSectionCard({
+  number,
+  title,
+  note,
+  children,
+}: {
+  number: number;
+  title: string;
+  note?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="rounded-2xl border border-[#dce4df] bg-white p-5 sm:p-7 shadow-[0_1px_3px_rgba(11,93,54,0.05)] space-y-5">
+      <div className="flex items-center gap-3">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#0b5d36] text-sm font-bold text-white tabular-nums">
+          {number}
+        </span>
+        <div className="min-w-0">
+          <h2 className="text-[18px] font-bold text-[#111815] leading-snug">{title}</h2>
+          {note && <p className="mt-0.5 text-xs text-[#5d6b63]">{note}</p>}
+        </div>
+      </div>
+      <div className="space-y-4">{children}</div>
+    </section>
+  );
+}
+
+// ============================================================================
+// SECTIONED FORM QUESTIONS RENDERER (Public application forms)
+// ============================================================================
+
+export function SectionedQuestionsRenderer({
+  sections,
+  answers,
+  onChange,
+  startIndex = 1,
+}: {
+  sections: FormQuestionSection[];
+  answers: Record<string, string>;
+  onChange: (questionId: string, value: string) => void;
+  startIndex?: number;
+}) {
+  if (!sections || sections.length === 0) return null;
+
+  return (
+    <div className="space-y-4">
+      {sections.map((sec, sIdx) => (
+        <PublicFormSectionCard
+          key={sec.id}
+          number={startIndex + sIdx}
+          title={sec.heading}
+          note={sec.note}
+        >
+          {sec.questions.map((q) => {
+            const val = answers[q.id] || '';
+            return (
+              <label key={q.id} className="block space-y-1.5 text-[14px]">
+                <span className="font-medium text-[#1a1f1c] block">
+                  {q.prompt}
+                  {q.required ? (
+                    <span className="text-[#dc2626] font-bold ml-1">*</span>
+                  ) : (
+                    <span className="text-[#64746b] font-normal text-xs ml-1.5">(optional)</span>
+                  )}
+                </span>
+
+                {q.answerType === 'textarea' ? (
+                  <textarea
+                    rows={3}
+                    required={q.required}
+                    value={val}
+                    onChange={(e) => onChange(q.id, e.target.value)}
+                    className={SHEET_TEXTAREA_CLASS}
+                  />
+                ) : q.answerType === 'select' ? (
+                  <select
+                    required={q.required}
+                    value={val}
+                    onChange={(e) => onChange(q.id, e.target.value)}
+                    className={`${SHEET_INPUT_CLASS} cursor-pointer`}
+                  >
+                    <option value="">Select an option…</option>
+                    {(q.options || []).map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                ) : q.answerType === 'yes_no' ? (
+                  <select
+                    required={q.required}
+                    value={val}
+                    onChange={(e) => onChange(q.id, e.target.value)}
+                    className={`${SHEET_INPUT_CLASS} cursor-pointer`}
+                  >
+                    <option value="">Select Yes or No…</option>
+                    <option value="Yes">Yes</option>
+                    <option value="No">No</option>
+                  </select>
+                ) : q.answerType === 'file' ? (
+                  <div className="flex items-center gap-3 rounded-lg border border-[#cfd8d2] bg-white px-3 py-2.5">
+                    <FileText className="size-4 text-[#5d6b63] shrink-0" />
+                    <input
+                      type="file"
+                      required={q.required && !val}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        onChange(q.id, f ? f.name : '');
+                      }}
+                      className="text-xs text-[#5d6b63] file:mr-3 file:rounded-md file:border file:border-[#cfd8d2] file:bg-[#f4f7f5] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#111815] cursor-pointer"
+                    />
+                    {val && (
+                      <span className="text-xs font-medium text-[#0b5d36] truncate">{val}</span>
+                    )}
+                  </div>
+                ) : (
+                  <input
+                    type={
+                      q.answerType === 'date'
+                        ? 'date'
+                        : q.answerType === 'number'
+                          ? 'number'
+                          : q.answerType === 'email'
+                            ? 'email'
+                            : q.answerType === 'phone'
+                              ? 'tel'
+                              : 'text'
+                    }
+                    required={q.required}
+                    value={val}
+                    onChange={(e) => onChange(q.id, e.target.value)}
+                    className={SHEET_INPUT_CLASS}
+                  />
+                )}
+              </label>
+            );
+          })}
+        </PublicFormSectionCard>
+      ))}
+    </div>
+  );
+}

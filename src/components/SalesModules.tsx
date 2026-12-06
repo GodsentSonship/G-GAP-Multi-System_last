@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   Calculator,
   CheckCircle2,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -16,17 +18,38 @@ import {
   QrCode,
   Receipt,
   RefreshCw,
+  Search,
   ShieldAlert,
+  Smartphone,
   Star,
   Trash2,
   Truck,
+  Upload,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
-import { downloadCounterQrPosterPdf, downloadOfficialReceiptPdf } from '../lib/receiptPdf';
+import {
+  CATALOG_CATEGORIES,
+  LARGE_FORMAT_CATEGORY,
+  calculateBulkLargeFormatRows,
+  calculateLargeFormatPricing,
+  downloadCatalogTemplateXlsx,
+  getBusinessSqftRates,
+  getEffectiveItemPrice,
+  isLargeFormatCategory,
+  normalizeDimensionUnit,
+  normalizeLargeFormatMaterial,
+  parseCatalogExcelFile,
+  type ParsedCatalogRow,
+} from '../lib/catalog';
+import {
+  downloadCounterQrPosterPdf,
+  downloadFinancialReportPdf,
+  downloadOfficialReceiptPdf,
+} from '../lib/receiptPdf';
 import {
   INDUSTRY_LABELS,
   exportCsv,
@@ -36,11 +59,14 @@ import {
   whatsappUrl,
 } from '../lib/format';
 import type {
+  CatalogCategory,
   CatalogItem,
   Customer,
+  DimensionUnit,
   IndustryKey,
   Invoice,
   InvoiceLine,
+  LargeFormatMaterial,
   Supplier,
 } from '../types/ggap';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
@@ -332,20 +358,118 @@ export function CustomersPage() {
 }
 
 export function SuppliersPage() {
-  const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
-  const [form, setForm] = useState({ name: '', contactPerson: '', phone: '', address: '', category: '' });
+  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const [form, setForm] = useState({
+    name: '',
+    contactPerson: '',
+    phone: '',
+    momoNumber: '',
+    momoNetwork: 'MTN MoMo',
+    paymentAccountName: '',
+    email: '',
+    address: '',
+    category: '',
+  });
+  const [showAdd, setShowAdd] = useState(false);
+  const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
   const [editing, setEditing] = useState<Supplier | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Supplier | null>(null);
+  const [payTarget, setPayTarget] = useState<Supplier | null>(null);
+  const [payForm, setPayForm] = useState({
+    amount: '',
+    itemsExpected: '',
+    moneyAccountId: '',
+    reference: '',
+    momoNumber: '',
+    paymentAccountName: '',
+  });
   const [busy, setBusy] = useState(false);
   const bizId = activeBusiness?.id || '';
-  const suppliers = (workspace?.suppliers || []).filter((s) => s.businessId === bizId);
+  const currency = activeBusiness?.currency || 'GHS';
+
+  const allSuppliers = useMemo(
+    () => (workspace?.suppliers || []).filter((s) => s.businessId === bizId),
+    [workspace?.suppliers, bizId]
+  );
+  const supplierPayments = useMemo(
+    () =>
+      (workspace?.supplierPayments || [])
+        .filter((p) => p.businessId === bizId)
+        .sort((a, b) => (b.paidAt || '').localeCompare(a.paidAt || '')),
+    [workspace?.supplierPayments, bizId]
+  );
+  const moneyAccounts = useMemo(
+    () => (workspace?.moneyAccounts || []).filter((m) => m.businessId === bizId),
+    [workspace?.moneyAccounts, bizId]
+  );
+
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    allSuppliers.forEach((s) => {
+      if (s.category?.trim()) set.add(s.category.trim());
+    });
+    return Array.from(set).sort();
+  }, [allSuppliers]);
+
+  const suppliers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allSuppliers
+      .filter((s) => categoryFilter === 'all' || (s.category || '').trim() === categoryFilter)
+      .filter(
+        (s) =>
+          !q ||
+          `${s.name} ${s.contactPerson} ${s.phone} ${s.momoNumber || ''} ${s.category} ${s.paymentAccountName || ''}`
+            .toLowerCase()
+            .includes(q)
+      );
+  }, [allSuppliers, search, categoryFilter]);
+
+  const nowMs = Date.now();
+  const totalPaid = supplierPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
+  const pendingReceipts = supplierPayments.filter((p) => !p.inventoryReceived);
+  const overdueReceipts = pendingReceipts.filter(
+    (p) => p.receiveAlertAt && new Date(p.receiveAlertAt).getTime() <= nowMs
+  );
+
+  function openPayModal(s: Supplier) {
+    const cleanNum = (s.momoNumber || s.phone || '').replace(/[^\d]/g, '');
+    const defaultAcct =
+      moneyAccounts.find((m) => m.kind === 'momo')?.id || moneyAccounts[0]?.id || '';
+    setPayTarget(s);
+    setPayForm({
+      amount: '',
+      itemsExpected: '',
+      moneyAccountId: defaultAcct,
+      reference: '',
+      momoNumber: cleanNum || s.momoNumber || s.phone || '',
+      paymentAccountName: s.paymentAccountName || s.name,
+    });
+  }
+
+  function buildSupplierUssd(rawPhone: string) {
+    const digits = rawPhone.replace(/[^\d]/g, '');
+    if (!digits) return '*171*3*2*1#';
+    return `*171*3*2*1*${digits}*${digits}#`;
+  }
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
       await api.createSupplier({ businessId: bizId, ...form });
-      setForm({ name: '', contactPerson: '', phone: '', address: '', category: '' });
+      setForm({
+        name: '',
+        contactPerson: '',
+        phone: '',
+        momoNumber: '',
+        momoNetwork: 'MTN MoMo',
+        paymentAccountName: '',
+        email: '',
+        address: '',
+        category: '',
+      });
+      setShowAdd(false);
       await refreshWorkspace();
       toast('Supplier saved.');
     } catch (err) {
@@ -364,12 +488,45 @@ export function SuppliersPage() {
         name: editing.name,
         contactPerson: editing.contactPerson,
         phone: editing.phone,
+        momoNumber: editing.momoNumber || '',
+        momoNetwork: editing.momoNetwork || 'MTN MoMo',
+        paymentAccountName: editing.paymentAccountName || '',
+        email: editing.email || '',
         category: editing.category,
         address: editing.address,
       });
       setEditing(null);
       await refreshWorkspace();
       toast('Supplier updated.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitSupplierPayment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!payTarget) return;
+    const amt = Number(payForm.amount || 0);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      toast('Enter a valid payment amount greater than 0.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.paySupplier(payTarget.id, {
+        amount: amt,
+        itemsExpected: payForm.itemsExpected.trim() || `Materials from ${payTarget.name}`,
+        moneyAccountId: payForm.moneyAccountId,
+        reference: payForm.reference.trim(),
+        momoNumber: payForm.momoNumber.trim(),
+        paymentAccountName: payForm.paymentAccountName.trim() || payTarget.name,
+        ussdCode: buildSupplierUssd(payForm.momoNumber || payTarget.momoNumber || payTarget.phone),
+      });
+      setPayTarget(null);
+      await refreshWorkspace();
+      toast('Supplier payment recorded as an expense. 12-hour inventory receipt alert scheduled.');
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -392,62 +549,208 @@ export function SuppliersPage() {
     }
   }
 
+  const paidBySupplier = useMemo(() => {
+    const map = new Map<string, { total: number; pending: number }>();
+    supplierPayments.forEach((p) => {
+      const cur = map.get(p.supplierId) || { total: 0, pending: 0 };
+      cur.total += Number(p.amount || 0);
+      if (!p.inventoryReceived) cur.pending += 1;
+      map.set(p.supplierId, cur);
+    });
+    return map;
+  }, [supplierPayments]);
+
+  const currentUssd = payTarget
+    ? buildSupplierUssd(payForm.momoNumber || payTarget.momoNumber || payTarget.phone)
+    : '';
+
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Suppliers</h1>
-        <p className="text-sm text-muted-foreground">Vendors for flexy rolls, inks, paper, and consumables.</p>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Suppliers</h1>
+          <p className="text-sm text-muted-foreground">
+            Manage approved vendors, initiate *171# MoMo supplier payouts, and track 12-hour inventory receipts.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              exportCsv(
+                `suppliers-${activeBusiness?.name || 'ggap'}.csv`,
+                ['Name', 'Category', 'Contact', 'Phone', 'MoMo Number', 'Network', 'Payment Account Name', 'Email', 'Address', 'Total Paid'],
+                allSuppliers.map((s) => [
+                  s.name,
+                  s.category || '',
+                  s.contactPerson || '',
+                  s.phone || '',
+                  s.momoNumber || s.phone || '',
+                  s.momoNetwork || 'MTN MoMo',
+                  s.paymentAccountName || s.name,
+                  s.email || '',
+                  s.address || '',
+                  paidBySupplier.get(s.id)?.total || 0,
+                ])
+              )
+            }
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+          >
+            <Download className="size-3.5" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAdd((v) => !v)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground cursor-pointer"
+          >
+            <Plus className="size-3.5" />
+            {showAdd ? 'Close form' : 'Add supplier'}
+          </button>
+        </div>
       </div>
-      <form onSubmit={add} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-5">
-        <input
-          required
-          placeholder="Supplier name"
-          value={form.name}
-          onChange={(e) => setForm({ ...form, name: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-        />
-        <input
-          placeholder="Contact person"
-          value={form.contactPerson}
-          onChange={(e) => setForm({ ...form, contactPerson: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-        />
-        <input
-          placeholder="Phone"
-          value={form.phone}
-          onChange={(e) => setForm({ ...form, phone: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-        />
-        <input
-          placeholder="Category"
-          value={form.category}
-          onChange={(e) => setForm({ ...form, category: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-        />
-        <button type="submit" disabled={busy} className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
-          Add supplier
-        </button>
-      </form>
+
+      {/* KPI Strip */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Registered Suppliers</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{allSuppliers.length}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">{categories.length} vendor categories</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Total Paid to Suppliers</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(totalPaid, currency)}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">{supplierPayments.length} recorded payouts</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Awaiting Stock Receipt</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{pendingReceipts.length}</div>
+          <button
+            type="button"
+            onClick={() => navigate('/inventory/stock')}
+            className="mt-0.5 text-xs font-medium text-primary hover:underline cursor-pointer"
+          >
+            Receive in Inventory →
+          </button>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">12h Overdue Receipts</div>
+          <div className={`mt-1 text-2xl font-semibold tabular-nums ${overdueReceipts.length > 0 ? 'text-destructive' : ''}`}>
+            {overdueReceipts.length}
+          </div>
+          <div className="mt-0.5 text-xs text-muted-foreground">
+            {overdueReceipts.length > 0 ? 'CEO alert active' : 'All receipts on schedule'}
+          </div>
+        </div>
+      </div>
+
+      {showAdd && (
+        <form onSubmit={add} className="rounded-xl border border-border bg-card p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Register new supplier</h2>
+            <button type="button" onClick={() => setShowAdd(false)} className="text-xs text-muted-foreground hover:underline cursor-pointer">
+              Cancel
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <input
+              required
+              placeholder="Supplier / Company name *"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              placeholder="Category (e.g. Flexy Rolls, Inks, Paper)"
+              value={form.category}
+              onChange={(e) => setForm({ ...form, category: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              placeholder="Contact person"
+              value={form.contactPerson}
+              onChange={(e) => setForm({ ...form, contactPerson: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              required
+              placeholder="Primary phone *"
+              value={form.phone}
+              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              placeholder="MoMo payout number (for *171#)"
+              value={form.momoNumber}
+              onChange={(e) => setForm({ ...form, momoNumber: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm font-mono"
+            />
+            <select
+              value={form.momoNetwork}
+              onChange={(e) => setForm({ ...form, momoNetwork: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option>MTN MoMo</option>
+              <option>Telecel Cash</option>
+              <option>AT Money</option>
+            </select>
+            <input
+              placeholder="Registered MoMo account name"
+              value={form.paymentAccountName}
+              onChange={(e) => setForm({ ...form, paymentAccountName: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              type="email"
+              placeholder="Email address"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              placeholder="Location / Address"
+              value={form.address}
+              onChange={(e) => setForm({ ...form, address: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowAdd(false)} className="h-9 rounded-md border border-border px-4 text-xs font-medium cursor-pointer">
+              Cancel
+            </button>
+            <button type="submit" disabled={busy} className="h-9 rounded-md bg-primary px-5 text-xs font-medium text-primary-foreground cursor-pointer">
+              Save supplier
+            </button>
+          </div>
+        </form>
+      )}
 
       {editing && (
-        <form onSubmit={saveEdit} className="rounded-xl border border-primary/30 bg-primary/5 p-4 space-y-3">
+        <form onSubmit={saveEdit} className="rounded-xl border border-primary/30 bg-primary/5 p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold">Edit supplier: {editing.name}</h2>
             <button type="button" onClick={() => setEditing(null)} className="text-xs text-muted-foreground underline cursor-pointer">
               Cancel
             </button>
           </div>
-          <div className="grid gap-3 sm:grid-cols-5">
+          <div className="grid gap-3 sm:grid-cols-3">
             <input
               required
               value={editing.name}
               onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+              placeholder="Supplier name"
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              value={editing.category}
+              onChange={(e) => setEditing({ ...editing, category: e.target.value })}
+              placeholder="Category"
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             />
             <input
               value={editing.contactPerson}
               onChange={(e) => setEditing({ ...editing, contactPerson: e.target.value })}
-              placeholder="Contact"
+              placeholder="Contact person"
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             />
             <input
@@ -457,57 +760,367 @@ export function SuppliersPage() {
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             />
             <input
-              value={editing.category}
-              onChange={(e) => setEditing({ ...editing, category: e.target.value })}
-              placeholder="Category"
+              value={editing.momoNumber || ''}
+              onChange={(e) => setEditing({ ...editing, momoNumber: e.target.value })}
+              placeholder="MoMo payout number"
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm font-mono"
+            />
+            <input
+              value={editing.paymentAccountName || ''}
+              onChange={(e) => setEditing({ ...editing, paymentAccountName: e.target.value })}
+              placeholder="Registered MoMo account name"
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <select
+              value={editing.momoNetwork || 'MTN MoMo'}
+              onChange={(e) => setEditing({ ...editing, momoNetwork: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option>MTN MoMo</option>
+              <option>Telecel Cash</option>
+              <option>AT Money</option>
+            </select>
+            <input
+              value={editing.address}
+              onChange={(e) => setEditing({ ...editing, address: e.target.value })}
+              placeholder="Address"
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             />
             <button type="submit" disabled={busy} className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
-              Update
+              Update supplier
             </button>
           </div>
         </form>
       )}
 
+      <FilterBar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Search supplier, contact, MoMo number, or category..."
+        filterValue={categoryFilter}
+        onFilterChange={setCategoryFilter}
+        filterOptions={[
+          { value: 'all', label: 'All categories' },
+          ...categories.map((c) => ({ value: c, label: c })),
+        ]}
+      />
+
       {suppliers.length === 0 ? (
         <EmptyState
           icon={Truck}
           title="No suppliers recorded"
-          description="Add your vendors for flexy rolls, SAV stickers, inks, and consumables above."
+          description="Add your approved vendors with their MoMo payout number to pay directly via *171# and track stock receipts."
+          actionLabel="Add supplier"
+          onAction={() => setShowAdd(true)}
         />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2">
-          {suppliers.map((s) => (
-            <div key={s.id} className="rounded-xl border border-border bg-card p-5 space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="text-xs font-medium text-primary">{s.category || 'Vendor'}</div>
-                  <div className="text-base font-semibold">{s.name}</div>
-                </div>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setEditing(s)}
-                    className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-secondary cursor-pointer"
-                  >
-                    <Pencil className="size-3" />
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeleteTarget(s)}
-                    className="inline-flex items-center gap-1 rounded border border-destructive/30 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 cursor-pointer"
-                  >
-                    <Trash2 className="size-3" />
-                  </button>
-                </div>
-              </div>
-              <div className="text-sm text-muted-foreground">
-                {s.contactPerson || '—'} · {s.phone || '—'}
-              </div>
-              <div className="text-xs text-muted-foreground">{s.address || '—'}</div>
+        <div className="rounded-xl border border-border bg-card overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-muted/50 text-xs text-muted-foreground">
+              <tr>
+                <th className="px-4 py-3 text-left font-medium">Supplier</th>
+                <th className="px-4 py-3 text-left font-medium">Contact</th>
+                <th className="px-4 py-3 text-left font-medium">MoMo Payout Details</th>
+                <th className="px-4 py-3 text-right font-medium">Total Paid</th>
+                <th className="px-4 py-3 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {suppliers.map((s) => {
+                const stats = paidBySupplier.get(s.id) || { total: 0, pending: 0 };
+                return (
+                  <tr key={s.id} className="hover:bg-muted/30">
+                    <td className="px-4 py-3">
+                      <div className="font-semibold">{s.name}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {s.category || 'General Vendor'}
+                        {s.address ? ` · ${s.address}` : ''}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div>{s.contactPerson || '—'}</div>
+                      <div className="text-xs text-muted-foreground font-mono">{s.phone || '—'}</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-mono text-xs font-medium">
+                        {s.momoNumber || s.phone || 'Not set'}
+                        <span className="ml-1.5 text-muted-foreground font-sans">
+                          ({s.momoNetwork || 'MTN MoMo'})
+                        </span>
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        Acct: {s.paymentAccountName || s.name}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      <div className="font-semibold">{formatMoney(stats.total, currency)}</div>
+                      {stats.pending > 0 && (
+                        <div className="text-[11px] font-medium text-amber-700">
+                          {stats.pending} pending receipt
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openPayModal(s)}
+                        className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 cursor-pointer"
+                      >
+                        <Smartphone className="size-3.5" />
+                        Pay Supplier
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditing(s)}
+                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1.5 text-xs hover:bg-secondary cursor-pointer"
+                      >
+                        <Pencil className="size-3" />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(s)}
+                        aria-label={`Delete ${s.name}`}
+                        className="inline-flex items-center rounded border border-destructive/30 px-2 py-1.5 text-xs text-destructive hover:bg-destructive/10 cursor-pointer"
+                      >
+                        <Trash2 className="size-3" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Recent Supplier Payouts & 12-Hour Inventory Receipt Tracking */}
+      {supplierPayments.length > 0 && (
+        <div className="rounded-xl border border-border bg-card overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <div>
+              <h2 className="text-sm font-semibold">Supplier Payouts &amp; 12-Hour Inventory Alerts</h2>
+              <p className="text-xs text-muted-foreground">
+                Every payout is logged immediately as an expense. Materials must be received under Inventory within 12 hours.
+              </p>
             </div>
-          ))}
+            <button
+              type="button"
+              onClick={() => navigate('/inventory/stock')}
+              className="text-xs font-medium text-primary hover:underline cursor-pointer"
+            >
+              Open Inventory Receiving →
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/50 text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-2.5 text-left font-medium">Date</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Supplier</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Expected Materials</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Reference</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Amount</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Inventory Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {supplierPayments.slice(0, 15).map((p) => {
+                  const isOverdue =
+                    !p.inventoryReceived &&
+                    p.receiveAlertAt &&
+                    new Date(p.receiveAlertAt).getTime() <= nowMs;
+                  const hoursLeft = p.receiveAlertAt
+                    ? Math.max(0, Math.ceil((new Date(p.receiveAlertAt).getTime() - nowMs) / 3600000))
+                    : 0;
+                  return (
+                    <tr key={p.id}>
+                      <td className="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap">
+                        {formatDate(p.paymentDate)}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium">{p.supplierName}</div>
+                        <div className="text-[11px] font-mono text-muted-foreground">{p.momoNumber}</div>
+                      </td>
+                      <td className="px-4 py-2.5 text-xs text-muted-foreground">{p.itemsExpected || '—'}</td>
+                      <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">{p.reference || '—'}</td>
+                      <td className="px-4 py-2.5 text-right font-semibold tabular-nums">
+                        {formatMoney(p.amount, currency)}
+                      </td>
+                      <td className="px-4 py-2.5 text-xs">
+                        {p.inventoryReceived ? (
+                          <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                            <CheckCircle2 className="size-3.5" />
+                            Received {p.receivedAt ? formatDate(p.receivedAt) : ''}
+                          </span>
+                        ) : isOverdue ? (
+                          <button
+                            type="button"
+                            onClick={() => navigate('/inventory/stock')}
+                            className="inline-flex items-center gap-1 font-semibold text-destructive hover:underline cursor-pointer"
+                          >
+                            <AlertTriangle className="size-3.5" />
+                            Overdue (12h+) — Receive
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-amber-700">
+                            <Clock className="size-3.5" />
+                            Pending ({hoursLeft}h left)
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Pay Supplier (*171#) USSD Modal */}
+      {payTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-wide text-primary">
+                  MTN MoMo Merchant Payout (*171#)
+                </div>
+                <h2 className="text-lg font-semibold">Pay {payTarget.name}</h2>
+                <p className="text-xs text-muted-foreground">
+                  Dial the preloaded *171# code on your merchant phone, confirm the supplier name &amp; enter PIN on your phone, then save the payout below.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPayTarget(null)}
+                className="rounded p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-primary/30 bg-primary/5 p-4 space-y-3">
+              <div className="text-xs font-medium text-muted-foreground">Preloaded USSD Shortcut</div>
+              <div className="font-mono text-base font-bold tracking-tight break-all text-foreground">
+                {currentUssd}
+              </div>
+              <div className="text-xs text-muted-foreground space-y-1">
+                <div>1. Dials <span className="font-mono font-medium">*171#</span> → Option 3 → Option 2 → Option 1</div>
+                <div>2. Supplier MoMo preloaded twice: <span className="font-mono font-medium">{payForm.momoNumber || 'Enter number below'}</span></div>
+                <div>3. Amount screen opens on your phone — enter amount, verify <span className="font-semibold text-foreground">{payForm.paymentAccountName || payTarget.name}</span>, and enter your MoMo PIN on your phone.</div>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <a
+                  href={`tel:${encodeURIComponent(currentUssd)}`}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground"
+                >
+                  <Smartphone className="size-3.5" />
+                  Dial *171# on Phone
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(currentUssd);
+                    toast('USSD code copied.');
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+                >
+                  <Copy className="size-3.5" />
+                  Copy Code
+                </button>
+              </div>
+            </div>
+
+            <form onSubmit={submitSupplierPayment} className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Supplier MoMo Number</span>
+                  <input
+                    required
+                    value={payForm.momoNumber}
+                    onChange={(e) => setPayForm({ ...payForm, momoNumber: e.target.value })}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono"
+                  />
+                </label>
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Confirm Account Name</span>
+                  <input
+                    required
+                    value={payForm.paymentAccountName}
+                    onChange={(e) => setPayForm({ ...payForm, paymentAccountName: e.target.value })}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  />
+                </label>
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Amount Paid ({currency}) *</span>
+                  <input
+                    required
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    placeholder="0.00"
+                    value={payForm.amount}
+                    onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+                  />
+                </label>
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Deduct From Account</span>
+                  <select
+                    value={payForm.moneyAccountId}
+                    onChange={(e) => setPayForm({ ...payForm, moneyAccountId: e.target.value })}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    {moneyAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({formatMoney(a.balance, currency)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="block space-y-1 text-xs font-medium">
+                <span>Materials / Items Purchased *</span>
+                <input
+                  required
+                  placeholder="e.g. 4 rolls 3.2m Flexy, 1 set CMYK eco-solvent ink"
+                  value={payForm.itemsExpected}
+                  onChange={(e) => setPayForm({ ...payForm, itemsExpected: e.target.value })}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                />
+              </label>
+              <label className="block space-y-1 text-xs font-medium">
+                <span>MoMo Transaction ID / Reference (optional)</span>
+                <input
+                  placeholder="e.g. TXN-88492014"
+                  value={payForm.reference}
+                  onChange={(e) => setPayForm({ ...payForm, reference: e.target.value })}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono"
+                />
+              </label>
+              <p className="text-[11px] text-muted-foreground">
+                For security, never enter your MoMo PIN in this app. Confirming below records the payout as an immediate Expense and sets a 12-hour alert to receive the materials into Inventory.
+              </p>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPayTarget(null)}
+                  className="h-10 rounded-md border border-border px-4 text-sm cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="h-10 rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer"
+                >
+                  {busy ? 'Recording...' : 'Confirm & Record as Expense'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
@@ -527,34 +1140,188 @@ export function SuppliersPage() {
 export function ItemsPage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
   const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [kindFilter, setKindFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [sortBy, setSortBy] = useState('name');
-  const [form, setForm] = useState({ name: '', code: '', unit: 'piece', unitPrice: '' });
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({
+    name: '',
+    code: '',
+    category: 'General Printing' as CatalogCategory,
+    material: 'banner' as LargeFormatMaterial,
+    dimensionUnit: 'ft' as DimensionUnit,
+    length: '',
+    breadth: '',
+    kind: 'service' as 'service' | 'product',
+    unit: 'piece',
+    unitPrice: '',
+    designerUnitPrice: '',
+    costPrice: '',
+    taxRate: '0',
+    status: 'active' as 'active' | 'inactive',
+  });
   const [editing, setEditing] = useState<CatalogItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CatalogItem | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Bulk Excel upload state
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkTab, setBulkTab] = useState<'preview' | 'calculate'>('preview');
+  const [bulkFileName, setBulkFileName] = useState('');
+  const [bulkMode, setBulkMode] = useState<'skip' | 'update'>('skip');
+  const [bulkRows, setBulkRows] = useState<ParsedCatalogRow[]>([]);
+  const [bulkErrors, setBulkErrors] = useState<string[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
   const bizId = activeBusiness?.id || '';
+  const currency = activeBusiness?.currency || 'GHS';
+  const prodCostPct = activeBusiness?.productionCostPercent ?? 74;
+
+  function applyAddFormCalc(next: typeof form): typeof form {
+    if (!isLargeFormatCategory(next.category)) return next;
+    const L = Number(next.length);
+    const B = Number(next.breadth);
+    if (next.length.trim() !== '' && next.breadth.trim() !== '' && L > 0 && B > 0) {
+      const calc = calculateLargeFormatPricing({
+        length: L,
+        breadth: B,
+        unit: next.dimensionUnit,
+        material: next.material,
+        business: activeBusiness,
+      });
+      return {
+        ...next,
+        unit: next.dimensionUnit,
+        unitPrice: String(calc.nonDesignerPrice),
+        designerUnitPrice: String(calc.designerPrice),
+      };
+    }
+    return next;
+  }
+
+  function applyEditFormCalc(next: CatalogItem): CatalogItem {
+    if (!isLargeFormatCategory(next.category)) return next;
+    const L = Number(next.length || 0);
+    const B = Number(next.breadth || 0);
+    if (L > 0 && B > 0) {
+      const mat: LargeFormatMaterial = next.material || normalizeLargeFormatMaterial(undefined, next.name);
+      const dimUnit: DimensionUnit = next.dimensionUnit || normalizeDimensionUnit(next.unit);
+      const calc = calculateLargeFormatPricing({
+        length: L,
+        breadth: B,
+        unit: dimUnit,
+        material: mat,
+        business: activeBusiness,
+      });
+      return {
+        ...next,
+        material: mat,
+        dimensionUnit: dimUnit,
+        unit: dimUnit,
+        unitPrice: calc.nonDesignerPrice,
+        designerUnitPrice: calc.designerPrice,
+        pricePerSqft: calc.nonDesignerRate,
+        designerPricePerSqft: calc.designerRate,
+      };
+    }
+    return next;
+  }
+
+  const allItems = useMemo(
+    () => (workspace?.items || []).filter((i) => i.businessId === bizId),
+    [workspace?.items, bizId]
+  );
 
   const items = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = (workspace?.items || [])
-      .filter((i) => i.businessId === bizId)
-      .filter((i) => !q || `${i.name} ${i.code}`.toLowerCase().includes(q));
+    const list = allItems
+      .filter((i) => categoryFilter === 'all' || (i.category || 'Others') === categoryFilter)
+      .filter((i) => kindFilter === 'all' || (i.kind || 'service') === kindFilter)
+      .filter((i) => statusFilter === 'all' || (i.status || 'active') === statusFilter)
+      .filter((i) => !q || `${i.name} ${i.code} ${i.unit} ${i.category || ''}`.toLowerCase().includes(q));
     if (sortBy === 'price_desc') return [...list].sort((a, b) => b.unitPrice - a.unitPrice);
+    if (sortBy === 'price_asc') return [...list].sort((a, b) => a.unitPrice - b.unitPrice);
+    if (sortBy === 'margin_desc') {
+      return [...list].sort((a, b) => {
+        const ma = a.unitPrice > 0 ? (a.unitPrice - a.costPrice) / a.unitPrice : 0;
+        const mb = b.unitPrice > 0 ? (b.unitPrice - b.costPrice) / b.unitPrice : 0;
+        return mb - ma;
+      });
+    }
     return [...list].sort((a, b) => a.name.localeCompare(b.name));
-  }, [workspace?.items, bizId, search, sortBy]);
+  }, [allItems, search, categoryFilter, kindFilter, statusFilter, sortBy]);
+
+  const activeCount = allItems.filter((i) => (i.status || 'active') === 'active').length;
+  const serviceCount = allItems.filter((i) => (i.kind || 'service') === 'service').length;
+  const productCount = allItems.length - serviceCount;
+  const largeFormatCount = allItems.filter((i) => isLargeFormatCategory(i.category)).length;
+  const avgPrice =
+    allItems.length > 0 ? allItems.reduce((s, i) => s + Number(i.unitPrice || 0), 0) / allItems.length : 0;
+  const avgMargin =
+    allItems.length > 0
+      ? allItems.reduce((s, i) => {
+          const sell = Number(i.unitPrice || 0);
+          const cost = Number(i.costPrice || 0);
+          return s + (sell > 0 ? ((sell - cost) / sell) * 100 : 0);
+        }, 0) / allItems.length
+      : 0;
 
   async function addItem(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
+      const sell = Number(form.unitPrice || 0);
+      const isLF = isLargeFormatCategory(form.category);
+      const lenNum = Number(form.length);
+      const brdNum = Number(form.breadth);
+      const hasDims = isLF && form.length.trim() !== '' && form.breadth.trim() !== '' && lenNum > 0 && brdNum > 0;
+      const rates = isLF ? getBusinessSqftRates(form.material, activeBusiness) : undefined;
+      const designerPrice =
+        isLF && form.designerUnitPrice.trim() !== '' ? Number(form.designerUnitPrice) : undefined;
+      const cost =
+        form.costPrice.trim() !== ''
+          ? Number(form.costPrice)
+          : Math.round(sell * (prodCostPct / 100) * 100) / 100;
       await api.createItem({
         businessId: bizId,
         name: form.name,
         code: form.code,
-        unit: form.unit,
-        unitPrice: Number(form.unitPrice || 0),
+        category: form.category,
+        kind: form.kind,
+        unit: form.unit || (hasDims ? form.dimensionUnit : isLF ? 'sq.ft' : 'piece'),
+        unitPrice: sell,
+        ...(isLF
+          ? {
+              material: form.material,
+              ...(hasDims ? { length: lenNum, breadth: brdNum, dimensionUnit: form.dimensionUnit } : {}),
+              ...(hasDims && rates
+                ? { pricePerSqft: rates.nonDesignerRate, designerPricePerSqft: rates.designerRate }
+                : {}),
+              ...(designerPrice !== undefined ? { designerUnitPrice: designerPrice } : {}),
+            }
+          : {}),
+        costPrice: cost,
+        taxRate: Number(form.taxRate || 0),
+        status: form.status,
       });
-      setForm({ name: '', code: '', unit: 'piece', unitPrice: '' });
+      setForm({
+        name: '',
+        code: '',
+        category: 'General Printing',
+        material: 'banner',
+        dimensionUnit: 'ft',
+        length: '',
+        breadth: '',
+        kind: 'service',
+        unit: 'piece',
+        unitPrice: '',
+        designerUnitPrice: '',
+        costPrice: '',
+        taxRate: '0',
+        status: 'active',
+      });
+      setShowAdd(false);
       await refreshWorkspace();
       toast('Product/service added.');
     } catch (err) {
@@ -569,11 +1336,32 @@ export function ItemsPage() {
     if (!editing) return;
     setBusy(true);
     try {
+      const isLF = isLargeFormatCategory(editing.category);
+      const hasDims = Boolean(isLF && editing.length && editing.breadth && editing.length > 0 && editing.breadth > 0);
       await api.updateItem(editing.id, {
         name: editing.name,
         code: editing.code,
-        unit: editing.unit,
+        category: editing.category || 'Others',
+        kind: editing.kind || 'service',
+        unit: editing.unit || (hasDims ? editing.dimensionUnit || 'ft' : isLF ? 'sq.ft' : 'piece'),
         unitPrice: Number(editing.unitPrice),
+        ...(isLF
+          ? {
+              material: editing.material || 'banner',
+              length: editing.length ?? '',
+              breadth: editing.breadth ?? '',
+              dimensionUnit: editing.dimensionUnit || 'ft',
+              pricePerSqft: editing.pricePerSqft,
+              designerPricePerSqft: editing.designerPricePerSqft,
+            }
+          : {}),
+        designerUnitPrice:
+          isLF && editing.designerUnitPrice !== undefined && editing.designerUnitPrice !== null
+            ? Number(editing.designerUnitPrice)
+            : undefined,
+        costPrice: Number(editing.costPrice),
+        taxRate: Number(editing.taxRate || 0),
+        status: editing.status || 'active',
       });
       setEditing(null);
       await refreshWorkspace();
@@ -600,57 +1388,686 @@ export function ItemsPage() {
     }
   }
 
+  async function handleBulkFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBulkFileName(file.name);
+    setBulkErrors([]);
+    setBulkRows([]);
+    setBulkTab('preview');
+    try {
+      const parsed = await parseCatalogExcelFile(file);
+      setBulkRows(parsed.rows);
+      setBulkErrors(parsed.errors);
+    } catch (err) {
+      setBulkErrors([(err as Error).message || 'Could not read the selected Excel file.']);
+    }
+  }
+
+  function handleBulkCalculatePrices() {
+    const { rows: nextRows, calculatedCount } = calculateBulkLargeFormatRows(bulkRows, activeBusiness);
+    setBulkRows(nextRows);
+    setBulkTab('calculate');
+    if (calculatedCount > 0) {
+      toast(`Calculated Non-Designer & Designer prices for ${calculatedCount} Large Format item${calculatedCount === 1 ? '' : 's'}.`);
+    } else {
+      toast('No Large Format rows with Length and Breadth found to calculate.', 'error');
+    }
+  }
+
+  function updateBulkLargeFormatRow(
+    rowNumber: number,
+    patch: { material?: LargeFormatMaterial; dimensionUnit?: DimensionUnit }
+  ) {
+    setBulkRows((prev) =>
+      prev.map((r) => {
+        if (r.rowNumber !== rowNumber) return r;
+        const material = patch.material ?? r.material ?? 'banner';
+        const dimensionUnit = patch.dimensionUnit ?? r.dimensionUnit ?? 'ft';
+        if (r.length && r.breadth && r.length > 0 && r.breadth > 0) {
+          const calc = calculateLargeFormatPricing({
+            length: r.length,
+            breadth: r.breadth,
+            unit: dimensionUnit,
+            material,
+            business: activeBusiness,
+          });
+          return {
+            ...r,
+            material,
+            dimensionUnit,
+            unit: dimensionUnit,
+            areaSqft: calc.areaSqft,
+            unitPrice: calc.nonDesignerPrice,
+            designerUnitPrice: calc.designerPrice,
+            pricePerSqft: calc.nonDesignerRate,
+            designerPricePerSqft: calc.designerRate,
+            priceCalculated: true,
+          };
+        }
+        return { ...r, material, dimensionUnit, unit: dimensionUnit };
+      })
+    );
+  }
+
+  const bulkLargeFormatRows = useMemo(
+    () =>
+      bulkRows.filter(
+        (r) => isLargeFormatCategory(r.category) && r.length && r.breadth && r.length > 0 && r.breadth > 0
+      ),
+    [bulkRows]
+  );
+  const bulkUncalculatedCount = useMemo(
+    () => bulkRows.filter((r) => r.unitPrice === null || r.unitPrice === undefined).length,
+    [bulkRows]
+  );
+
+  async function runBulkImport() {
+    if (bulkRows.length === 0) return;
+    if (bulkUncalculatedCount > 0) {
+      toast(
+        `${bulkUncalculatedCount} Large Format row${bulkUncalculatedCount === 1 ? '' : 's'} need prices — click "Calculate Prices" first.`,
+        'error'
+      );
+      setBulkTab('calculate');
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      const res = await api.bulkImportItems({
+        businessId: bizId,
+        mode: bulkMode,
+        items: bulkRows.map((r) => ({
+          code: r.code || undefined,
+          name: r.name,
+          category: r.category,
+          kind: r.kind,
+          unit: r.unit,
+          unitPrice: Number(r.unitPrice ?? 0),
+          designerUnitPrice: r.designerUnitPrice,
+          pricePerSqft: r.pricePerSqft,
+          designerPricePerSqft: r.designerPricePerSqft,
+          material: r.material,
+          length: r.length,
+          breadth: r.breadth,
+          dimensionUnit: r.dimensionUnit,
+          costPrice: r.costPrice,
+          taxRate: r.taxRate,
+          status: r.status,
+        })),
+      });
+      await refreshWorkspace();
+      setBulkOpen(false);
+      setBulkRows([]);
+      setBulkErrors([]);
+      setBulkFileName('');
+      setBulkTab('preview');
+      const parts = [];
+      if (res.created > 0) parts.push(`${res.created} created`);
+      if (res.updated > 0) parts.push(`${res.updated} updated`);
+      if (res.skipped > 0) parts.push(`${res.skipped} skipped`);
+      toast(`Bulk import complete: ${parts.join(', ') || 'no changes'}.`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  const formIsLargeFormat = isLargeFormatCategory(form.category);
+  const formLfCalc = useMemo(() => {
+    if (!formIsLargeFormat) return null;
+    const L = Number(form.length);
+    const B = Number(form.breadth);
+    if (form.length.trim() === '' || form.breadth.trim() === '' || L <= 0 || B <= 0) return null;
+    return calculateLargeFormatPricing({
+      length: L,
+      breadth: B,
+      unit: form.dimensionUnit,
+      material: form.material,
+      business: activeBusiness,
+    });
+  }, [formIsLargeFormat, form.length, form.breadth, form.dimensionUnit, form.material, activeBusiness]);
+  const editIsLargeFormat = editing ? isLargeFormatCategory(editing.category) : false;
+  const editLfCalc = useMemo(() => {
+    if (!editing || !editIsLargeFormat) return null;
+    const L = Number(editing.length || 0);
+    const B = Number(editing.breadth || 0);
+    if (L <= 0 || B <= 0) return null;
+    return calculateLargeFormatPricing({
+      length: L,
+      breadth: B,
+      unit: editing.dimensionUnit || 'ft',
+      material: editing.material || 'banner',
+      business: activeBusiness,
+    });
+  }, [editing, editIsLargeFormat, activeBusiness]);
+
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Products &amp; Services</h1>
-        <p className="text-sm text-muted-foreground">
-          Standard catalogue pricing with {activeBusiness?.productionCostPercent ?? 74}% automatic production cost ratio.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Products &amp; Services</h1>
+          <p className="text-sm text-muted-foreground">
+            Internal catalogue pricing for quotations and invoices ({prodCostPct}% default cost ratio).
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => downloadCatalogTemplateXlsx(currency)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+          >
+            <FileSpreadsheet className="size-3.5" />
+            Download Template (.xlsx)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setBulkRows([]);
+              setBulkErrors([]);
+              setBulkFileName('');
+              setBulkOpen(true);
+            }}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+          >
+            <Upload className="size-3.5" />
+            Bulk Upload Excel
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              exportCsv(
+                `catalogue-${activeBusiness?.name || 'ggap'}.csv`,
+                [
+                  'SKU',
+                  'Name',
+                  'Category',
+                  'Kind',
+                  'Unit',
+                  'Cost Price',
+                  'Non-Designer Price',
+                  'Designer Price',
+                  'Margin %',
+                  'Tax %',
+                  'Status',
+                ],
+                items.map((i) => {
+                  const margin = i.unitPrice > 0 ? ((i.unitPrice - i.costPrice) / i.unitPrice) * 100 : 0;
+                  const isLF = isLargeFormatCategory(i.category);
+                  return [
+                    i.code,
+                    i.name,
+                    i.category || 'Others',
+                    i.kind || 'service',
+                    i.unit,
+                    i.costPrice,
+                    i.unitPrice,
+                    isLF && i.designerUnitPrice !== undefined ? i.designerUnitPrice : '',
+                    margin.toFixed(1),
+                    i.taxRate || 0,
+                    i.status || 'active',
+                  ];
+                })
+              )
+            }
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+          >
+            <Download className="size-3.5" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAdd((v) => !v)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground cursor-pointer"
+          >
+            <Plus className="size-3.5" />
+            {showAdd ? 'Close form' : 'New product / service'}
+          </button>
+        </div>
       </div>
 
-      <form onSubmit={addItem} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-5">
-        <input
-          required
-          placeholder="Item name (e.g. FLEXY - 5 X 3)"
-          value={form.name}
-          onChange={(e) => setForm({ ...form, name: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
-        />
-        <input
-          placeholder="Code (auto if blank)"
-          value={form.code}
-          onChange={(e) => setForm({ ...form, code: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm font-mono"
-        />
-        <input
-          required
-          type="number"
-          step="0.01"
-          placeholder="Selling price (GHS)"
-          value={form.unitPrice}
-          onChange={(e) => setForm({ ...form, unitPrice: e.target.value })}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
-        />
-        <button type="submit" disabled={busy} className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
-          Add item
-        </button>
-      </form>
+      {/* KPI Strip */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Catalogue Items</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{allItems.length}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">
+            {serviceCount} services · {productCount} products · {largeFormatCount} large format
+          </div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Active Items</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{activeCount}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">
+            {allItems.length - activeCount} inactive
+          </div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Average Selling Price</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(avgPrice, currency)}</div>
+          <div className="mt-0.5 text-xs text-muted-foreground">Non-designer base rate</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">Average Gross Margin</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums text-emerald-700">
+            {avgMargin.toFixed(1)}%
+          </div>
+          <div className="mt-0.5 text-xs text-muted-foreground">Default cost ratio: {prodCostPct}%</div>
+        </div>
+      </div>
+
+      {/* Printing Press Large-Format Sq.ft Banner */}
+      {activeBusiness?.industry === 'printing_press' && (
+        <div className="rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 font-semibold text-foreground">
+            <Calculator className="size-4 text-primary" />
+            Large Format Printing — Default Sq.ft Reference (Designer vs Non-Designer applies only to Large Format)
+          </div>
+          <div className="flex flex-wrap gap-4 tabular-nums text-muted-foreground">
+            <span>
+              Flexy Non-Designer: <strong className="text-foreground">{formatMoney(activeBusiness.flexyPricePerSqft ?? 4, currency)}/sq.ft</strong>
+            </span>
+            <span>
+              Flexy Designer: <strong className="text-foreground">{formatMoney(activeBusiness.flexyPricePerSqftDesigner ?? 3, currency)}/sq.ft</strong>
+            </span>
+            <span>
+              SAV Non-Designer: <strong className="text-foreground">{formatMoney(activeBusiness.savPricePerSqft ?? 3.5, currency)}/sq.ft</strong>
+            </span>
+            <span>
+              SAV Designer: <strong className="text-foreground">{formatMoney(activeBusiness.savPricePerSqftDesigner ?? 2.6, currency)}/sq.ft</strong>
+            </span>
+          </div>
+        </div>
+      )}
+
+      {showAdd && (
+        <form onSubmit={addItem} className="rounded-xl border border-border bg-card p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Add product or service</h2>
+            <button type="button" onClick={() => setShowAdd(false)} className="text-xs text-muted-foreground hover:underline cursor-pointer">
+              Cancel
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <input
+              required
+              placeholder={formIsLargeFormat ? 'Item name (e.g. Flexy Banner 5 x 3 ft) *' : 'Item name *'}
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
+            />
+            <select
+              value={form.category}
+              onChange={(e) => {
+                const nextCat = e.target.value as CatalogCategory;
+                const nextIsLF = isLargeFormatCategory(nextCat);
+                setForm((prev) =>
+                  applyAddFormCalc({
+                    ...prev,
+                    category: nextCat,
+                    unit: nextIsLF ? prev.dimensionUnit : prev.unit === 'ft' || prev.unit === 'inches' || prev.unit === 'sq.ft' ? 'piece' : prev.unit,
+                    designerUnitPrice: nextIsLF ? prev.designerUnitPrice : '',
+                    length: nextIsLF ? prev.length : '',
+                    breadth: nextIsLF ? prev.breadth : '',
+                  })
+                );
+              }}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              {CATALOG_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+            <select
+              value={form.kind}
+              onChange={(e) => setForm({ ...form, kind: e.target.value as 'service' | 'product' })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="service">Service</option>
+              <option value="product">Product</option>
+            </select>
+          </div>
+
+          {formIsLargeFormat && (
+            <div className="rounded-lg border border-primary/30 bg-primary/5 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <Calculator className="size-3.5 text-primary" />
+                  Large Format Size &amp; Price Calculator
+                </span>
+                <span className="text-muted-foreground">
+                  {form.dimensionUnit === 'inches'
+                    ? 'Formula: (L × B ÷ 144) × sq.ft rate'
+                    : 'Formula: (L × B) × sq.ft rate'}
+                </span>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-4">
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-foreground">Material</span>
+                  <select
+                    value={form.material}
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        applyAddFormCalc({ ...prev, material: e.target.value as LargeFormatMaterial })
+                      )
+                    }
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    <option value="banner">
+                      Banner / Flexy ({formatMoney(activeBusiness?.flexyPricePerSqft ?? 4, currency)} /{' '}
+                      {formatMoney(activeBusiness?.flexyPricePerSqftDesigner ?? 3, currency)})
+                    </option>
+                    <option value="sav">
+                      SAV / Sticker ({formatMoney(activeBusiness?.savPricePerSqft ?? 3.5, currency)} /{' '}
+                      {formatMoney(activeBusiness?.savPricePerSqftDesigner ?? 2.6, currency)})
+                    </option>
+                  </select>
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-foreground">Size Unit</span>
+                  <select
+                    value={form.dimensionUnit}
+                    onChange={(e) => {
+                      const nextUnit = e.target.value as DimensionUnit;
+                      setForm((prev) =>
+                        applyAddFormCalc({ ...prev, dimensionUnit: nextUnit, unit: nextUnit })
+                      );
+                    }}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    <option value="ft">Feet (ft)</option>
+                    <option value="inches">Inches (in)</option>
+                  </select>
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-foreground">
+                    Length (L) in {form.dimensionUnit}
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder={form.dimensionUnit === 'inches' ? 'e.g. 24' : 'e.g. 5'}
+                    value={form.length}
+                    onChange={(e) =>
+                      setForm((prev) => applyAddFormCalc({ ...prev, length: e.target.value }))
+                    }
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-foreground">
+                    Breadth (B) in {form.dimensionUnit}
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder={form.dimensionUnit === 'inches' ? 'e.g. 36' : 'e.g. 3'}
+                    value={form.breadth}
+                    onChange={(e) =>
+                      setForm((prev) => applyAddFormCalc({ ...prev, breadth: e.target.value }))
+                    }
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+                  />
+                </label>
+              </div>
+              {formLfCalc ? (
+                <div className="grid gap-2 sm:grid-cols-3 rounded-md border border-primary/20 bg-background px-3 py-2.5 text-xs tabular-nums">
+                  <div>
+                    <div className="text-muted-foreground">Calculated Area</div>
+                    <div className="text-sm font-semibold">{formLfCalc.areaSqft} sq.ft</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {form.dimensionUnit === 'inches'
+                        ? `(${form.length} × ${form.breadth}) ÷ 144`
+                        : `${form.length} × ${form.breadth} ft`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">
+                      Non-Designer Price ({formatMoney(formLfCalc.nonDesignerRate, currency)}/sq.ft)
+                    </div>
+                    <div className="text-sm font-semibold text-foreground">
+                      {formatMoney(formLfCalc.nonDesignerPrice, currency)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">
+                      Designer Price ({formatMoney(formLfCalc.designerRate, currency)}/sq.ft)
+                    </div>
+                    <div className="text-sm font-semibold text-primary">
+                      {formatMoney(formLfCalc.designerPrice, currency)}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  Enter Length and Breadth to auto-calculate both Non-Designer and Designer prices using your{' '}
+                  <strong>{form.material === 'sav' ? 'SAV' : 'Banner / Flexy'}</strong> sq.ft rates (or enter prices manually below).
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-4">
+            <input
+              placeholder="SKU / Code (auto if blank)"
+              value={form.code}
+              onChange={(e) => setForm({ ...form, code: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm font-mono"
+            />
+            <input
+              placeholder={formIsLargeFormat ? 'Unit (ft, inches, sq.ft)' : 'Unit (piece, book, pack)'}
+              value={form.unit}
+              onChange={(e) => setForm({ ...form, unit: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              required
+              type="number"
+              step="0.01"
+              min="0"
+              placeholder={
+                formIsLargeFormat
+                  ? formLfCalc
+                    ? `Non-Designer Price (${currency}) *`
+                    : `Non-Designer Price / sq.ft (${currency}) *`
+                  : `Selling price (${currency}) *`
+              }
+              value={form.unitPrice}
+              onChange={(e) => setForm({ ...form, unitPrice: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+            />
+            {formIsLargeFormat ? (
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder={
+                  formLfCalc
+                    ? `Designer Price (${currency})`
+                    : `Designer Price / sq.ft (${currency})`
+                }
+                value={form.designerUnitPrice}
+                onChange={(e) => setForm({ ...form, designerUnitPrice: e.target.value })}
+                className="h-10 rounded-md border border-primary/50 bg-primary/5 px-3 text-sm tabular-nums"
+              />
+            ) : (
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder={`Cost price (auto ${prodCostPct}%)`}
+                value={form.costPrice}
+                onChange={(e) => setForm({ ...form, costPrice: e.target.value })}
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+              />
+            )}
+            {formIsLargeFormat && (
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder={`Cost price (auto ${prodCostPct}%)`}
+                value={form.costPrice}
+                onChange={(e) => setForm({ ...form, costPrice: e.target.value })}
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+              />
+            )}
+            <input
+              type="number"
+              step="0.1"
+              min="0"
+              placeholder="Tax % (default 0)"
+              value={form.taxRate}
+              onChange={(e) => setForm({ ...form, taxRate: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowAdd(false)} className="h-9 rounded-md border border-border px-4 text-xs font-medium cursor-pointer">
+              Cancel
+            </button>
+            <button type="submit" disabled={busy} className="h-9 rounded-md bg-primary px-5 text-xs font-medium text-primary-foreground cursor-pointer">
+              Add to catalogue
+            </button>
+          </div>
+        </form>
+      )}
 
       {editing && (
-        <form onSubmit={saveEdit} className="rounded-xl border border-primary/30 bg-primary/5 p-4 space-y-3">
+        <form onSubmit={saveEdit} className="rounded-xl border border-primary/30 bg-primary/5 p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold">Edit item: {editing.name}</h2>
             <button type="button" onClick={() => setEditing(null)} className="text-xs text-muted-foreground underline cursor-pointer">
               Cancel
             </button>
           </div>
-          <div className="grid gap-3 sm:grid-cols-5">
+          <div className="grid gap-3 sm:grid-cols-4">
             <input
               required
               value={editing.name}
               onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+              placeholder="Item name"
               className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
+            />
+            <select
+              value={editing.category || 'Others'}
+              onChange={(e) => {
+                const nextCat = e.target.value as CatalogCategory;
+                const nextIsLF = isLargeFormatCategory(nextCat);
+                setEditing(
+                  applyEditFormCalc({
+                    ...editing,
+                    category: nextCat,
+                    unit: nextIsLF ? editing.dimensionUnit || 'ft' : editing.unit === 'sq.ft' || editing.unit === 'ft' || editing.unit === 'inches' ? 'piece' : editing.unit,
+                    material: nextIsLF ? editing.material || 'banner' : undefined,
+                    length: nextIsLF ? editing.length : undefined,
+                    breadth: nextIsLF ? editing.breadth : undefined,
+                    dimensionUnit: nextIsLF ? editing.dimensionUnit || 'ft' : undefined,
+                    designerUnitPrice: nextIsLF ? editing.designerUnitPrice : undefined,
+                  })
+                );
+              }}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              {CATALOG_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+            <select
+              value={editing.kind || 'service'}
+              onChange={(e) => setEditing({ ...editing, kind: e.target.value as 'service' | 'product' })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="service">Service</option>
+              <option value="product">Product</option>
+            </select>
+          </div>
+
+          {editIsLargeFormat && (
+            <div className="rounded-lg border border-primary/25 bg-background p-3 space-y-2">
+              <div className="grid gap-2 sm:grid-cols-4 text-xs">
+                <select
+                  value={editing.material || 'banner'}
+                  onChange={(e) =>
+                    setEditing(applyEditFormCalc({ ...editing, material: e.target.value as LargeFormatMaterial }))
+                  }
+                  className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                >
+                  <option value="banner">Banner / Flexy</option>
+                  <option value="sav">SAV / Sticker</option>
+                </select>
+                <select
+                  value={editing.dimensionUnit || 'ft'}
+                  onChange={(e) =>
+                    setEditing(applyEditFormCalc({ ...editing, dimensionUnit: e.target.value as DimensionUnit }))
+                  }
+                  className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                >
+                  <option value="ft">Feet (ft)</option>
+                  <option value="inches">Inches (in)</option>
+                </select>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder={`Length (${editing.dimensionUnit || 'ft'})`}
+                  value={editing.length ?? ''}
+                  onChange={(e) =>
+                    setEditing(
+                      applyEditFormCalc({
+                        ...editing,
+                        length: e.target.value === '' ? undefined : Number(e.target.value),
+                      })
+                    )
+                  }
+                  className="h-9 rounded-md border border-input bg-background px-2.5 text-xs tabular-nums"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder={`Breadth (${editing.dimensionUnit || 'ft'})`}
+                  value={editing.breadth ?? ''}
+                  onChange={(e) =>
+                    setEditing(
+                      applyEditFormCalc({
+                        ...editing,
+                        breadth: e.target.value === '' ? undefined : Number(e.target.value),
+                      })
+                    )
+                  }
+                  className="h-9 rounded-md border border-input bg-background px-2.5 text-xs tabular-nums"
+                />
+              </div>
+              {editLfCalc && (
+                <div className="flex flex-wrap gap-4 text-[11px] tabular-nums text-muted-foreground">
+                  <span>
+                    Area: <strong className="text-foreground">{editLfCalc.areaSqft} sq.ft</strong>
+                  </span>
+                  <span>
+                    Non-Designer: <strong className="text-foreground">{formatMoney(editLfCalc.nonDesignerPrice, currency)}</strong>
+                  </span>
+                  <span>
+                    Designer: <strong className="text-primary">{formatMoney(editLfCalc.designerPrice, currency)}</strong>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-4">
+            <input
+              value={editing.code}
+              onChange={(e) => setEditing({ ...editing, code: e.target.value })}
+              placeholder="SKU / Code"
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm font-mono"
             />
             <input
               value={editing.unit}
@@ -664,86 +2081,507 @@ export function ItemsPage() {
               step="0.01"
               value={editing.unitPrice}
               onChange={(e) => setEditing({ ...editing, unitPrice: Number(e.target.value) })}
+              placeholder={editIsLargeFormat ? 'Non-Designer Price' : 'Selling price'}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
             />
-            <button type="submit" disabled={busy} className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
-              Save price
+            {editIsLargeFormat && (
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={editing.designerUnitPrice ?? ''}
+                onChange={(e) =>
+                  setEditing({
+                    ...editing,
+                    designerUnitPrice: e.target.value === '' ? undefined : Number(e.target.value),
+                  })
+                }
+                placeholder="Designer Price"
+                className="h-10 rounded-md border border-primary/50 bg-background px-3 text-sm tabular-nums"
+              />
+            )}
+            <input
+              type="number"
+              step="0.01"
+              value={editing.costPrice}
+              onChange={(e) => setEditing({ ...editing, costPrice: Number(e.target.value) })}
+              placeholder="Cost price"
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+            />
+            <select
+              value={editing.status || 'active'}
+              onChange={(e) => setEditing({ ...editing, status: e.target.value as 'active' | 'inactive' })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
+          <div className="flex justify-end">
+            <button type="submit" disabled={busy} className="h-9 rounded-md bg-primary px-5 text-xs font-medium text-primary-foreground cursor-pointer">
+              Save changes
             </button>
           </div>
         </form>
       )}
 
-      <FilterBar
-        search={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Search code or service name..."
-        sortValue={sortBy}
-        onSortChange={setSortBy}
-        sortOptions={[
-          { value: 'name', label: 'Sort: Name (A-Z)' },
-          { value: 'price_desc', label: 'Sort: Highest Price' },
-        ]}
-      />
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search SKU, name, category, or unit..."
+            className="h-9 w-full rounded-md border border-input bg-card pl-9 pr-3 text-sm"
+          />
+        </div>
+        <select
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          className="h-9 rounded-md border border-input bg-card px-3 text-xs font-medium"
+        >
+          <option value="all">All categories</option>
+          {CATALOG_CATEGORIES.map((cat) => (
+            <option key={cat} value={cat}>
+              {cat}
+            </option>
+          ))}
+        </select>
+        <select
+          value={kindFilter}
+          onChange={(e) => setKindFilter(e.target.value)}
+          className="h-9 rounded-md border border-input bg-card px-3 text-xs font-medium"
+        >
+          <option value="all">All types</option>
+          <option value="service">Services only</option>
+          <option value="product">Products only</option>
+        </select>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="h-9 rounded-md border border-input bg-card px-3 text-xs font-medium"
+        >
+          <option value="all">All statuses</option>
+          <option value="active">Active</option>
+          <option value="inactive">Inactive</option>
+        </select>
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value)}
+          className="h-9 rounded-md border border-input bg-card px-3 text-xs font-medium"
+        >
+          <option value="name">Sort: Name (A–Z)</option>
+          <option value="price_desc">Sort: Highest Price</option>
+          <option value="price_asc">Sort: Lowest Price</option>
+          <option value="margin_desc">Sort: Highest Margin %</option>
+        </select>
+      </div>
 
       {items.length === 0 ? (
         <EmptyState
           icon={Package}
           title="No catalogue items found"
-          description="Add a product or print service above to use in quotations, invoices, and your public price list."
+          description="Add a product or service above, or bulk-upload an Excel file using the downloadable template."
+          actionLabel="New product / service"
+          onAction={() => setShowAdd(true)}
         />
       ) : (
         <div className="rounded-xl border border-border bg-card overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-muted/50 text-xs text-muted-foreground">
               <tr>
-                <th className="px-4 py-3 text-left font-medium">Code</th>
+                <th className="px-4 py-3 text-left font-medium">SKU</th>
                 <th className="px-4 py-3 text-left font-medium">Name</th>
+                <th className="px-4 py-3 text-left font-medium">Category</th>
+                <th className="px-4 py-3 text-left font-medium">Kind</th>
                 <th className="px-4 py-3 text-left font-medium">Unit</th>
-                <th className="px-4 py-3 text-right font-medium">Cost Price</th>
-                <th className="px-4 py-3 text-right font-medium">Unit Price</th>
+                <th className="px-4 py-3 text-right font-medium">Cost</th>
+                <th className="px-4 py-3 text-right font-medium">Non-Designer</th>
+                <th className="px-4 py-3 text-right font-medium">Designer</th>
+                <th className="px-4 py-3 text-right font-medium">Margin</th>
+                <th className="px-4 py-3 text-left font-medium">Status</th>
                 <th className="px-4 py-3 text-right font-medium">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {items.map((item) => (
-                <tr key={item.id} className="hover:bg-muted/30">
-                  <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">{item.code}</td>
-                  <td className="px-4 py-2.5 font-medium">{item.name}</td>
-                  <td className="px-4 py-2.5 text-muted-foreground">{item.unit}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums text-muted-foreground">
-                    {formatMoney(item.costPrice, activeBusiness?.currency)}
-                  </td>
-                  <td className="px-4 py-2.5 text-right font-semibold tabular-nums">
-                    {formatMoney(item.unitPrice, activeBusiness?.currency)}
-                  </td>
-                  <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditing(item)}
-                      className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-secondary cursor-pointer"
+              {items.map((item) => {
+                const marginPct =
+                  item.unitPrice > 0 ? ((item.unitPrice - item.costPrice) / item.unitPrice) * 100 : 0;
+                const isActive = (item.status || 'active') === 'active';
+                const isLF = isLargeFormatCategory(item.category);
+                const hasDims = Boolean(isLF && item.length && item.breadth && item.length > 0 && item.breadth > 0);
+                return (
+                  <tr key={item.id} className="hover:bg-muted/30">
+                    <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">{item.code}</td>
+                    <td className="px-4 py-2.5 font-medium">
+                      <div>{item.name}</div>
+                      {hasDims && (
+                        <div className="text-[11px] font-normal text-muted-foreground">
+                          {item.length} × {item.breadth} {item.dimensionUnit || 'ft'} ·{' '}
+                          {item.material === 'sav' ? 'SAV' : 'Banner'}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium ${
+                          isLF
+                            ? 'border-primary/30 bg-primary/10 text-primary'
+                            : 'border-border bg-muted/40 text-muted-foreground'
+                        }`}
+                      >
+                        {item.category || 'Others'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 text-xs capitalize text-muted-foreground">
+                      {item.kind || 'service'}
+                    </td>
+                    <td className="px-4 py-2.5 text-xs text-muted-foreground">{item.unit}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-muted-foreground">
+                      {formatMoney(item.costPrice, currency)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap">
+                      {formatMoney(item.unitPrice, currency)}
+                      {isLF && !hasDims && <span className="text-[11px] font-normal text-muted-foreground">/sq.ft</span>}
+                    </td>
+                    <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">
+                      {isLF ? (
+                        item.designerUnitPrice !== undefined && item.designerUnitPrice !== null ? (
+                          <span className="font-semibold text-primary">
+                            {formatMoney(item.designerUnitPrice, currency)}
+                            {!hasDims && <span className="text-[11px] font-normal text-muted-foreground">/sq.ft</span>}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">Same</span>
+                        )
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
+                    </td>
+                    <td
+                      className={`px-4 py-2.5 text-right text-xs font-semibold tabular-nums ${
+                        marginPct >= 20
+                          ? 'text-emerald-700'
+                          : marginPct > 0
+                            ? 'text-amber-700'
+                            : 'text-destructive'
+                      }`}
                     >
-                      <Pencil className="size-3" />
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(item)}
-                      className="inline-flex items-center gap-1 rounded border border-destructive/30 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 cursor-pointer"
-                    >
-                      <Trash2 className="size-3" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                      {marginPct.toFixed(1)}%
+                    </td>
+                    <td className="px-4 py-2.5 text-xs">
+                      <StatusLabel
+                        status={isActive ? 'active' : 'inactive'}
+                        label={isActive ? 'Active' : 'Inactive'}
+                      />
+                    </td>
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditing(item)}
+                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-secondary cursor-pointer"
+                      >
+                        <Pencil className="size-3" />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(item)}
+                        aria-label={`Delete ${item.name}`}
+                        className="inline-flex items-center rounded border border-destructive/30 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 cursor-pointer"
+                      >
+                        <Trash2 className="size-3" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* Bulk Upload Excel Modal */}
+      {bulkOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => !bulkBusy && setBulkOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl max-h-[88vh] overflow-y-auto rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold">Bulk Upload Products &amp; Services</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Upload an Excel (.xlsx / .xls) or CSV file matching the system template.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !bulkBusy && setBulkOpen(false)}
+                className="rounded p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/30 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-muted-foreground space-y-0.5">
+                <div className="font-medium text-foreground">Need the expected column layout?</div>
+                <div>
+                  Valid categories: {CATALOG_CATEGORIES.join(' · ')}. Designer price is stored only for{' '}
+                  <strong>Large Format Printing</strong>.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => downloadCatalogTemplateXlsx(currency)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-secondary cursor-pointer shrink-0"
+              >
+                <FileSpreadsheet className="size-3.5 text-primary" />
+                Download Template (.xlsx)
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">Select Excel or CSV file</span>
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  onChange={(e) => void handleBulkFileChange(e)}
+                  className="block w-full rounded-md border border-input bg-background px-3 py-2 text-xs file:mr-3 file:rounded file:border-0 file:bg-primary/10 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-primary"
+                />
+                {bulkFileName && (
+                  <span className="block text-[11px] text-muted-foreground">Loaded: {bulkFileName}</span>
+                )}
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">If SKU or Name already exists</span>
+                <select
+                  value={bulkMode}
+                  onChange={(e) => setBulkMode(e.target.value as 'skip' | 'update')}
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                >
+                  <option value="skip">Skip existing items</option>
+                  <option value="update">Update existing items</option>
+                </select>
+              </label>
+            </div>
+
+            {bulkErrors.length > 0 && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-1">
+                <div className="font-semibold text-amber-800 dark:text-amber-300">
+                  {bulkErrors.length} row issue{bulkErrors.length === 1 ? '' : 's'} detected:
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 text-amber-800/90 dark:text-amber-200 max-h-28 overflow-y-auto">
+                  {bulkErrors.slice(0, 10).map((err, i) => (
+                    <li key={i}>{err}</li>
+                  ))}
+                  {bulkErrors.length > 10 && <li>...and {bulkErrors.length - 10} more</li>}
+                </ul>
+              </div>
+            )}
+
+            {bulkRows.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setBulkTab('preview')}
+                      className={`h-8 rounded-md px-3 text-xs font-medium cursor-pointer ${
+                        bulkTab === 'preview'
+                          ? 'bg-secondary text-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      All rows ({bulkRows.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBulkCalculatePrices}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium cursor-pointer ${
+                        bulkTab === 'calculate'
+                          ? 'bg-primary text-primary-foreground'
+                          : bulkUncalculatedCount > 0
+                            ? 'bg-primary/15 text-primary ring-1 ring-primary/40 hover:bg-primary/25'
+                            : 'border border-border bg-background text-foreground hover:bg-secondary'
+                      }`}
+                    >
+                      <Calculator className="size-3.5" />
+                      Calculate Prices
+                      {bulkLargeFormatRows.length > 0 && ` (${bulkLargeFormatRows.length} LF)`}
+                    </button>
+                  </div>
+                  {bulkUncalculatedCount > 0 && (
+                    <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                      {bulkUncalculatedCount} row{bulkUncalculatedCount === 1 ? '' : 's'} awaiting price calculation
+                    </span>
+                  )}
+                </div>
+
+                {bulkTab === 'calculate' && (
+                  <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-[11px] text-muted-foreground flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Using business sq.ft rates — <strong>Banner:</strong>{' '}
+                      {formatMoney(activeBusiness?.flexyPricePerSqft ?? 4, currency)} (Non-Designer) /{' '}
+                      {formatMoney(activeBusiness?.flexyPricePerSqftDesigner ?? 3, currency)} (Designer) ·{' '}
+                      <strong>SAV:</strong> {formatMoney(activeBusiness?.savPricePerSqft ?? 3.5, currency)} /{' '}
+                      {formatMoney(activeBusiness?.savPricePerSqftDesigner ?? 2.6, currency)}.
+                    </span>
+                    <span>ft: L × B × rate · inches: (L × B ÷ 144) × rate</span>
+                  </div>
+                )}
+
+                <div className="rounded-lg border border-border overflow-x-auto max-h-72 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-muted/50 text-muted-foreground sticky top-0">
+                      <tr>
+                        <th className="px-2.5 py-2 text-left font-medium">Name</th>
+                        <th className="px-2.5 py-2 text-left font-medium">Category</th>
+                        <th className="px-2.5 py-2 text-left font-medium">Material</th>
+                        <th className="px-2.5 py-2 text-left font-medium">Size (L × B)</th>
+                        <th className="px-2.5 py-2 text-right font-medium">Area</th>
+                        <th className="px-2.5 py-2 text-right font-medium">Non-Designer</th>
+                        <th className="px-2.5 py-2 text-right font-medium">Designer</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {(bulkTab === 'calculate' ? bulkLargeFormatRows : bulkRows).slice(0, 50).map((r) => {
+                        const isLF = isLargeFormatCategory(r.category);
+                        const hasDims = Boolean(isLF && r.length && r.breadth && r.length > 0 && r.breadth > 0);
+                        return (
+                          <tr key={r.rowNumber}>
+                            <td className="px-2.5 py-1.5 font-medium">
+                              <div>{r.name}</div>
+                              {r.code && (
+                                <span className="font-mono text-[10px] text-muted-foreground">{r.code}</span>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-1.5 whitespace-nowrap">{r.category}</td>
+                            <td className="px-2.5 py-1.5">
+                              {hasDims ? (
+                                <select
+                                  value={r.material || 'banner'}
+                                  onChange={(e) =>
+                                    updateBulkLargeFormatRow(r.rowNumber, {
+                                      material: e.target.value as LargeFormatMaterial,
+                                    })
+                                  }
+                                  className="h-7 rounded border border-input bg-background px-1.5 text-[11px]"
+                                >
+                                  <option value="banner">Banner</option>
+                                  <option value="sav">SAV</option>
+                                </select>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-1.5 whitespace-nowrap">
+                              {hasDims ? (
+                                <div className="inline-flex items-center gap-1 tabular-nums">
+                                  <span>
+                                    {r.length} × {r.breadth}
+                                  </span>
+                                  <select
+                                    value={r.dimensionUnit || 'ft'}
+                                    onChange={(e) =>
+                                      updateBulkLargeFormatRow(r.rowNumber, {
+                                        dimensionUnit: e.target.value as DimensionUnit,
+                                      })
+                                    }
+                                    className="h-6 rounded border border-input bg-background px-1 text-[10px]"
+                                  >
+                                    <option value="ft">ft</option>
+                                    <option value="inches">in</option>
+                                  </select>
+                                </div>
+                              ) : (
+                                <span className="text-muted-foreground">{r.unit}</span>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right tabular-nums text-muted-foreground">
+                              {r.areaSqft !== undefined ? `${r.areaSqft} sq.ft` : '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right tabular-nums font-medium">
+                              {r.unitPrice !== null ? (
+                                formatMoney(r.unitPrice, currency)
+                              ) : (
+                                <span className="text-amber-700 dark:text-amber-300">Click Calculate</span>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right tabular-nums text-primary font-medium">
+                              {isLF ? (
+                                r.designerUnitPrice !== undefined ? (
+                                  formatMoney(r.designerUnitPrice, currency)
+                                ) : r.unitPrice === null ? (
+                                  <span className="text-amber-700 dark:text-amber-300">Pending</span>
+                                ) : (
+                                  'Same'
+                                )
+                              ) : (
+                                <span className="text-muted-foreground font-normal">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {bulkTab === 'calculate' && bulkLargeFormatRows.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="px-3 py-6 text-center text-muted-foreground">
+                            No Large Format rows with Length and Breadth found in this file.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {(bulkTab === 'calculate' ? bulkLargeFormatRows.length : bulkRows.length) > 50 && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Showing first 50 rows. All {bulkRows.length} rows will be imported.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+              <div className="text-[11px] text-muted-foreground">
+                {bulkLargeFormatRows.length > 0 && bulkUncalculatedCount > 0
+                  ? 'Click "Calculate Prices" above to compute Designer & Non-Designer prices before importing.'
+                  : ''}
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => setBulkOpen(false)}
+                  className="h-9 rounded-md border border-border px-4 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy || bulkRows.length === 0 || bulkUncalculatedCount > 0}
+                  onClick={() => void runBulkImport()}
+                  className="h-9 rounded-md bg-primary px-5 text-xs font-medium text-primary-foreground disabled:opacity-50 cursor-pointer"
+                >
+                  {bulkBusy ? 'Importing...' : `Import ${bulkRows.length} item${bulkRows.length === 1 ? '' : 's'}`}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Delete catalogue item?"
-        message={`Remove "${deleteTarget?.name}" from this business's price list?`}
+        message={`Remove "${deleteTarget?.name}" from this business's catalogue?`}
         confirmLabel="Delete item"
         busy={busy}
         onConfirm={() => void confirmDelete()}
@@ -1142,11 +2980,20 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
 
       <div className="rounded-xl border border-border bg-card p-6 space-y-5">
         <div className="flex flex-wrap justify-between gap-4 border-b border-border pb-4">
-          <div className="space-y-1">
-            <p className="text-xs font-semibold uppercase tracking-wider text-primary">{activeBusiness?.name}</p>
-            <h1 className="text-2xl font-semibold font-mono">{qt.quoteNumber}</h1>
-            <p className="text-sm text-muted-foreground">Prepared for {qt.customerName}</p>
-            {qt.subject && <p className="text-sm font-medium text-foreground pt-1">{qt.subject}</p>}
+          <div className="flex items-start gap-3.5">
+            {activeBusiness?.logoUrl && (
+              <img
+                src={activeBusiness.logoUrl}
+                alt={`${activeBusiness.name} logo`}
+                className="size-14 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
+              />
+            )}
+            <div className="space-y-1">
+              <p className="text-xs font-semibold uppercase tracking-wider text-primary">{activeBusiness?.name}</p>
+              <h1 className="text-2xl font-semibold font-mono">{qt.quoteNumber}</h1>
+              <p className="text-sm text-muted-foreground">Prepared for {qt.customerName}</p>
+              {qt.subject && <p className="text-sm font-medium text-foreground pt-1">{qt.subject}</p>}
+            </div>
           </div>
           <div className="text-right text-sm space-y-1">
             <div>Date: {qt.quoteDate}</div>
@@ -1516,6 +3363,11 @@ export function InvoicesPage() {
 
 interface BuilderLine extends InvoiceLine {
   calcOpen?: boolean;
+  category?: CatalogCategory;
+  designerUnitPrice?: number;
+  nonDesignerUnitPrice?: number;
+  dimUnit?: DimensionUnit;
+  lfMaterial?: LargeFormatMaterial;
 }
 
 function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
@@ -1545,6 +3397,13 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const [customerId, setCustomerId] = useState<string>('walk-in');
+  const [newCustInline, setNewCustInline] = useState({
+    name: '',
+    partyType: 'individual',
+    phone: '',
+    email: '',
+    address: '',
+  });
   const [pricingTier, setPricingTier] = useState<'standard' | 'designer'>('standard');
   const [branchId, setBranchId] = useState<string>(branches[0]?.id || '');
   const [docDate, setDocDate] = useState<string>(todayIso);
@@ -1571,6 +3430,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     {
       itemId: null,
       mode: 'free_text',
+      category: 'General Printing',
       description: '',
       quantity: 1,
       unitPrice: 0,
@@ -1593,27 +3453,56 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
   const [itemForm, setItemForm] = useState({
     name: '',
     code: '',
+    category: 'General Printing' as CatalogCategory,
+    material: 'banner' as LargeFormatMaterial,
+    dimensionUnit: 'ft' as DimensionUnit,
+    length: '',
+    breadth: '',
     kind: 'service',
     unit: 'piece',
     unitPrice: '',
+    designerUnitPrice: '',
     taxRate: '0',
   });
   const [itemBusy, setItemBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  function rateForMaterial(material: 'flexy' | 'sav' | 'paper' | 'other', tier: 'standard' | 'designer'): number {
-    if (material === 'sav') {
-      return tier === 'designer'
-        ? activeBusiness?.savPricePerSqftDesigner ?? 14
-        : activeBusiness?.savPricePerSqft ?? 18;
+  function applyQuickItemCalc(next: typeof itemForm): typeof itemForm {
+    if (!isLargeFormatCategory(next.category)) return next;
+    const L = Number(next.length);
+    const B = Number(next.breadth);
+    if (next.length.trim() !== '' && next.breadth.trim() !== '' && L > 0 && B > 0) {
+      const calc = calculateLargeFormatPricing({
+        length: L,
+        breadth: B,
+        unit: next.dimensionUnit,
+        material: next.material,
+        business: activeBusiness,
+      });
+      return {
+        ...next,
+        unit: next.dimensionUnit,
+        unitPrice: String(calc.nonDesignerPrice),
+        designerUnitPrice: String(calc.designerPrice),
+      };
     }
-    if (material === 'flexy') {
-      return tier === 'designer'
-        ? activeBusiness?.flexyPricePerSqftDesigner ?? 10
-        : activeBusiness?.flexyPricePerSqft ?? 12;
-    }
-    return 10;
+    return next;
   }
+
+  const quickItemIsLF = isLargeFormatCategory(itemForm.category);
+  const quickItemLfCalc = useMemo(() => {
+    if (!quickItemIsLF) return null;
+    const L = Number(itemForm.length);
+    const B = Number(itemForm.breadth);
+    if (itemForm.length.trim() === '' || itemForm.breadth.trim() === '' || L <= 0 || B <= 0) return null;
+    return calculateLargeFormatPricing({
+      length: L,
+      breadth: B,
+      unit: itemForm.dimensionUnit,
+      material: itemForm.material,
+      business: activeBusiness,
+    });
+  }, [quickItemIsLF, itemForm.length, itemForm.breadth, itemForm.dimensionUnit, itemForm.material, activeBusiness]);
 
   function handleDocDateChange(nextIso: string) {
     setDocDate(nextIso);
@@ -1626,17 +3515,45 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     setPricingTier(nextTier);
     setLines((prev) =>
       prev.map((l) => {
-        if (!l.calcOpen || !l.widthFt || !l.heightFt || !l.material) return l;
-        const rate = rateForMaterial(l.material, nextTier);
-        const area = Math.round(l.widthFt * l.heightFt * 100) / 100;
-        const unitPrice = Math.round(area * rate * 100) / 100;
-        const next: BuilderLine = {
-          ...l,
-          unitPrice,
-          description: `${l.material.toUpperCase()} ${l.widthFt} x ${l.heightFt} ft (${area} sq.ft)`,
-        };
-        next.total = computeLineTotal(next);
-        return next;
+        const matched = l.itemId ? items.find((i) => i.id === l.itemId) : undefined;
+        const cat = matched?.category || l.category || 'Others';
+        if (!isLargeFormatCategory(cat)) return l;
+
+        if (l.calcOpen && l.widthFt && l.heightFt) {
+          const lfMat: LargeFormatMaterial =
+            l.lfMaterial || (l.material === 'sav' ? 'sav' : matched?.material || 'banner');
+          const dimUnit: DimensionUnit = l.dimUnit || matched?.dimensionUnit || 'ft';
+          const calc = calculateLargeFormatPricing({
+            length: l.widthFt,
+            breadth: l.heightFt,
+            unit: dimUnit,
+            material: lfMat,
+            business: activeBusiness,
+          });
+          const unitPrice = nextTier === 'designer' ? calc.designerPrice : calc.nonDesignerPrice;
+          const label = matched ? matched.name : lfMat === 'sav' ? 'SAV' : 'BANNER';
+          const unitLbl = dimUnit === 'inches' ? 'in' : 'ft';
+          const next: BuilderLine = {
+            ...l,
+            lfMaterial: lfMat,
+            dimUnit,
+            unitPrice,
+            nonDesignerUnitPrice: calc.nonDesignerPrice,
+            designerUnitPrice: calc.designerPrice,
+            description: `${label} ${l.widthFt} x ${l.heightFt} ${unitLbl} (${calc.areaSqft} sq.ft)`,
+          };
+          next.total = computeLineTotal(next);
+          return next;
+        }
+
+        if (matched) {
+          const unitPrice = getEffectiveItemPrice(matched, nextTier);
+          const next: BuilderLine = { ...l, unitPrice };
+          next.total = computeLineTotal(next);
+          return next;
+        }
+
+        return l;
       })
     );
   }
@@ -1654,21 +3571,38 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
 
   function applySqftCalc(
     idx: number,
-    material: 'flexy' | 'sav' | 'paper' | 'other',
-    widthFt: number,
-    heightFt: number
+    lfMaterial: LargeFormatMaterial,
+    lengthVal: number,
+    breadthVal: number,
+    dimUnit: DimensionUnit = 'ft'
   ) {
-    const w = Math.max(0.5, Number(widthFt || 1));
-    const h = Math.max(0.5, Number(heightFt || 1));
-    const area = Math.round(w * h * 100) / 100;
-    const rate = rateForMaterial(material, pricingTier);
-    const unitPrice = Math.round(area * rate * 100) / 100;
+    const L = Math.max(0, Number(lengthVal || 0));
+    const B = Math.max(0, Number(breadthVal || 0));
+    const current = lines[idx];
+    const matched = current?.itemId ? items.find((i) => i.id === current.itemId) : undefined;
+    const calc = calculateLargeFormatPricing({
+      length: L,
+      breadth: B,
+      unit: dimUnit,
+      material: lfMaterial,
+      business: activeBusiness,
+    });
+    const unitPrice = pricingTier === 'designer' ? calc.designerPrice : calc.nonDesignerPrice;
+    const label = matched ? matched.name : lfMaterial === 'sav' ? 'SAV' : 'BANNER';
+    const unitLbl = dimUnit === 'inches' ? 'in' : 'ft';
     updateLine(idx, {
-      material,
-      widthFt: w,
-      heightFt: h,
+      category: LARGE_FORMAT_CATEGORY,
+      lfMaterial,
+      material: lfMaterial === 'sav' ? 'sav' : 'flexy',
+      dimUnit,
+      widthFt: L,
+      heightFt: B,
       unitPrice,
-      description: `${material.toUpperCase()} ${w} x ${h} ft (${area} sq.ft)`,
+      nonDesignerUnitPrice: calc.nonDesignerPrice,
+      designerUnitPrice: calc.designerPrice,
+      ...(L > 0 && B > 0
+        ? { description: `${label} ${L} x ${B} ${unitLbl} (${calc.areaSqft} sq.ft)` }
+        : {}),
     });
   }
 
@@ -1679,12 +3613,23 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     }
     const itm = items.find((i) => i.id === selectedItemId);
     if (!itm) return;
+    const cat = itm.category || 'Others';
+    const isLF = isLargeFormatCategory(cat);
     updateLine(idx, {
       itemId: itm.id,
       mode: 'catalog',
+      category: cat,
       description: itm.name,
-      unitPrice: itm.unitPrice,
+      unitPrice: getEffectiveItemPrice(itm, pricingTier),
+      nonDesignerUnitPrice: isLF ? itm.unitPrice : undefined,
+      designerUnitPrice: isLF ? itm.designerUnitPrice : undefined,
+      lfMaterial: isLF ? itm.material || 'banner' : undefined,
+      material: isLF && itm.material === 'sav' ? 'sav' : 'flexy',
+      dimUnit: isLF ? itm.dimensionUnit || 'ft' : undefined,
+      widthFt: isLF && itm.length ? itm.length : lines[idx]?.widthFt,
+      heightFt: isLF && itm.breadth ? itm.breadth : lines[idx]?.heightFt,
       taxRate: itm.taxRate || 0,
+      calcOpen: isLF ? lines[idx]?.calcOpen : false,
     });
   }
 
@@ -1694,14 +3639,17 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
       {
         itemId: null,
         mode: 'free_text',
+        category: 'General Printing',
         description: '',
         quantity: 1,
         unitPrice: 0,
         discount: 0,
         taxRate: 0,
         material: 'flexy',
-        widthFt: 3,
-        heightFt: 2,
+        lfMaterial: 'banner',
+        dimUnit: 'ft',
+        widthFt: 0,
+        heightFt: 0,
         total: 0,
         calcOpen: false,
       },
@@ -1735,7 +3683,10 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     return { subtotal, discountTotal, taxTotal, grandTotal };
   }, [lines]);
 
-  const selectedCustomer = customerId === 'walk-in' ? undefined : customers.find((c) => c.id === customerId);
+  const selectedCustomer =
+    customerId === 'walk-in' || customerId === 'new-inline'
+      ? undefined
+      : customers.find((c) => c.id === customerId);
   const custLimit = selectedCustomer?.debtLimit || activeBusiness?.debtLimit || 200;
   const depositNow = isInvoice && recordDeposit ? Math.min(totals.grandTotal, Math.max(0, Number(depositAmount || 0))) : 0;
   const exceedsDebtLimit = Boolean(
@@ -1764,24 +3715,63 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     if (itemModalIdx === null) return;
     setItemBusy(true);
     try {
+      const isLF = isLargeFormatCategory(itemForm.category);
+      const lenNum = Number(itemForm.length);
+      const brdNum = Number(itemForm.breadth);
+      const hasDims = isLF && itemForm.length.trim() !== '' && itemForm.breadth.trim() !== '' && lenNum > 0 && brdNum > 0;
+      const rates = isLF ? getBusinessSqftRates(itemForm.material, activeBusiness) : undefined;
+      const designerVal =
+        isLF && itemForm.designerUnitPrice.trim() !== '' ? Number(itemForm.designerUnitPrice) : undefined;
       const created = await api.createItem({
         businessId: bizId,
         name: itemForm.name,
         code: itemForm.code,
+        category: itemForm.category,
         kind: itemForm.kind,
-        unit: itemForm.unit,
+        unit: itemForm.unit || (hasDims ? itemForm.dimensionUnit : isLF ? 'sq.ft' : 'piece'),
         unitPrice: Number(itemForm.unitPrice || 0),
+        ...(isLF
+          ? {
+              material: itemForm.material,
+              ...(hasDims ? { length: lenNum, breadth: brdNum, dimensionUnit: itemForm.dimensionUnit } : {}),
+              ...(hasDims && rates
+                ? { pricePerSqft: rates.nonDesignerRate, designerPricePerSqft: rates.designerRate }
+                : {}),
+              ...(designerVal !== undefined ? { designerUnitPrice: designerVal } : {}),
+            }
+          : {}),
         taxRate: Number(itemForm.taxRate || 0),
       });
       await refreshWorkspace();
       updateLine(itemModalIdx, {
         itemId: created.id,
         mode: 'catalog',
+        category: created.category || itemForm.category,
         description: created.name,
-        unitPrice: created.unitPrice,
+        unitPrice: getEffectiveItemPrice(created, pricingTier),
+        nonDesignerUnitPrice: isLF ? created.unitPrice : undefined,
+        designerUnitPrice: isLF ? created.designerUnitPrice : undefined,
+        lfMaterial: isLF ? created.material || itemForm.material : undefined,
+        dimUnit: isLF ? created.dimensionUnit || itemForm.dimensionUnit : undefined,
+        widthFt: hasDims ? lenNum : undefined,
+        heightFt: hasDims ? brdNum : undefined,
         taxRate: created.taxRate || 0,
+        calcOpen: false,
       });
-      setItemForm({ name: '', code: '', kind: 'service', unit: 'piece', unitPrice: '', taxRate: '0' });
+      setItemForm({
+        name: '',
+        code: '',
+        category: 'General Printing',
+        material: 'banner',
+        dimensionUnit: 'ft',
+        length: '',
+        breadth: '',
+        kind: 'service',
+        unit: 'piece',
+        unitPrice: '',
+        designerUnitPrice: '',
+        taxRate: '0',
+      });
       setItemModalIdx(null);
       toast(`Catalogue item "${created.name}" added.`);
     } catch (err) {
@@ -1796,20 +3786,35 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
       toast('Please enter a subject for this document.', 'error');
       return;
     }
+    if (customerId === 'new-inline' && !newCustInline.name.trim()) {
+      toast('Please enter the new customer name.', 'error');
+      return;
+    }
+
     const cleanLines = lines
-      .map((l) => ({
-        itemId: l.itemId,
-        mode: l.mode || 'free_text',
-        description: l.description.trim() || subject.trim(),
-        quantity: Math.max(1, Number(l.quantity || 1)),
-        unitPrice: Math.max(0, Number(l.unitPrice || 0)),
-        discount: Math.max(0, Number(l.discount || 0)),
-        taxRate: Math.max(0, Number(l.taxRate || 0)),
-        material: l.calcOpen ? l.material : undefined,
-        widthFt: l.calcOpen ? l.widthFt : undefined,
-        heightFt: l.calcOpen ? l.heightFt : undefined,
-        total: l.total,
-      }))
+      .map((l) => {
+        const matched = l.itemId ? items.find((i) => i.id === l.itemId) : undefined;
+        const cat = matched?.category || l.category || 'General Printing';
+        const isLF = isLargeFormatCategory(cat);
+        const dimUnit: DimensionUnit = l.dimUnit || matched?.dimensionUnit || 'ft';
+        const hasDims = Boolean(l.calcOpen && isLF && l.widthFt && l.heightFt && l.widthFt > 0 && l.heightFt > 0);
+        return {
+          itemId: l.itemId,
+          mode: l.mode || 'free_text',
+          category: cat,
+          unit: matched?.unit || (hasDims ? dimUnit : isLF ? 'sq.ft' : 'piece'),
+          ...(isLF && l.designerUnitPrice !== undefined ? { designerUnitPrice: l.designerUnitPrice } : {}),
+          description: l.description.trim() || subject.trim(),
+          quantity: Math.max(1, Number(l.quantity || 1)),
+          unitPrice: Math.max(0, Number(l.unitPrice || 0)),
+          discount: Math.max(0, Number(l.discount || 0)),
+          taxRate: Math.max(0, Number(l.taxRate || 0)),
+          material: hasDims ? (l.lfMaterial === 'sav' ? 'sav' : 'flexy') : undefined,
+          widthFt: hasDims ? (dimUnit === 'inches' ? Math.round(((l.widthFt || 0) / 12) * 100) / 100 : l.widthFt) : undefined,
+          heightFt: hasDims ? (dimUnit === 'inches' ? Math.round(((l.heightFt || 0) / 12) * 100) / 100 : l.heightFt) : undefined,
+          total: l.total,
+        };
+      })
       .filter((l) => l.description.length > 0);
 
     if (cleanLines.length === 0) {
@@ -1817,14 +3822,30 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
       return;
     }
 
+    const isInlineNewCust = customerId === 'new-inline';
+    const effectiveCustomerId = isInlineNewCust ? 'walk-in' : customerId;
+    const effectiveCustomerName = isInlineNewCust
+      ? newCustInline.name.trim()
+      : selectedCustomer?.name || 'Walk-in customer';
+    const newCustomerPayload = isInlineNewCust
+      ? {
+          name: newCustInline.name.trim(),
+          partyType: newCustInline.partyType,
+          phone: newCustInline.phone.trim(),
+          email: newCustInline.email.trim(),
+          address: newCustInline.address.trim(),
+        }
+      : undefined;
+
     const chosenBranch = branches.find((b) => b.id === branchId);
     setSubmitting(true);
     try {
       if (isInvoice) {
         const created = await api.createInvoice({
           businessId: bizId,
-          customerId,
-          customerName: selectedCustomer?.name || 'Walk-in customer',
+          customerId: effectiveCustomerId,
+          customerName: effectiveCustomerName,
+          ...(newCustomerPayload ? { newCustomer: newCustomerPayload } : {}),
           pricingTier,
           branchId: chosenBranch?.id,
           branchName: chosenBranch?.name || 'Head office',
@@ -1851,12 +3872,12 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
         });
 
         if (targetStatus !== 'draft' && createPrintJobToo && activeBusiness?.industry === 'printing_press') {
-          const firstCalc = lines.find((l) => l.calcOpen || l.widthFt);
+          const firstCalc = lines.find((l) => l.calcOpen && isLargeFormatCategory(l.category));
           await api.createPrintJob({
             businessId: bizId,
             title: subject.trim(),
-            customerId: customerId === 'walk-in' ? null : customerId,
-            customerName: selectedCustomer?.name || 'Walk-in customer',
+            customerId: created.customerId === 'walk-in' ? null : created.customerId,
+            customerName: created.customerName || effectiveCustomerName,
             material: firstCalc?.material || 'flexy',
             widthFt: firstCalc?.widthFt || 3,
             heightFt: firstCalc?.heightFt || 2,
@@ -1878,8 +3899,9 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
       } else {
         const created = await api.createQuotation({
           businessId: bizId,
-          customerId,
-          customerName: selectedCustomer?.name || 'Walk-in customer',
+          customerId: effectiveCustomerId,
+          customerName: effectiveCustomerName,
+          ...(newCustomerPayload ? { newCustomer: newCustomerPayload } : {}),
           pricingTier,
           branchId: chosenBranch?.id,
           branchName: chosenBranch?.name || 'Head office',
@@ -1975,12 +3997,49 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               >
                 <option value="walk-in">Walk-in customer</option>
+                <option value="new-inline">+ Enter new customer (auto-save to customer list)</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name} {c.phone ? `(${c.phone})` : ''}
                   </option>
                 ))}
               </select>
+              {customerId === 'new-inline' && (
+                <div className="mt-2 rounded-lg border border-primary/30 bg-primary/5 p-3 space-y-2">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      required
+                      placeholder="Customer full name / company *"
+                      value={newCustInline.name}
+                      onChange={(e) => setNewCustInline({ ...newCustInline, name: e.target.value })}
+                      className="h-9 rounded-md border border-input bg-background px-2.5 text-xs sm:col-span-2"
+                    />
+                    <input
+                      placeholder="Phone number"
+                      value={newCustInline.phone}
+                      onChange={(e) => setNewCustInline({ ...newCustInline, phone: e.target.value })}
+                      className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                    />
+                    <input
+                      type="email"
+                      placeholder="Email address"
+                      value={newCustInline.email}
+                      onChange={(e) => setNewCustInline({ ...newCustInline, email: e.target.value })}
+                      className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                    />
+                    <input
+                      placeholder="Address (optional)"
+                      value={newCustInline.address}
+                      onChange={(e) => setNewCustInline({ ...newCustInline, address: e.target.value })}
+                      className="h-9 rounded-md border border-input bg-background px-2.5 text-xs sm:col-span-2"
+                    />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    This customer will automatically be saved to your Customers list when you save this{' '}
+                    {isInvoice ? 'invoice' : 'quotation'}.
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -1993,6 +4052,9 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                 <option value="standard">Non-Designer prices</option>
                 <option value="designer">Designer prices</option>
               </select>
+              <p className="text-xs text-muted-foreground">
+                Designer vs Non-Designer pricing applies to Large Format Printing items only.
+              </p>
             </div>
           </div>
 
@@ -2124,7 +4186,11 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {lines.map((line, idx) => (
+                  {lines.map((line, idx) => {
+                    const matchedItem = line.itemId ? items.find((i) => i.id === line.itemId) : undefined;
+                    const lineCategory = (matchedItem?.category || line.category || 'General Printing') as CatalogCategory;
+                    const lineIsLF = isLargeFormatCategory(lineCategory);
+                    return (
                     <tr key={idx} className="align-top">
                       <td className="p-3 space-y-2 border-r border-border/60">
                         <div className="flex flex-wrap items-center gap-2">
@@ -2136,12 +4202,16 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                                 updateLine(idx, { mode: 'free_text', itemId: null });
                               } else {
                                 const first = items[0];
+                                const firstCat = (first?.category || 'Others') as CatalogCategory;
                                 updateLine(idx, {
                                   mode: 'catalog',
                                   itemId: first?.id || null,
+                                  category: firstCat,
                                   description: first?.name || line.description,
-                                  unitPrice: first?.unitPrice ?? line.unitPrice,
+                                  unitPrice: first ? getEffectiveItemPrice(first, pricingTier) : line.unitPrice,
+                                  designerUnitPrice: isLargeFormatCategory(firstCat) ? first?.designerUnitPrice : undefined,
                                   taxRate: first?.taxRate ?? line.taxRate,
+                                  calcOpen: false,
                                 });
                               }
                             }}
@@ -2150,6 +4220,33 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                             <option value="free_text">Free text</option>
                             <option value="catalog">Catalog item</option>
                           </select>
+                          {line.mode !== 'catalog' && (
+                            <select
+                              value={lineCategory}
+                              onChange={(e) => {
+                                const nextCat = e.target.value as CatalogCategory;
+                                const nextIsLF = isLargeFormatCategory(nextCat);
+                                updateLine(idx, {
+                                  category: nextCat,
+                                  calcOpen: nextIsLF,
+                                  ...(nextIsLF
+                                    ? {
+                                        lfMaterial: line.lfMaterial || 'banner',
+                                        dimUnit: line.dimUnit || 'ft',
+                                      }
+                                    : {}),
+                                });
+                              }}
+                              aria-label="Item category"
+                              className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                            >
+                              {CATALOG_CATEGORIES.map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {cat}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                           <button
                             type="button"
                             onClick={() => setItemModalIdx(idx)}
@@ -2158,7 +4255,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                             <Plus className="size-3.5" />
                             {vocab.newItemLabel}
                           </button>
-                          {activeBusiness?.industry === 'printing_press' && (
+                          {lineIsLF && (
                             <button
                               type="button"
                               onClick={() => updateLine(idx, { calcOpen: !line.calcOpen })}
@@ -2169,7 +4266,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                               }`}
                             >
                               <Calculator className="size-3" />
-                              Sq.Ft
+                              Size Calc
                             </button>
                           )}
                         </div>
@@ -2181,11 +4278,23 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                             className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                           >
                             <option value="">Select product or service...</option>
-                            {items.map((it) => (
-                              <option key={it.id} value={it.id}>
-                                {it.name} ({formatMoney(it.unitPrice, currency)})
-                              </option>
-                            ))}
+                            {items.map((it) => {
+                              const effPrice = getEffectiveItemPrice(it, pricingTier);
+                              const isLF = isLargeFormatCategory(it.category);
+                              const hasDims = Boolean(isLF && it.length && it.breadth);
+                              return (
+                                <option key={it.id} value={it.id}>
+                                  {it.name} — {formatMoney(effPrice, currency)}
+                                  {isLF
+                                    ? hasDims
+                                      ? ` (${it.length}×${it.breadth} ${it.dimensionUnit || 'ft'}) [Large Format]`
+                                      : '/sq.ft [Large Format]'
+                                    : it.category
+                                      ? ` [${it.category}]`
+                                      : ''}
+                                </option>
+                              );
+                            })}
                           </select>
                         )}
 
@@ -2196,59 +4305,98 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                           onChange={(e) => updateLine(idx, { description: e.target.value })}
                           className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm"
                         />
-
-                        {line.calcOpen && (
-                          <div className="rounded-md bg-muted/50 p-2.5 grid grid-cols-3 gap-2 text-xs">
-                            <select
-                              value={line.material || 'flexy'}
-                              onChange={(e) =>
-                                applySqftCalc(
-                                  idx,
-                                  e.target.value as 'flexy' | 'sav' | 'paper' | 'other',
-                                  line.widthFt || 3,
-                                  line.heightFt || 2
-                                )
-                              }
-                              className="h-8 rounded border border-input bg-background px-1.5"
-                            >
-                              <option value="flexy">Flexy</option>
-                              <option value="sav">SAV Sticker</option>
-                              <option value="other">Other</option>
-                            </select>
-                            <input
-                              type="number"
-                              step="0.5"
-                              min="0.5"
-                              placeholder="W (ft)"
-                              value={line.widthFt ?? 3}
-                              onChange={(e) =>
-                                applySqftCalc(
-                                  idx,
-                                  line.material || 'flexy',
-                                  Number(e.target.value),
-                                  line.heightFt || 2
-                                )
-                              }
-                              className="h-8 rounded border border-input bg-background px-2 tabular-nums"
-                            />
-                            <input
-                              type="number"
-                              step="0.5"
-                              min="0.5"
-                              placeholder="H (ft)"
-                              value={line.heightFt ?? 2}
-                              onChange={(e) =>
-                                applySqftCalc(
-                                  idx,
-                                  line.material || 'flexy',
-                                  line.widthFt || 3,
-                                  Number(e.target.value)
-                                )
-                              }
-                              className="h-8 rounded border border-input bg-background px-2 tabular-nums"
-                            />
-                          </div>
+                        {line.mode !== 'catalog' && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Auto-saved to Products &amp; Services under <strong>{lineCategory}</strong> on save.
+                          </p>
                         )}
+
+                        {line.calcOpen && lineIsLF && (() => {
+                          const lfMat: LargeFormatMaterial =
+                            line.lfMaterial || (line.material === 'sav' ? 'sav' : 'banner');
+                          const dimUnit: DimensionUnit = line.dimUnit || 'ft';
+                          const L = Number(line.widthFt || 0);
+                          const B = Number(line.heightFt || 0);
+                          const calc =
+                            L > 0 && B > 0
+                              ? calculateLargeFormatPricing({
+                                  length: L,
+                                  breadth: B,
+                                  unit: dimUnit,
+                                  material: lfMat,
+                                  business: activeBusiness,
+                                })
+                              : null;
+                          return (
+                            <div className="rounded-md border border-primary/25 bg-primary/5 p-2.5 space-y-2 text-xs">
+                              <div className="grid grid-cols-4 gap-1.5">
+                                <select
+                                  value={lfMat}
+                                  onChange={(e) =>
+                                    applySqftCalc(idx, e.target.value as LargeFormatMaterial, L, B, dimUnit)
+                                  }
+                                  aria-label="Material"
+                                  className="h-8 rounded border border-input bg-background px-1.5"
+                                >
+                                  <option value="banner">Banner</option>
+                                  <option value="sav">SAV</option>
+                                </select>
+                                <select
+                                  value={dimUnit}
+                                  onChange={(e) =>
+                                    applySqftCalc(idx, lfMat, L, B, e.target.value as DimensionUnit)
+                                  }
+                                  aria-label="Unit"
+                                  className="h-8 rounded border border-input bg-background px-1.5"
+                                >
+                                  <option value="ft">ft</option>
+                                  <option value="inches">inches</option>
+                                </select>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  placeholder={`L (${dimUnit === 'inches' ? 'in' : 'ft'})`}
+                                  value={line.widthFt || ''}
+                                  onChange={(e) =>
+                                    applySqftCalc(idx, lfMat, Number(e.target.value || 0), B, dimUnit)
+                                  }
+                                  className="h-8 rounded border border-input bg-background px-2 tabular-nums"
+                                />
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  placeholder={`B (${dimUnit === 'inches' ? 'in' : 'ft'})`}
+                                  value={line.heightFt || ''}
+                                  onChange={(e) =>
+                                    applySqftCalc(idx, lfMat, L, Number(e.target.value || 0), dimUnit)
+                                  }
+                                  className="h-8 rounded border border-input bg-background px-2 tabular-nums"
+                                />
+                              </div>
+                              {calc ? (
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground">
+                                  <span>
+                                    {calc.areaSqft} sq.ft ({dimUnit === 'inches' ? '(L×B)÷144' : 'L×B'})
+                                  </span>
+                                  <div className="flex flex-wrap gap-3">
+                                    <span className={pricingTier === 'standard' ? 'font-semibold text-foreground' : ''}>
+                                      Non-Designer: {formatMoney(calc.nonDesignerPrice, currency)}
+                                    </span>
+                                    <span className={pricingTier === 'designer' ? 'font-semibold text-primary' : 'text-primary/80'}>
+                                      Designer: {formatMoney(calc.designerPrice, currency)}
+                                    </span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-muted-foreground">
+                                  Enter Length &amp; Breadth to calculate both Non-Designer &amp; Designer prices.
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="p-3 border-r border-border/60">
                         <input
@@ -2304,25 +4452,42 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
             {/* Mobile Line Item Cards */}
             <div className="lg:hidden space-y-3">
-              {lines.map((line, idx) => (
+              {lines.map((line, idx) => {
+                const matchedItem = line.itemId ? items.find((i) => i.id === line.itemId) : undefined;
+                const lineCategory = (matchedItem?.category || line.category || 'General Printing') as CatalogCategory;
+                const lineIsLF = isLargeFormatCategory(lineCategory);
+                return (
                 <div key={idx} className="rounded-lg border border-border p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <select
                         value={line.mode || 'free_text'}
-                        onChange={(e) =>
-                          updateLine(idx, {
-                            mode: e.target.value as 'free_text' | 'catalog',
-                            itemId: e.target.value === 'free_text' ? null : items[0]?.id || null,
-                          })
-                        }
+                        onChange={(e) => {
+                          const nextMode = e.target.value as 'free_text' | 'catalog';
+                          if (nextMode === 'free_text') {
+                            updateLine(idx, { mode: 'free_text', itemId: null });
+                          } else {
+                            const first = items[0];
+                            const firstCat = (first?.category || 'Others') as CatalogCategory;
+                            updateLine(idx, {
+                              mode: 'catalog',
+                              itemId: first?.id || null,
+                              category: firstCat,
+                              description: first?.name || line.description,
+                              unitPrice: first ? getEffectiveItemPrice(first, pricingTier) : line.unitPrice,
+                              taxRate: first?.taxRate ?? line.taxRate,
+                              calcOpen: false,
+                            });
+                          }
+                        }}
                         className="h-9 rounded-md border border-input bg-background px-2 text-xs"
                       >
                         <option value="free_text">Free text</option>
@@ -2335,6 +4500,20 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                       >
                         + {vocab.newItemLabel}
                       </button>
+                      {lineIsLF && (
+                        <button
+                          type="button"
+                          onClick={() => updateLine(idx, { calcOpen: !line.calcOpen })}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs cursor-pointer ${
+                            line.calcOpen
+                              ? 'bg-primary text-primary-foreground'
+                              : 'bg-muted text-muted-foreground'
+                          }`}
+                        >
+                          <Calculator className="size-3" />
+                          Sq.Ft
+                        </button>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -2345,6 +4524,32 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                       <Trash2 className="size-4" />
                     </button>
                   </div>
+                  {line.mode !== 'catalog' && (
+                    <select
+                      value={lineCategory}
+                      onChange={(e) => {
+                        const nextCat = e.target.value as CatalogCategory;
+                        const nextIsLF = isLargeFormatCategory(nextCat);
+                        updateLine(idx, {
+                          category: nextCat,
+                          calcOpen: nextIsLF,
+                          ...(nextIsLF
+                            ? {
+                                lfMaterial: line.lfMaterial || 'banner',
+                                dimUnit: line.dimUnit || 'ft',
+                              }
+                            : {}),
+                        });
+                      }}
+                      className="h-10 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                    >
+                      {CATALOG_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   {line.mode === 'catalog' && (
                     <select
                       value={line.itemId || ''}
@@ -2352,11 +4557,17 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                       className="h-10 w-full rounded-md border border-input bg-background px-2.5 text-sm"
                     >
                       <option value="">Select item...</option>
-                      {items.map((it) => (
-                        <option key={it.id} value={it.id}>
-                          {it.name} ({formatMoney(it.unitPrice, currency)})
-                        </option>
-                      ))}
+                      {items.map((it) => {
+                        const effPrice = getEffectiveItemPrice(it, pricingTier);
+                        const isLF = isLargeFormatCategory(it.category);
+                        const hasDims = Boolean(isLF && it.length && it.breadth);
+                        return (
+                          <option key={it.id} value={it.id}>
+                            {it.name} ({formatMoney(effPrice, currency)}
+                            {isLF ? (hasDims ? ` · ${it.length}×${it.breadth} ${it.dimensionUnit || 'ft'}` : '/sq.ft · Large Format') : ''})
+                          </option>
+                        );
+                      })}
                     </select>
                   )}
                   <input
@@ -2366,6 +4577,83 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                     onChange={(e) => updateLine(idx, { description: e.target.value })}
                     className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                   />
+                  {line.mode !== 'catalog' && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Auto-saved to Products &amp; Services on save.
+                    </p>
+                  )}
+                  {line.calcOpen && lineIsLF && (() => {
+                    const lfMat: LargeFormatMaterial =
+                      line.lfMaterial || (line.material === 'sav' ? 'sav' : 'banner');
+                    const dimUnit: DimensionUnit = line.dimUnit || 'ft';
+                    const L = Number(line.widthFt || 0);
+                    const B = Number(line.heightFt || 0);
+                    const calc =
+                      L > 0 && B > 0
+                        ? calculateLargeFormatPricing({
+                            length: L,
+                            breadth: B,
+                            unit: dimUnit,
+                            material: lfMat,
+                            business: activeBusiness,
+                          })
+                        : null;
+                    return (
+                      <div className="rounded-md border border-primary/25 bg-primary/5 p-2.5 space-y-2 text-xs">
+                        <div className="grid grid-cols-2 gap-2">
+                          <select
+                            value={lfMat}
+                            onChange={(e) =>
+                              applySqftCalc(idx, e.target.value as LargeFormatMaterial, L, B, dimUnit)
+                            }
+                            className="h-9 rounded border border-input bg-background px-2"
+                          >
+                            <option value="banner">Banner / Flexy</option>
+                            <option value="sav">SAV / Sticker</option>
+                          </select>
+                          <select
+                            value={dimUnit}
+                            onChange={(e) =>
+                              applySqftCalc(idx, lfMat, L, B, e.target.value as DimensionUnit)
+                            }
+                            className="h-9 rounded border border-input bg-background px-2"
+                          >
+                            <option value="ft">Feet (ft)</option>
+                            <option value="inches">Inches (in)</option>
+                          </select>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder={`Length (${dimUnit})`}
+                            value={line.widthFt || ''}
+                            onChange={(e) =>
+                              applySqftCalc(idx, lfMat, Number(e.target.value || 0), B, dimUnit)
+                            }
+                            className="h-9 rounded border border-input bg-background px-2 tabular-nums"
+                          />
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder={`Breadth (${dimUnit})`}
+                            value={line.heightFt || ''}
+                            onChange={(e) =>
+                              applySqftCalc(idx, lfMat, L, Number(e.target.value || 0), dimUnit)
+                            }
+                            className="h-9 rounded border border-input bg-background px-2 tabular-nums"
+                          />
+                        </div>
+                        {calc && (
+                          <div className="flex flex-wrap justify-between gap-2 text-[11px] tabular-nums">
+                            <span className="text-muted-foreground">{calc.areaSqft} sq.ft</span>
+                            <span>Non-Des: <strong>{formatMoney(calc.nonDesignerPrice, currency)}</strong></span>
+                            <span className="text-primary">Des: <strong>{formatMoney(calc.designerPrice, currency)}</strong></span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div className="grid grid-cols-2 gap-2">
                     <label className="text-xs space-y-1">
                       <span className="text-muted-foreground">{vocab.qtyCol}</span>
@@ -2416,7 +4704,8 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                     <span className="font-semibold tabular-nums">{formatMoney(line.total, currency)}</span>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             <button
@@ -2700,11 +4989,115 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
             <div className="space-y-3">
               <input
                 required
-                placeholder="Product or service name*"
+                placeholder={quickItemIsLF ? 'Item name (e.g. Flexy Banner 5 x 3 ft)*' : 'Product or service name*'}
                 value={itemForm.name}
                 onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })}
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               />
+              <select
+                value={itemForm.category}
+                onChange={(e) => {
+                  const nextCat = e.target.value as CatalogCategory;
+                  const nextIsLF = isLargeFormatCategory(nextCat);
+                  setItemForm((prev) =>
+                    applyQuickItemCalc({
+                      ...prev,
+                      category: nextCat,
+                      unit: nextIsLF ? prev.dimensionUnit : prev.unit === 'ft' || prev.unit === 'inches' || prev.unit === 'sq.ft' ? 'piece' : prev.unit,
+                      designerUnitPrice: nextIsLF ? prev.designerUnitPrice : '',
+                      length: nextIsLF ? prev.length : '',
+                      breadth: nextIsLF ? prev.breadth : '',
+                    })
+                  );
+                }}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              >
+                {CATALOG_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+
+              {quickItemIsLF && (
+                <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-semibold text-foreground">
+                      <Calculator className="size-3.5 text-primary" />
+                      Size &amp; Price Calculator
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {itemForm.dimensionUnit === 'inches' ? '(L × B ÷ 144) × rate' : '(L × B) × rate'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={itemForm.material}
+                      onChange={(e) =>
+                        setItemForm((prev) =>
+                          applyQuickItemCalc({ ...prev, material: e.target.value as LargeFormatMaterial })
+                        )
+                      }
+                      className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                    >
+                      <option value="banner">Banner / Flexy</option>
+                      <option value="sav">SAV / Sticker</option>
+                    </select>
+                    <select
+                      value={itemForm.dimensionUnit}
+                      onChange={(e) => {
+                        const nextUnit = e.target.value as DimensionUnit;
+                        setItemForm((prev) =>
+                          applyQuickItemCalc({ ...prev, dimensionUnit: nextUnit, unit: nextUnit })
+                        );
+                      }}
+                      className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                    >
+                      <option value="ft">Feet (ft)</option>
+                      <option value="inches">Inches (in)</option>
+                    </select>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder={`Length (${itemForm.dimensionUnit})`}
+                      value={itemForm.length}
+                      onChange={(e) =>
+                        setItemForm((prev) => applyQuickItemCalc({ ...prev, length: e.target.value }))
+                      }
+                      className="h-9 rounded-md border border-input bg-background px-2.5 text-xs tabular-nums"
+                    />
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder={`Breadth (${itemForm.dimensionUnit})`}
+                      value={itemForm.breadth}
+                      onChange={(e) =>
+                        setItemForm((prev) => applyQuickItemCalc({ ...prev, breadth: e.target.value }))
+                      }
+                      className="h-9 rounded-md border border-input bg-background px-2.5 text-xs tabular-nums"
+                    />
+                  </div>
+                  {quickItemLfCalc && (
+                    <div className="rounded border border-primary/20 bg-background px-2.5 py-2 grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+                      <div>
+                        <div className="text-muted-foreground">Area</div>
+                        <div className="font-semibold">{quickItemLfCalc.areaSqft} sq.ft</div>
+                      </div>
+                      <div>
+                        <div className="text-muted-foreground">Non-Designer</div>
+                        <div className="font-semibold">{formatMoney(quickItemLfCalc.nonDesignerPrice, currency)}</div>
+                      </div>
+                      <div>
+                        <div className="text-muted-foreground">Designer</div>
+                        <div className="font-semibold text-primary">{formatMoney(quickItemLfCalc.designerPrice, currency)}</div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <select
                   value={itemForm.kind}
@@ -2715,7 +5108,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                   <option value="product">Product</option>
                 </select>
                 <input
-                  placeholder="Unit (piece, sq.ft)"
+                  placeholder={quickItemIsLF ? 'Unit (ft, inches, sq.ft)' : 'Unit (piece, pack)'}
                   value={itemForm.unit}
                   onChange={(e) => setItemForm({ ...itemForm, unit: e.target.value })}
                   className="h-10 rounded-md border border-input bg-background px-3 text-sm"
@@ -2727,11 +5120,44 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                   type="number"
                   step="0.01"
                   min="0"
-                  placeholder={`Selling price (${currency})*`}
+                  placeholder={
+                    quickItemIsLF
+                      ? quickItemLfCalc
+                        ? `Non-Designer (${currency})*`
+                        : `Non-Designer / sq.ft (${currency})*`
+                      : `Selling price (${currency})*`
+                  }
                   value={itemForm.unitPrice}
                   onChange={(e) => setItemForm({ ...itemForm, unitPrice: e.target.value })}
                   className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
                 />
+                {quickItemIsLF ? (
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder={
+                      quickItemLfCalc
+                        ? `Designer (${currency})`
+                        : `Designer / sq.ft (${currency})`
+                    }
+                    value={itemForm.designerUnitPrice}
+                    onChange={(e) => setItemForm({ ...itemForm, designerUnitPrice: e.target.value })}
+                    className="h-10 rounded-md border border-primary/50 bg-primary/5 px-3 text-sm tabular-nums"
+                  />
+                ) : (
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    placeholder="Default Tax %"
+                    value={itemForm.taxRate}
+                    onChange={(e) => setItemForm({ ...itemForm, taxRate: e.target.value })}
+                    className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+                  />
+                )}
+              </div>
+              {quickItemIsLF && (
                 <input
                   type="number"
                   step="0.1"
@@ -2739,9 +5165,9 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                   placeholder="Default Tax %"
                   value={itemForm.taxRate}
                   onChange={(e) => setItemForm({ ...itemForm, taxRate: e.target.value })}
-                  className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
                 />
-              </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -2988,13 +5414,22 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
 
       <div className="rounded-xl border border-border bg-card p-6 space-y-6">
         <div className="flex flex-wrap justify-between gap-4 border-b border-border pb-4">
-          <div className="space-y-1">
-            <p className="text-xs uppercase tracking-wider text-primary font-semibold">
-              {activeBusiness?.name}
-            </p>
-            <h1 className="text-2xl font-semibold font-mono">{inv.invoiceNumber}</h1>
-            <p className="text-sm text-muted-foreground">Billed to {inv.customerName}</p>
-            {inv.subject && <p className="text-sm font-medium text-foreground pt-1">{inv.subject}</p>}
+          <div className="flex items-start gap-3.5">
+            {activeBusiness?.logoUrl && (
+              <img
+                src={activeBusiness.logoUrl}
+                alt={`${activeBusiness.name} logo`}
+                className="size-14 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
+              />
+            )}
+            <div className="space-y-1">
+              <p className="text-xs uppercase tracking-wider text-primary font-semibold">
+                {activeBusiness?.name}
+              </p>
+              <h1 className="text-2xl font-semibold font-mono">{inv.invoiceNumber}</h1>
+              <p className="text-sm text-muted-foreground">Billed to {inv.customerName}</p>
+              {inv.subject && <p className="text-sm font-medium text-foreground pt-1">{inv.subject}</p>}
+            </div>
           </div>
           <div className="text-right text-sm space-y-1">
             <div>Issue date: {inv.issueDate}</div>
@@ -3531,21 +5966,64 @@ export function PaymentsPage() {
 }
 
 export function DebtorsPage() {
-  const { workspace, activeBusiness, navigate, toast } = useApp();
+  const { workspace, user, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const canBulkSms = user?.role === 'ceo' || user?.role === 'business_manager';
   const [sendingId, setSendingId] = useState<string | null>(null);
+  const [sendingBulk, setSendingBulk] = useState(false);
+  const [search, setSearch] = useState('');
+  const [bucket, setBucket] = useState<'all' | 'current' | '31_60' | '61_90' | '90_plus'>('all');
   const bizId = activeBusiness?.id || '';
+  const currency = activeBusiness?.currency || 'GHS';
   const payOrigin =
     activeBusiness?.paymentSettings?.paymentLinkBaseUrl?.replace(/\/+$/, '') || window.location.origin;
-  const unpaid = (workspace?.invoices || []).filter(
-    (i) => i.businessId === bizId && i.total - i.paidAmount > 0
-  );
-  const totalOwed = unpaid.reduce((s, i) => s + (i.total - i.paidAmount), 0);
+
+  const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
+  const allUnpaid = useMemo(() => {
+    return (workspace?.invoices || [])
+      .filter((i) => i.businessId === bizId && i.status !== 'draft' && i.total - i.paidAmount > 0)
+      .map((inv) => {
+        const dueAmt = Math.round((inv.total - inv.paidAmount) * 100) / 100;
+        const dueMs = new Date(`${inv.dueDate}T00:00:00`).getTime();
+        const daysPastDue = Number.isNaN(dueMs) ? 0 : Math.floor((todayMs - dueMs) / 86400000);
+        const ageBucket: 'current' | '31_60' | '61_90' | '90_plus' =
+          daysPastDue > 90 ? '90_plus' : daysPastDue > 60 ? '61_90' : daysPastDue > 30 ? '31_60' : 'current';
+        return { inv, dueAmt, daysPastDue, ageBucket };
+      });
+  }, [workspace?.invoices, bizId, todayMs]);
+
+  const totals = useMemo(() => {
+    const sum = (k?: string) =>
+      allUnpaid.filter((x) => !k || x.ageBucket === k).reduce((s, x) => s + x.dueAmt, 0);
+    return {
+      all: sum(),
+      current: sum('current'),
+      d31_60: sum('31_60'),
+      d61_90: sum('61_90'),
+      d90_plus: sum('90_plus'),
+    };
+  }, [allUnpaid]);
+
+  const customerOwedMap = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const row of allUnpaid) {
+      m.set(row.inv.customerId, (m.get(row.inv.customerId) || 0) + row.dueAmt);
+    }
+    return m;
+  }, [allUnpaid]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allUnpaid
+      .filter((r) => bucket === 'all' || r.ageBucket === bucket)
+      .filter((r) => !q || `${r.inv.invoiceNumber} ${r.inv.customerName}`.toLowerCase().includes(q))
+      .sort((a, b) => b.daysPastDue - a.daysPastDue);
+  }, [allUnpaid, bucket, search]);
 
   async function sendSmsReminder(inv: Invoice, phone: string, dueAmt: number) {
     if (!activeBusiness) return;
     setSendingId(inv.id);
     try {
-      const msg = `Hello ${inv.customerName}, reminder from ${activeBusiness.name}: invoice ${inv.invoiceNumber} has a balance of ${formatMoney(dueAmt, activeBusiness.currency)}. Pay easily: ${payOrigin}/pay/${inv.id}`;
+      const msg = `Hello ${inv.customerName}, reminder from ${activeBusiness.name}: invoice ${inv.invoiceNumber} has a balance of ${formatMoney(dueAmt, currency)}. Pay online: ${payOrigin}/pay/${inv.id}`;
       const res = await api.sendBusinessSms(activeBusiness.id, {
         phone,
         message: msg,
@@ -3559,65 +6037,246 @@ export function DebtorsPage() {
     }
   }
 
+  async function sendDailyBatchSms() {
+    if (!activeBusiness) return;
+    setSendingBulk(true);
+    try {
+      const res = await api.sendDailyDebtorSms(activeBusiness.id, { force: false });
+      await refreshWorkspace();
+      toast(res.summary);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSendingBulk(false);
+    }
+  }
+
+  const smsCfg = activeBusiness?.smsSettings;
+  const autoSmsActive = Boolean(
+    smsCfg?.enabled &&
+      smsCfg?.hasApiKey &&
+      smsCfg?.sendDebtorReminderAlert &&
+      smsCfg?.autoDailyDebtorSms !== false
+  );
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Debtors</h1>
-          <p className="text-sm text-muted-foreground">Outstanding customer balances awaiting collection.</p>
+          <h1 className="text-2xl font-semibold tracking-tight">Debtors &amp; Receivables Aging</h1>
+          <p className="text-sm text-muted-foreground">
+            Track unpaid invoices by aging bracket, monitor debt limits, and send payment link reminders.
+          </p>
         </div>
-        <div className="text-right">
-          <div className="text-xs text-muted-foreground">Total receivables</div>
-          <div className="text-xl font-semibold text-destructive tabular-nums">
-            {formatMoney(totalOwed, activeBusiness?.currency)}
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canBulkSms && (
+            <button
+              type="button"
+              disabled={sendingBulk || allUnpaid.length === 0}
+              onClick={() => void sendDailyBatchSms()}
+              className="inline-flex h-10 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              <MessageSquare className="size-3.5" />
+              {sendingBulk ? 'Sending daily SMS...' : 'Send daily SMS now'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() =>
+              exportCsv(
+                'debtors-aging',
+                ['Invoice', 'Customer', 'Issue Date', 'Due Date', 'Days Overdue', 'Total', 'Paid', 'Balance'],
+                filtered.map((r) => [
+                  r.inv.invoiceNumber,
+                  r.inv.customerName,
+                  r.inv.issueDate,
+                  r.inv.dueDate,
+                  Math.max(0, r.daysPastDue),
+                  r.inv.total,
+                  r.inv.paidAmount,
+                  r.dueAmt,
+                ])
+              )
+            }
+            className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+          >
+            <Download className="size-3.5" />
+            Export CSV
+          </button>
         </div>
       </div>
 
-      {unpaid.length === 0 ? (
+      {/* Automatic daily SMS status bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-4 py-2.5 text-xs">
+        <div className="flex items-center gap-2">
+          <MessageSquare className={`size-4 shrink-0 ${autoSmsActive ? 'text-emerald-700' : 'text-muted-foreground'}`} />
+          <span>
+            <strong className="text-foreground">
+              Automatic daily SMS reminders: {autoSmsActive ? `Active (${smsCfg?.dailyDebtorSmsTime || '09:00'} GMT)` : 'Not active yet'}
+            </strong>
+            <span className="ml-1.5 text-muted-foreground">
+              {autoSmsActive
+                ? 'Every debtor with an unpaid balance gets a daily SMS containing their direct online payment link.'
+                : 'Activate SMS gateway and debtor reminders in Business → SMS settings to auto-send daily payment links.'}
+            </span>
+          </span>
+        </div>
+        {smsCfg?.lastDailyDebtorSmsSummary && (
+          <span className="text-[11px] text-muted-foreground whitespace-nowrap">
+            Last run ({smsCfg.lastDailyDebtorSmsDate}): {smsCfg.lastDailyDebtorSmsSummary}
+          </span>
+        )}
+      </div>
+
+      {/* Aging KPI Strip */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="rounded-lg border border-border bg-card p-4">
+          <div className="text-xs text-muted-foreground">Total Receivable</div>
+          <div className="mt-1 text-xl font-bold tabular-nums text-destructive">{formatMoney(totals.all, currency)}</div>
+          <div className="text-[11px] text-muted-foreground">{allUnpaid.length} open invoice(s)</div>
+        </div>
+        <div className="rounded-lg border border-border bg-card p-4">
+          <div className="text-xs text-muted-foreground">Current / 0–30d</div>
+          <div className="mt-1 text-xl font-bold tabular-nums">{formatMoney(totals.current, currency)}</div>
+        </div>
+        <div className="rounded-lg border border-border bg-card p-4">
+          <div className="text-xs text-muted-foreground">31–60 Days</div>
+          <div className="mt-1 text-xl font-bold tabular-nums text-amber-600">{formatMoney(totals.d31_60, currency)}</div>
+        </div>
+        <div className="rounded-lg border border-border bg-card p-4">
+          <div className="text-xs text-muted-foreground">61–90 Days</div>
+          <div className="mt-1 text-xl font-bold tabular-nums text-orange-600">{formatMoney(totals.d61_90, currency)}</div>
+        </div>
+        <div className="rounded-lg border border-border bg-card p-4">
+          <div className="text-xs text-muted-foreground">90+ Overdue</div>
+          <div className="mt-1 text-xl font-bold tabular-nums text-destructive">{formatMoney(totals.d90_plus, currency)}</div>
+        </div>
+      </div>
+
+      {/* Aging Filter Tabs + Search */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ['all', 'All'],
+              ['current', '0–30d'],
+              ['31_60', '31–60d'],
+              ['61_90', '61–90d'],
+              ['90_plus', '90+d'],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setBucket(k)}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                bucket === k
+                  ? 'bg-primary text-primary-foreground'
+                  : 'border border-border bg-card text-foreground hover:bg-secondary'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search invoice or customer..."
+            className="h-9 w-full rounded-md border border-input bg-card pl-9 pr-3 text-xs"
+          />
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
         <EmptyState
           icon={CheckCircle2}
-          title="No overdue or unpaid invoices"
-          description="All invoices for this business have been settled."
+          title="No unpaid invoices in this bracket"
+          description="All matching invoices for this business have been settled."
         />
       ) : (
         <div className="rounded-xl border border-border bg-card overflow-x-auto">
           <table className="w-full text-sm">
-            <thead className="bg-muted/50 text-xs text-muted-foreground">
-              <tr>
-                <th className="px-4 py-3 text-left font-medium">Invoice</th>
-                <th className="px-4 py-3 text-left font-medium">Customer</th>
-                <th className="px-4 py-3 text-left font-medium">Due date</th>
-                <th className="px-4 py-3 text-right font-medium">Owed</th>
-                <th className="px-4 py-3 text-right font-medium">Action</th>
+            <thead>
+              <tr className="border-b border-border bg-muted/40 text-left text-xs uppercase tracking-wider text-muted-foreground">
+                <th className="px-4 py-3">Invoice</th>
+                <th className="px-4 py-3">Customer &amp; Debt Limit</th>
+                <th className="px-4 py-3">Due Date</th>
+                <th className="px-4 py-3">Aging</th>
+                <th className="px-4 py-3 text-right">Owed</th>
+                <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {unpaid.map((inv) => {
-                const dueAmt = inv.total - inv.paidAmount;
+              {filtered.map(({ inv, dueAmt, daysPastDue }) => {
                 const cust = workspace?.customers.find((c) => c.id === inv.customerId);
+                const limit = cust?.debtLimit || activeBusiness?.debtLimit || 0;
+                const custTotal = customerOwedMap.get(inv.customerId) || dueAmt;
+                const utilPct = limit > 0 ? Math.min(100, Math.round((custTotal / limit) * 100)) : 0;
                 const payLink = `${payOrigin}/pay/${inv.id}`;
                 const wa = whatsappUrl(
                   cust?.phone,
-                  `Hello ${inv.customerName}, friendly reminder from ${activeBusiness?.name}: invoice ${inv.invoiceNumber} has an outstanding balance of ${formatMoney(dueAmt, activeBusiness?.currency)}. Pay easily at ${payLink}`
+                  `Hello ${inv.customerName}, friendly reminder from ${activeBusiness?.name}: invoice ${inv.invoiceNumber} has an outstanding balance of ${formatMoney(dueAmt, currency)}. Pay easily at ${payLink}`
                 );
                 return (
-                  <tr key={inv.id}>
-                    <td className="px-4 py-3 font-mono font-medium text-primary">{inv.invoiceNumber}</td>
-                    <td className="px-4 py-3 font-medium">{inv.customerName}</td>
-                    <td className="px-4 py-3 text-muted-foreground">{inv.dueDate}</td>
-                    <td className="px-4 py-3 text-right font-semibold text-destructive tabular-nums">
-                      {formatMoney(dueAmt, activeBusiness?.currency)}
+                  <tr key={inv.id} className="hover:bg-muted/20">
+                    <td className="px-4 py-3 font-mono text-xs font-semibold text-primary">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/sales/invoices/${inv.id}`)}
+                        className="hover:underline cursor-pointer"
+                      >
+                        {inv.invoiceNumber}
+                      </button>
                     </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap space-x-3">
+                    <td className="px-4 py-3">
+                      <div className="font-medium">{inv.customerName}</div>
+                      {limit > 0 && (
+                        <div className="mt-1 flex items-center gap-2">
+                          <div className="h-1.5 w-24 rounded-full bg-muted overflow-hidden">
+                            <div
+                              className={`h-full ${utilPct >= 100 ? 'bg-destructive' : utilPct >= 75 ? 'bg-amber-500' : 'bg-primary'}`}
+                              style={{ width: `${utilPct}%` }}
+                            />
+                          </div>
+                          <span className="text-[11px] text-muted-foreground tabular-nums">
+                            {utilPct}% of {formatMoney(limit, currency)}
+                          </span>
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{formatDate(inv.dueDate)}</td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      {daysPastDue > 0 ? (
+                        <span
+                          className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                            daysPastDue > 60
+                              ? 'bg-destructive/15 text-destructive'
+                              : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          {daysPastDue}d overdue
+                        </span>
+                      ) : (
+                        <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          Current
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold text-destructive tabular-nums">
+                      {formatMoney(dueAmt, currency)}
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap space-x-2.5 text-xs">
                       {cust?.phone && activeBusiness?.smsSettings?.enabled && (
                         <button
                           type="button"
                           disabled={sendingId === inv.id}
                           onClick={() => void sendSmsReminder(inv, cust.phone, dueAmt)}
-                          className="text-xs font-medium text-primary hover:underline cursor-pointer disabled:opacity-50"
+                          className="font-medium text-primary hover:underline cursor-pointer disabled:opacity-50"
                         >
-                          {sendingId === inv.id ? 'Sending SMS...' : 'SMS reminder'}
+                          {sendingId === inv.id ? 'Sending...' : 'SMS'}
                         </button>
                       )}
                       {wa && (
@@ -3625,17 +6284,24 @@ export function DebtorsPage() {
                           href={wa}
                           target="_blank"
                           rel="noreferrer"
-                          className="text-xs font-medium text-muted-foreground hover:text-primary underline"
+                          className="font-medium text-muted-foreground hover:text-primary underline"
                         >
-                          WhatsApp reminder
+                          WhatsApp
                         </a>
                       )}
                       <button
                         type="button"
-                        onClick={() => navigate(`/sales/invoices/${inv.id}`)}
-                        className="text-xs font-medium text-primary hover:underline cursor-pointer"
+                        onClick={() => navigate(`/sales/statements?customer=${encodeURIComponent(inv.customerId)}`)}
+                        className="font-medium text-muted-foreground hover:text-foreground cursor-pointer"
                       >
-                        Collect payment →
+                        Statement
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/sales/invoices/${inv.id}`)}
+                        className="rounded-md bg-primary px-2.5 py-1 font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
+                      >
+                        Collect
                       </button>
                     </td>
                   </tr>
@@ -3650,71 +6316,237 @@ export function DebtorsPage() {
 }
 
 export function StatementsPage() {
-  const { workspace, activeBusiness } = useApp();
+  const { workspace, activeBusiness, toast } = useApp();
   const bizId = activeBusiness?.id || '';
+  const currency = activeBusiness?.currency || 'GHS';
   const customers = (workspace?.customers || []).filter((c) => c.businessId === bizId);
-  const [selectedId, setSelectedId] = useState(customers[0]?.id || '');
+
+  const initialCustomer =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('customer') || customers[0]?.id || ''
+      : customers[0]?.id || '';
+  const [selectedId, setSelectedId] = useState(initialCustomer);
+
+  useEffect(() => {
+    if (customers.length > 0 && !customers.some((c) => c.id === selectedId)) {
+      setSelectedId(customers[0].id);
+    }
+  }, [customers, selectedId]);
 
   const cust = customers.find((c) => c.id === selectedId);
-  const custInvoices = (workspace?.invoices || []).filter((i) => i.customerId === selectedId);
+  const custInvoices = (workspace?.invoices || []).filter((i) => i.customerId === selectedId && i.status !== 'draft');
   const custPayments = (workspace?.payments || []).filter((p) => p.customerId === selectedId);
+
+  const ledgerRows = useMemo(() => {
+    const raw: { date: string; ref: string; kind: 'Invoice' | 'Payment'; debit: number; credit: number; note: string }[] = [
+      ...custInvoices.map((inv) => ({
+        date: inv.issueDate,
+        ref: inv.invoiceNumber,
+        kind: 'Invoice' as const,
+        debit: inv.total,
+        credit: 0,
+        note: inv.subject || inv.lines[0]?.description || 'Invoiced charge',
+      })),
+      ...custPayments.map((pay) => ({
+        date: pay.paymentDate,
+        ref: pay.receiptNumber,
+        kind: 'Payment' as const,
+        debit: 0,
+        credit: pay.amount,
+        note: `${pay.method.replace('_', ' ')} (${pay.invoiceNumber})`,
+      })),
+    ].sort((a, b) => a.date.localeCompare(b.date));
+
+    let running = 0;
+    return raw.map((r) => {
+      running = Math.round((running + r.debit - r.credit) * 100) / 100;
+      return { ...r, balance: running };
+    });
+  }, [custInvoices, custPayments]);
+
+  const totalBilled = custInvoices.reduce((s, i) => s + i.total, 0);
+  const totalPaid = custPayments.reduce((s, p) => s + p.amount, 0);
+  const closingBalance = Math.round((totalBilled - totalPaid) * 100) / 100;
+
+  function handleDownloadPdf() {
+    if (!cust) return;
+    downloadFinancialReportPdf({
+      business: activeBusiness || undefined,
+      reportTitle: 'Customer Account Statement',
+      periodLabel: `${cust.name} · As at ${new Date().toISOString().slice(0, 10)}`,
+      headers: ['Date', 'Reference', 'Description', 'Debit', 'Credit', 'Balance'],
+      rows: [
+        ...ledgerRows.map((r) => ({
+          cells: [
+            r.date,
+            r.ref,
+            r.note.slice(0, 32),
+            r.debit > 0 ? formatMoney(r.debit, currency) : '—',
+            r.credit > 0 ? formatMoney(r.credit, currency) : '—',
+            formatMoney(r.balance, currency),
+          ],
+        })),
+        {
+          isTotal: true,
+          highlight: closingBalance > 0 ? 'negative' : 'positive',
+          cells: [
+            'TOTAL',
+            `${ledgerRows.length} entries`,
+            'Closing Account Balance',
+            formatMoney(totalBilled, currency),
+            formatMoney(totalPaid, currency),
+            formatMoney(closingBalance, currency),
+          ],
+        },
+      ],
+      filenameSlug: `statement-${cust.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    });
+    toast(`Statement PDF downloaded for ${cust.name}.`);
+  }
+
+  function handleExportCsv() {
+    if (!cust) return;
+    exportCsv(
+      `statement-${cust.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      ['Date', 'Reference', 'Type', 'Description', 'Debit', 'Credit', 'Running Balance'],
+      ledgerRows.map((r) => [r.date, r.ref, r.kind, r.note, r.debit, r.credit, r.balance])
+    );
+  }
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3 print:hidden">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Customer Statements</h1>
-          <p className="text-sm text-muted-foreground">Account ledger per customer across invoices and payments.</p>
+          <p className="text-sm text-muted-foreground">
+            Running account ledger per customer across invoices and payment receipts.
+          </p>
         </div>
-        <select
-          value={selectedId}
-          onChange={(e) => setSelectedId(e.target.value)}
-          className="h-10 rounded-md border border-input bg-card px-3 text-sm"
-        >
-          {customers.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={selectedId}
+            onChange={(e) => setSelectedId(e.target.value)}
+            className="h-10 rounded-md border border-input bg-card px-3 text-sm"
+          >
+            {customers.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          {cust && (
+            <>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+              >
+                <Printer className="size-3.5" />
+                Print
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                className="inline-flex h-10 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
+              >
+                <Download className="size-3.5" />
+                Download PDF
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+              >
+                <FileSpreadsheet className="size-3.5" />
+                CSV
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
-      {cust && (
-        <div className="rounded-xl border border-border bg-card p-6 space-y-4">
-          <div className="flex flex-wrap justify-between gap-3 border-b border-border pb-4">
-            <div>
-              <h2 className="text-lg font-semibold">{cust.name}</h2>
-              <p className="text-xs text-muted-foreground">
-                {cust.phone} · {cust.address || 'Ekumfi'}
-              </p>
+      {cust ? (
+        <div className="rounded-xl border border-border bg-card p-6 space-y-5 print:border-0 print:shadow-none">
+          <div className="flex flex-wrap justify-between gap-4 border-b border-border pb-4">
+            <div className="flex items-start gap-3.5">
+              {activeBusiness?.logoUrl && (
+                <img
+                  src={activeBusiness.logoUrl}
+                  alt={`${activeBusiness.name} logo`}
+                  className="size-14 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
+                />
+              )}
+              <div>
+                <p className="text-xs uppercase tracking-wider text-muted-foreground">{activeBusiness?.name}</p>
+                <h2 className="text-xl font-semibold">{cust.name}</h2>
+                <p className="text-xs text-muted-foreground">
+                  {cust.phone || '—'} {cust.email ? `· ${cust.email}` : ''} · {cust.address || 'Ghana'}
+                </p>
+              </div>
             </div>
             <div className="text-right">
-              <div className="text-xs text-muted-foreground">Current balance</div>
-              <div className="text-xl font-semibold tabular-nums text-primary">
-                {formatMoney(cust.balance, activeBusiness?.currency)}
+              <div className="text-xs text-muted-foreground">Statement Date: {formatDate(new Date().toISOString().slice(0, 10))}</div>
+              <div className="text-xs text-muted-foreground mt-1">Closing Balance</div>
+              <div className={`text-2xl font-bold tabular-nums ${closingBalance > 0 ? 'text-destructive' : 'text-emerald-600'}`}>
+                {formatMoney(closingBalance, currency)}
               </div>
             </div>
           </div>
 
-          <div className="space-y-2 text-sm">
-            {custInvoices.map((inv) => (
-              <div key={inv.id} className="flex justify-between border-b border-border/60 py-2">
-                <span>
-                  <span className="font-mono">{inv.invoiceNumber}</span> · {formatDate(inv.issueDate)} (Invoice)
-                </span>
-                <span className="tabular-nums font-medium">+{formatMoney(inv.total, activeBusiness?.currency)}</span>
-              </div>
-            ))}
-            {custPayments.map((pay) => (
-              <div key={pay.id} className="flex justify-between border-b border-border/60 py-2 text-primary">
-                <span>
-                  <span className="font-mono">{pay.receiptNumber}</span> · {formatDate(pay.paymentDate)} (Payment)
-                </span>
-                <span className="tabular-nums font-medium">-{formatMoney(pay.amount, activeBusiness?.currency)}</span>
-              </div>
-            ))}
+          <div className="grid gap-3 sm:grid-cols-3 text-sm">
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <div className="text-xs text-muted-foreground">Total Invoiced (Dr)</div>
+              <div className="font-semibold tabular-nums mt-0.5">{formatMoney(totalBilled, currency)}</div>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <div className="text-xs text-muted-foreground">Total Payments (Cr)</div>
+              <div className="font-semibold tabular-nums text-emerald-600 mt-0.5">{formatMoney(totalPaid, currency)}</div>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <div className="text-xs text-muted-foreground">Net Balance Due</div>
+              <div className="font-semibold tabular-nums mt-0.5">{formatMoney(closingBalance, currency)}</div>
+            </div>
           </div>
+
+          {ledgerRows.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">No invoices or payments recorded for {cust.name}.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-border bg-muted/40 text-left text-xs uppercase tracking-wider text-muted-foreground">
+                    <th className="px-3 py-2.5">Date</th>
+                    <th className="px-3 py-2.5">Reference</th>
+                    <th className="px-3 py-2.5">Description</th>
+                    <th className="px-3 py-2.5 text-right">Debit</th>
+                    <th className="px-3 py-2.5 text-right">Credit</th>
+                    <th className="px-3 py-2.5 text-right">Balance</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {ledgerRows.map((r, idx) => (
+                    <tr key={`${r.ref}-${idx}`}>
+                      <td className="px-3 py-2.5 text-xs whitespace-nowrap">{formatDate(r.date)}</td>
+                      <td className="px-3 py-2.5 font-mono text-xs font-medium">{r.ref}</td>
+                      <td className="px-3 py-2.5 text-xs text-muted-foreground">{r.note}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">
+                        {r.debit > 0 ? formatMoney(r.debit, currency) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-emerald-600">
+                        {r.credit > 0 ? formatMoney(r.credit, currency) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
+                        {formatMoney(r.balance, currency)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
+      ) : (
+        <EmptyState icon={Users} title="No customers yet" description="Add customers first to generate statements." />
       )}
     </div>
   );

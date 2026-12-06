@@ -47,6 +47,7 @@ export interface UserAccount {
   region: string;
   district: string;
   ghanaPostGps: string;
+  avatarUrl?: string;
   createdAt: string;
 }
 
@@ -69,6 +70,11 @@ export interface BusinessSmsSettings {
   sendPaymentReceiptAlert: boolean;
   sendDebtorReminderAlert: boolean;
   sendJobReadyAlert: boolean;
+  autoDailyDebtorSms?: boolean;
+  dailyDebtorSmsTime?: string;
+  lastDailyDebtorSmsDate?: string;
+  lastDailyDebtorSmsAt?: string;
+  lastDailyDebtorSmsSummary?: string;
 }
 
 export interface BusinessPaymentSettings {
@@ -112,6 +118,7 @@ export interface Business {
   id: string;
   name: string;
   tradingName: string;
+  logoUrl?: string;
   industry: IndustryKey;
   registrationNumber: string;
   taxId: string;
@@ -185,19 +192,69 @@ export interface Supplier {
   name: string;
   contactPerson: string;
   phone: string;
+  momoNumber?: string;
+  momoNetwork?: string;
+  paymentAccountName?: string;
   email: string;
   address: string;
   category: string;
 }
+
+export interface SupplierPayment {
+  id: string;
+  businessId: string;
+  supplierId: string;
+  supplierName: string;
+  momoNumber: string;
+  paymentAccountName: string;
+  amount: number;
+  paymentDate: string;
+  paidAt: string;
+  reference: string;
+  itemsExpected: string;
+  expenseId: string;
+  moneyAccountId: string;
+  ussdCode: string;
+  receiveAlertAt: string;
+  inventoryReceived: boolean;
+  receivedAt?: string;
+  receivedBy?: string;
+  receivedNotes?: string;
+  recordedBy: string;
+}
+
+export type CatalogCategory =
+  | 'Large Format Printing'
+  | 'General Printing'
+  | 'Customization'
+  | 'Frames'
+  | 'Publications'
+  | 'Others';
+
+export type LargeFormatMaterial = 'banner' | 'sav';
+export type DimensionUnit = 'ft' | 'inches';
 
 export interface CatalogItem {
   id: string;
   businessId: string;
   code: string;
   name: string;
+  category?: CatalogCategory;
   kind: 'service' | 'product';
   unit: string;
   unitPrice: number;
+  /** Separate Designer rate (applicable only to Large Format Printing items) */
+  designerUnitPrice?: number;
+  /** Non-Designer price per sq.ft (applicable only to Large Format Printing items) */
+  pricePerSqft?: number;
+  /** Designer price per sq.ft (applicable only to Large Format Printing items) */
+  designerPricePerSqft?: number;
+  /** Large Format Printing material: banner (flexy) or sav */
+  material?: LargeFormatMaterial;
+  /** Large Format Printing dimensions (length x breadth) */
+  length?: number;
+  breadth?: number;
+  dimensionUnit?: DimensionUnit;
   costPrice: number;
   taxRate: number;
   status: 'active' | 'inactive';
@@ -241,6 +298,7 @@ export interface Invoice {
   status: 'draft' | 'sent' | 'partial' | 'paid' | 'overdue';
   qrToken?: string;
   reviewToken?: string;
+  lastDebtorSmsDate?: string;
   notes: string;
   createdAt: string;
 }
@@ -306,6 +364,9 @@ export interface PrintJob {
   dueDate: string;
   assignedEmployeeId: string | null;
   assignedEmployeeName: string;
+  createdByName?: string;
+  pickupSmsSentAt?: string;
+  stageUpdatedAt?: string;
   status: PrintJobStatus;
   notes: string;
   createdAt: string;
@@ -327,10 +388,144 @@ export interface PurchaseOrder {
   businessId: string;
   poNumber: string;
   supplierName: string;
+  supplierPhone?: string;
+  isUnknownSupplier?: boolean;
   orderDate: string;
   itemsSummary: string;
   totalAmount: number;
+  paymentMethod?: 'cash' | 'mobile_money' | 'bank_transfer';
+  moneyAccountId?: string;
+  expenseId?: string;
   status: 'ordered' | 'received' | 'cancelled';
+}
+
+export interface StockCountItemLine {
+  stockItemId: string;
+  sku: string;
+  name: string;
+  unit: string;
+  openingQty: number;
+  usedQty?: number;
+  restockedQty?: number;
+  damagedQty?: number;
+  expectedQty?: number;
+  countedQty: number;
+  variance: number;
+  unitCost: number;
+  note?: string;
+}
+
+export interface StockCountRecord {
+  id: string;
+  businessId: string;
+  countDate: string;
+  recordedBy: string;
+  notes: string;
+  lines: StockCountItemLine[];
+  totalVarianceValue: number;
+  createdAt: string;
+}
+
+export type DailyClosingEntryType =
+  | 'off_system_sale'
+  | 'office_expense'
+  | 'personal_expense'
+  | 'bank_drawing'
+  | 'cash_deposit'
+  | 'momo_to_bank'
+  | 'momo_withdrawal'
+  | 'cash_to_momo'
+  | 'susu';
+
+export type DailyClosingChannel = 'cash' | 'momo' | 'bank';
+
+export interface DailyClosingEntry {
+  id: string;
+  type: DailyClosingEntryType;
+  /** Primary channel: where money entered (off_system_sale) or left (expenses, susu, drawing, cash_deposit, etc.) */
+  channel: DailyClosingChannel;
+  /** For bank_drawing: 'personal' reduces bank only; 'to_cash' transfers bank -> shop cash */
+  drawingPurpose?: 'personal' | 'to_cash';
+  /** Optional specific source/bank/money account ID */
+  moneyAccountId?: string;
+  /** Optional destination account ID (e.g. for momo_to_bank: destination bank account) */
+  targetAccountId?: string;
+  /** Optional expense category (e.g. Fuel, Printing Paper, Food, Personal) */
+  category?: string;
+  description: string;
+  reference?: string;
+  amount: number;
+}
+
+export interface DailyClosingBankReconciliation {
+  moneyAccountId: string;
+  accountName: string;
+  openingBalance: number;
+  cashIn: number;
+  cashOut: number;
+  expectedClosing: number;
+  actualClosing: number;
+  variance: number;
+  reconciled: boolean;
+}
+
+export interface DailyClosingRecord {
+  id: string;
+  businessId: string;
+  closingDate: string;
+  /** Optional "Total money received today" reported by user (system + off-system combined) */
+  totalMoneyReceivedReported?: number;
+  /** Raw account balances before off-system closing adjustments */
+  systemExpectedCash?: number;
+  systemExpectedMomo?: number;
+  systemExpectedBank?: number;
+  /** Adjusted expected balances (System + inflows − outflows ± transfers) */
+  expectedCash: number;
+  actualCash: number;
+  expectedMomo: number;
+  actualMomo: number;
+  expectedBank: number;
+  actualBank: number;
+  cashVariance: number;
+  momoVariance: number;
+  bankVariance: number;
+  totalReceiptsToday: number;
+  totalExpensesToday: number;
+  /** Off-system movement totals recorded during closing */
+  offSystemCashSales?: number;
+  offSystemMomoSales?: number;
+  offSystemBankSales?: number;
+  offSystemTotalSales?: number;
+  officeExpensesTotal?: number;
+  personalExpensesTotal?: number;
+  bankDrawingsPersonal?: number;
+  bankDrawingsToCash?: number;
+  cashDepositsToBank?: number;
+  momoDepositsToBank?: number;
+  momoWithdrawalsToCash?: number;
+  cashDepositsToMomo?: number;
+  totalBankInflows?: number;
+  totalBankOutflows?: number;
+  bankReconciled?: boolean;
+  bankReconciliations?: DailyClosingBankReconciliation[];
+  susuContributionsTotal?: number;
+  /** Itemized off-system entries captured during closing */
+  entries?: DailyClosingEntry[];
+  /** Whether unrecorded entries were posted to money account balances & Expenses ledger */
+  postedToAccounts?: boolean;
+  stockCountId?: string;
+  stockCountSummary?: string;
+  notes: string;
+  closedBy: string;
+  createdAt: string;
+  /** Always true once submitted; non-CEO users cannot view or edit locked closings */
+  locked?: boolean;
+  /** True when server strips financial figures & entries for non-CEO callers */
+  redacted?: boolean;
+  /** CEO audit trail when a submitted closing is updated */
+  lastEditedBy?: string;
+  lastEditedAt?: string;
+  editReason?: string;
 }
 
 export interface MoneyAccount {
@@ -349,6 +544,7 @@ export interface LedgerAccount {
   code: string;
   name: string;
   type: 'asset' | 'liability' | 'equity' | 'income' | 'expense';
+  description?: string;
   balance: number;
 }
 
@@ -362,6 +558,9 @@ export interface ExpenseRecord {
   accountCode: string;
   moneyAccountId: string;
   vendor: string;
+  source?: 'manual' | 'supplier_payment' | 'purchase_order' | 'daily_closing';
+  sourceId?: string;
+  reference?: string;
   createdAt: string;
 }
 
@@ -384,9 +583,63 @@ export interface Employee {
   momoNumber: string;
   bankName: string;
   bankAccount: string;
+  savingsDeduction?: number;
   savingsBalance: number;
   loanBalance: number;
   status: 'active' | 'on_leave' | 'inactive';
+}
+
+export interface PayItem {
+  id: string;
+  businessId: string;
+  name: string;
+  kind: 'allowance' | 'deduction';
+  basis: 'fixed' | 'percent_basic';
+  value: number;
+  appliesTo: string; // 'all' or employeeId
+  appliesToLabel?: string;
+  status: 'active' | 'inactive';
+  createdAt: string;
+}
+
+export interface StaffLoan {
+  id: string;
+  businessId: string;
+  employeeId: string;
+  userId?: string | null;
+  employeeName: string;
+  amount: number;
+  months: number;
+  monthlyDeduction: number;
+  amountRepaid: number;
+  balanceRemaining: number;
+  reason: string;
+  status: 'pending' | 'approved' | 'repaid' | 'declined';
+  createdAt: string;
+  approvedAt?: string;
+}
+
+export interface SavingsWithdrawalRequest {
+  id: string;
+  businessId: string;
+  employeeId: string;
+  employeeName: string;
+  amount: number;
+  reason: string;
+  status: 'pending' | 'approved' | 'paid' | 'declined';
+  createdAt: string;
+}
+
+export interface SavingsDepositRecord {
+  id: string;
+  businessId: string;
+  employeeId: string;
+  employeeName: string;
+  amount: number;
+  date: string;
+  bankAccountId: string;
+  reference: string;
+  createdAt: string;
 }
 
 export interface PayrollRun {
@@ -400,6 +653,7 @@ export interface PayrollRun {
   totalSsnitEmployer: number;
   totalPaye: number;
   totalNet: number;
+  savingsCredited?: boolean;
   status: 'draft' | 'approved' | 'paid';
   items: {
     employeeId: string;
@@ -409,6 +663,8 @@ export interface PayrollRun {
     ssnitEmployee: number;
     ssnitEmployer: number;
     paye: number;
+    employeeSavings?: number;
+    otherDeductions?: number;
     netPay: number;
   }[];
 }
@@ -430,14 +686,39 @@ export interface Vacancy {
   id: string;
   businessId: string;
   title: string;
+  branchId?: string | null;
+  branchName?: string;
   department: string;
   location: string;
   employmentType: string;
   summary: string;
   requirements: string;
   closingDate: string;
+  expiry_date?: string;
+  proposedSalary?: number;
+  salaryMin?: number;
+  salaryMax?: number;
+  slots?: number;
+  status?: 'open' | 'draft' | 'closed';
+  cvRequirement?: 'none' | 'optional' | 'required';
   published: boolean;
 }
+
+export interface DefaultStaffLoginInfo {
+  email: string;
+  temporaryPassword?: string;
+  created: boolean;
+  role: UserRoleCode;
+  note: string;
+}
+
+export type JobApplicationStatus =
+  | 'submitted'
+  | 'shortlisted'
+  | 'interview'
+  | 'offer'
+  | 'hired'
+  | 'declined';
 
 export interface JobApplication {
   id: string;
@@ -448,20 +729,137 @@ export interface JobApplication {
   email: string;
   qualifications: string;
   coverNote: string;
-  status: 'submitted' | 'shortlisted' | 'interview' | 'hired' | 'declined';
+  status: JobApplicationStatus;
+  reviewed?: boolean;
+  rating?: number;
+  expectedSalary?: number;
+  offeredSalary?: number;
+  interviewDate?: string;
+  interviewTime?: string;
+  interviewLocation?: string;
+  interviewNotes?: string;
+  source?: string;
+  residentialAddress?: string;
+  ssnitNumber?: string;
+  intendedServiceLength?: string;
+  passportPhotoUrl?: string;
+  cvFileName?: string;
+  cvFileData?: string;
+  answers?: Record<string, string>;
+  questionSnapshot?: { section: string; prompt: string; answer: string }[];
+  hiredEmployeeId?: string;
   submittedAt: string;
+}
+
+export interface LetterTemplate {
+  id: string;
+  businessId: string;
+  name: string;
+  category: 'offer' | 'appointment' | 'interview' | 'rejection' | 'admission';
+  subject: string;
+  body: string;
+  updatedAt: string;
+}
+
+export type FormAnswerType =
+  | 'text'
+  | 'textarea'
+  | 'date'
+  | 'number'
+  | 'yes_no'
+  | 'select'
+  | 'email'
+  | 'phone'
+  | 'file';
+
+export interface FormQuestionItem {
+  id: string;
+  prompt: string;
+  answerType: FormAnswerType;
+  required: boolean;
+  options?: string[];
+}
+
+export interface FormQuestionSection {
+  id: string;
+  heading: string;
+  note?: string;
+  questions: FormQuestionItem[];
+}
+
+export interface ApplicationFormConfig {
+  id: string;
+  businessId: string;
+  scope: 'recruitment' | 'apprenticeship';
+  isCustomised: boolean;
+  sections: FormQuestionSection[];
+  updatedAt: string;
+}
+
+export interface CustomFormQuestion {
+  id: string;
+  businessId: string;
+  scope: 'recruitment' | 'apprenticeship';
+  targetId: string | null;
+  prompt: string;
+  fieldType: FormAnswerType;
+  options?: string[];
+  required: boolean;
+  active: boolean;
+  order: number;
 }
 
 export interface ApprenticeshipProgramme {
   id: string;
   businessId: string;
   title: string;
+  branchId?: string | null;
+  department?: string;
   description: string;
+  whatYouWillAcquire?: string;
   requirements: string;
+  durationLabel?: string;
+  tuitionFee?: number;
+  startDate?: string;
+  expiry_date?: string;
   formPrice: number;
   freeSlots: number;
+  freeSlotsUsed?: number;
+  status?: 'published' | 'draft' | 'closed';
+  documentRequirement?: 'none' | 'optional' | 'required';
   published: boolean;
 }
+
+export interface ApprenticeshipFormVoucher {
+  id: string;
+  businessId: string;
+  programmeId: string;
+  programmeTitle: string;
+  serialNumber: string;
+  pinCode: string;
+  buyerName: string;
+  buyerPhone: string;
+  buyerEmail: string;
+  amount: number;
+  currency: string;
+  source: 'paystack' | 'office';
+  paymentReference?: string;
+  issuedBy?: string;
+  smsSent?: boolean;
+  status: 'unused' | 'used';
+  usedAt?: string;
+  usedByApplicationId?: string;
+  usedByName?: string;
+  createdAt: string;
+}
+
+export type ApprenticeshipStatus =
+  | 'pending'
+  | 'admitted'
+  | 'in_training'
+  | 'waitlisted'
+  | 'graduated'
+  | 'declined';
 
 export interface ApprenticeshipApplication {
   id: string;
@@ -473,7 +871,25 @@ export interface ApprenticeshipApplication {
   email: string;
   guardianPhone: string;
   address: string;
-  status: 'pending' | 'admitted' | 'waitlisted';
+  status: ApprenticeshipStatus;
+  paymentStatus?: 'unpaid' | 'verified' | 'voucher';
+  paymentAmount?: number;
+  paymentRef?: string;
+  voucherSerial?: string;
+  paidAt?: string;
+  trainingProgress?: number;
+  trainingModule?: string;
+  mentorName?: string;
+  startDate?: string;
+  graduationDate?: string;
+  notes?: string;
+  passportPhotoUrl?: string;
+  lastSchoolAttended?: string;
+  deliveryChoice?: string;
+  documentFileName?: string;
+  answers?: Record<string, string>;
+  questionSnapshot?: { section: string; prompt: string; answer: string }[];
+  employeeId?: string;
   submittedAt: string;
 }
 
@@ -512,11 +928,21 @@ export interface BusinessLoan {
   id: string;
   businessId: string;
   lender: string;
+  loanType?: 'working_capital' | 'equipment' | 'expansion' | 'emergency' | 'overdraft' | 'other';
   principal: number;
   interestRate: number;
+  tenureMonths?: number;
   balanceRemaining: number;
   monthlyInstallment: number;
   dueDate: string;
+  purpose?: string;
+  collateral?: string;
+  guarantorName?: string;
+  guarantorPhone?: string;
+  disbursementAccountId?: string;
+  approvalStatus?: 'pending' | 'approved' | 'declined' | 'disbursed';
+  requestedBy?: string;
+  createdAt?: string;
   status: 'active' | 'settled';
 }
 
@@ -588,8 +1014,54 @@ export interface JournalEntry {
   creditAccount: string;
   amount: number;
   memo: string;
+  sourceType?: 'manual' | 'invoice' | 'payment' | 'expense' | 'payroll';
+  sourceId?: string;
   recordedBy: string;
   createdAt: string;
+  archivedAt?: string;
+  expiresAt?: string;
+  archivedBy?: string;
+}
+
+export interface RolePermissionConfig {
+  [role: string]: {
+    sales?: boolean;
+    operations?: boolean;
+    inventory?: boolean;
+    finance?: boolean;
+    hr?: boolean;
+    reports?: boolean;
+    settings?: boolean;
+    suppliersPay?: boolean;
+    audit?: boolean;
+    deleteRecords?: boolean;
+    /** Fine-grained per-page/item overrides keyed by normalized route path (e.g. '/sales/invoices'). */
+    items?: Record<string, boolean>;
+  };
+}
+
+export interface AccountAuditFinding {
+  id: string;
+  severity: 'critical' | 'warning' | 'info' | 'pass';
+  category: string;
+  title: string;
+  detail: string;
+  metric?: string;
+  solution: string;
+}
+
+export interface AccountAuditReport {
+  generatedAt: string;
+  businessId: string;
+  businessName: string;
+  healthScore: number;
+  summary: {
+    critical: number;
+    warning: number;
+    info: number;
+    pass: number;
+  };
+  findings: AccountAuditFinding[];
 }
 
 export interface AttendanceRecord {
@@ -657,3 +1129,24 @@ export interface FreeApprenticeshipGrant {
   createdAt: string;
 }
 
+export interface EmailNotificationLog {
+  id: string;
+  businessId: string;
+  to: string;
+  applicantName: string;
+  scope: 'recruitment' | 'apprenticeship' | 'auth' | 'payment' | 'staff' | 'system';
+  applicationId?: string;
+  stage: string;
+  subject: string;
+  bodyPreview: string;
+  status: 'sent' | 'queued_no_provider' | 'failed';
+  provider: string;
+  messageId?: string;
+  attempts?: number;
+  retryable?: boolean;
+  textBody?: string;
+  htmlBody?: string;
+  detail: string;
+  createdAt: string;
+  lastAttemptAt?: string;
+}

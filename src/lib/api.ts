@@ -1,5 +1,9 @@
 import type {
+  AccountAuditReport,
+  ApplicationFormConfig,
   ApprenticeshipApplication,
+  ApprenticeshipFormVoucher,
+  FormQuestionSection,
   ApprenticeshipProgramme,
   AttendanceRecord,
   AuditLogEntry,
@@ -8,8 +12,12 @@ import type {
   Business,
   BusinessLoan,
   CatalogItem,
+  CustomFormQuestion,
   Customer,
+  DailyClosingRecord,
+  DefaultStaffLoginInfo,
   Department,
+  EmailNotificationLog,
   Employee,
   ExpenseRecord,
   FreeApprenticeshipGrant,
@@ -21,9 +29,11 @@ import type {
   JournalEntry,
   LeaveRequest,
   LedgerAccount,
+  LetterTemplate,
   MomoDailyBalance,
   MomoJournalEntry,
   MoneyAccount,
+  PayItem,
   Payment,
   PayrollRun,
   PrintJob,
@@ -31,9 +41,15 @@ import type {
   PurchaseOrder,
   Quotation,
   ResignationRecord,
+  RolePermissionConfig,
+  SavingsDepositRecord,
+  SavingsWithdrawalRequest,
   ServiceReview,
+  StaffLoan,
+  StockCountRecord,
   StockItem,
   Supplier,
+  SupplierPayment,
   UserAccount,
   Vacancy,
 } from '../types/ggap';
@@ -47,6 +63,7 @@ export interface PublicSiteData {
   boardMembers: BoardMember[];
   vacancies: Vacancy[];
   apprenticeshipProgrammes: ApprenticeshipProgramme[];
+  applicationFormConfigs?: ApplicationFormConfig[];
 }
 
 export interface WorkspaceData {
@@ -57,6 +74,7 @@ export interface WorkspaceData {
   departments: Department[];
   customers: Customer[];
   suppliers: Supplier[];
+  supplierPayments?: SupplierPayment[];
   items: CatalogItem[];
   quotations: Quotation[];
   invoices: Invoice[];
@@ -64,14 +82,22 @@ export interface WorkspaceData {
   payments: Payment[];
   printJobs: PrintJob[];
   stockItems: StockItem[];
+  stockCounts?: StockCountRecord[];
+  dailyClosings?: DailyClosingRecord[];
   purchaseOrders: PurchaseOrder[];
   moneyAccounts: MoneyAccount[];
   ledgerAccounts: LedgerAccount[];
   expenses: ExpenseRecord[];
   momoJournal: MomoJournalEntry[];
   journalEntries: JournalEntry[];
+  archivedJournalEntries?: JournalEntry[];
   employees: Employee[];
   payrollRuns: PayrollRun[];
+  payItems?: PayItem[];
+  staffLoans?: StaffLoan[];
+  savingsWithdrawals?: SavingsWithdrawalRequest[];
+  savingsDeposits?: SavingsDepositRecord[];
+  savingsBankByBusiness?: Record<string, string>;
   attendanceRecords: AttendanceRecord[];
   leaveRequests: LeaveRequest[];
   hrLetters: HrLetter[];
@@ -81,11 +107,19 @@ export interface WorkspaceData {
   jobApplications: JobApplication[];
   apprenticeshipProgrammes: ApprenticeshipProgramme[];
   apprenticeshipApplications: ApprenticeshipApplication[];
+  apprenticeshipVouchers?: ApprenticeshipFormVoucher[];
   freeGrants: FreeApprenticeshipGrant[];
+  letterTemplates?: LetterTemplate[];
+  customFormQuestions?: CustomFormQuestion[];
+  applicationFormConfigs?: ApplicationFormConfig[];
   inquiries: PublicInquiry[];
   momoBalances: MomoDailyBalance[];
   businessLoans: BusinessLoan[];
   auditLogs: AuditLogEntry[];
+  emailNotifications?: EmailNotificationLog[];
+  emailProviderConfigured?: boolean;
+  emailProviderName?: string;
+  rolePermissions?: RolePermissionConfig;
   users: SafeUser[];
   boardMembers: BoardMember[];
 }
@@ -126,26 +160,86 @@ export const api = {
   getPublicSite: () => request<PublicSiteData>('/api/public/site'),
   submitInquiry: (body: { name: string; phone: string; email: string; subject: string; message: string }) =>
     request<PublicInquiry>('/api/public/inquiries', { method: 'POST', body: JSON.stringify(body) }),
-  applyVacancy: (
-    vacancyId: string,
-    body: { fullName: string; phone: string; email: string; qualifications: string; coverNote: string }
-  ) =>
-    request<JobApplication>(`/api/public/vacancies/${vacancyId}/apply`, {
+  applyVacancy: (vacancyId: string, body: Record<string, unknown>) =>
+    request<JobApplication>(`/api/public/vacancies/${encodeURIComponent(vacancyId)}/apply`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  applyApprenticeship: (
+  applyApprenticeship: (programmeId: string, body: Record<string, unknown>) =>
+    request<ApprenticeshipApplication>(
+      `/api/public/apprenticeship/${encodeURIComponent(programmeId)}/apply`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  initApprenticeshipVoucherPaystack: (
     programmeId: string,
-    body: { fullName: string; phone: string; email: string; guardianPhone: string; address: string }
+    body: { buyerName: string; buyerPhone: string; buyerEmail?: string; callbackUrl?: string }
   ) =>
-    request<ApprenticeshipApplication>(`/api/public/apprenticeship/${programmeId}/apply`, {
+    request<{
+      authorizationUrl: string;
+      accessCode: string;
+      reference: string;
+      baseAmount: number;
+      serviceCharge: number;
+      totalCharged: number;
+      currency: string;
+    }>(`/api/public/apprenticeship/${encodeURIComponent(programmeId)}/voucher/initialize`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  verifyApprenticeshipVoucherPaystack: (programmeId: string, reference: string) =>
+    request<{
+      verified: boolean;
+      emailSent?: boolean;
+      smsSent?: boolean;
+      smsDetail?: string;
+      voucher: {
+        serialNumber: string;
+        pinCode: string;
+        buyerName: string;
+        buyerPhone: string;
+        buyerEmail: string;
+        amount: number;
+        currency: string;
+        programmeTitle: string;
+        paymentReference?: string;
+        status: 'unused' | 'used';
+      };
+    }>(`/api/public/apprenticeship/${encodeURIComponent(programmeId)}/voucher/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ reference }),
+    }),
+  validateApprenticeshipVoucher: (programmeId: string, serialNumber: string, pinCode: string) =>
+    request<{
+      valid: boolean;
+      voucher: {
+        serialNumber: string;
+        buyerName: string;
+        buyerPhone: string;
+        buyerEmail: string;
+        programmeTitle: string;
+      };
+    }>(`/api/public/apprenticeship/${encodeURIComponent(programmeId)}/voucher/validate`, {
+      method: 'POST',
+      body: JSON.stringify({ serialNumber, pinCode }),
+    }),
+  issueApprenticeshipVoucher: (
+    programmeId: string,
+    body: { buyerName: string; buyerPhone: string; buyerEmail?: string; amount?: number; paymentReference?: string }
+  ) =>
+    request<{ voucher: ApprenticeshipFormVoucher; emailSent?: boolean; smsSent?: boolean; smsDetail?: string }>(
+      `/api/workspace/apprenticeships/${encodeURIComponent(programmeId)}/vouchers`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
   lookupApprenticeship: (code: string) =>
     request<ApprenticeshipApplication>(`/api/public/apprenticeship/lookup/${encodeURIComponent(code)}`),
   getApprenticeshipDocument: (token: string) =>
-    request<{ application: ApprenticeshipApplication; programme?: ApprenticeshipProgramme; settings: GlobalSettings }>(
+    request<{ application: ApprenticeshipApplication; programme?: ApprenticeshipProgramme; business?: Business; settings: GlobalSettings }>(
       `/api/public/apprenticeship/application/${encodeURIComponent(token)}`
     ),
   getPublicPrices: (businessId: string) =>
@@ -262,6 +356,7 @@ export const api = {
       body: JSON.stringify({ decision }),
     }),
 
+  getAuthStatus: () => request<{ signupLocked: boolean }>('/api/auth/status'),
   getMe: async () => {
     const data = await request<{ user: SafeUser | null; token?: string | null }>('/api/auth/me');
     if (data.token) setStoredToken(data.token);
@@ -293,12 +388,19 @@ export const api = {
     return data;
   },
   requestReset: (email: string, phone: string) =>
-    request<{ sent: boolean; demoHint: string }>('/api/auth/request-reset', {
+    request<{
+      sent: boolean;
+      smsConfigured: boolean;
+      emailConfigured?: boolean;
+      delivery: 'sms' | 'email' | 'sms_and_email' | 'not_configured';
+      resendAfterSeconds: number;
+      message: string;
+    }>('/api/auth/request-reset', {
       method: 'POST',
       body: JSON.stringify({ email, phone }),
     }),
   confirmReset: (email: string, code: string, password: string) =>
-    request<{ ok: boolean }>('/api/auth/confirm-reset', {
+    request<{ ok: boolean; message?: string }>('/api/auth/confirm-reset', {
       method: 'POST',
       body: JSON.stringify({ email, code, password }),
     }),
@@ -357,6 +459,20 @@ export const api = {
     }>(`/api/workspace/businesses/${encodeURIComponent(id)}/send-sms`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  sendDailyDebtorSms: (id: string, body?: { force?: boolean }) =>
+    request<{
+      ok: boolean;
+      date: string;
+      sent: number;
+      failed: number;
+      skippedAlreadySent: number;
+      skippedNoPhone: number;
+      totalUnpaid: number;
+      summary: string;
+    }>(`/api/workspace/businesses/${encodeURIComponent(id)}/send-daily-debtor-sms`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
     }),
   testBusinessPayment: (
     id: string,
@@ -437,8 +553,32 @@ export const api = {
     request<{ ok: boolean }>(`/api/workspace/suppliers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  paySupplier: (id: string, body: Record<string, unknown>) =>
+    request<{ supplierPayment: SupplierPayment; expense: ExpenseRecord }>(
+      `/api/workspace/suppliers/${encodeURIComponent(id)}/pay`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  receiveSupplierPayment: (id: string, body: Record<string, unknown>) =>
+    request<{ supplierPayment: SupplierPayment; stockItem?: StockItem }>(
+      `/api/workspace/supplier-payments/${encodeURIComponent(id)}/receive`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
   createItem: (body: Record<string, unknown>) =>
     request<CatalogItem>('/api/workspace/items', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  bulkImportItems: (body: {
+    businessId: string;
+    mode?: 'skip' | 'update';
+    items: Array<Record<string, unknown>>;
+  }) =>
+    request<{
+      created: number;
+      updated: number;
+      skipped: number;
+      errors: string[];
+    }>('/api/workspace/items/bulk', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -579,10 +719,103 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     }),
+  createUser: (body: {
+    fullName: string;
+    email: string;
+    phone?: string;
+    role: string;
+    businessId?: string | null;
+    password?: string;
+    linkEmployeeId?: string | null;
+  }) =>
+    request<{ user: SafeUser; temporaryPassword?: string }>('/api/workspace/users', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateUserAccess: (id: string, body: Record<string, unknown>) =>
-    request<SafeUser>(`/api/workspace/users/${id}`, {
+    request<SafeUser>(`/api/workspace/users/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
+    }),
+  deleteUser: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/users/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  resetUserPassword: (id: string) =>
+    request<{ ok: boolean; email: string; temporaryPassword: string }>(
+      `/api/workspace/users/${encodeURIComponent(id)}/reset-password`,
+      { method: 'POST' }
+    ),
+  resetSystemData: (body: {
+    scope: 'sales' | 'payroll' | 'recruitment' | 'all_transactions' | 'wipe_all';
+    confirmPhrase: string;
+    password: string;
+    removeNonAdminUsers?: boolean;
+    zeroAccountBalances?: boolean;
+  }) =>
+    request<{ ok: boolean; cleared: string[]; snapshotFilename?: string }>('/api/workspace/system/reset', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  restoreLegacyData: (body: {
+    collections: Record<string, unknown[]>;
+    settings?: Record<string, unknown>;
+    rolePermissions?: Record<string, unknown>;
+    mode: 'merge' | 'replace';
+    targetBusinessId?: string;
+    preserveCurrentAdmin?: boolean;
+    password: string;
+    confirmPhrase?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      mode: 'merge' | 'replace';
+      totalAdded: number;
+      summary: Array<{ collection: string; added: number; skipped: number; total: number }>;
+      snapshotFilename: string;
+    }>('/api/workspace/system/restore-legacy', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listSystemSnapshots: () =>
+    request<{
+      snapshots: Array<{
+        filename: string;
+        sizeBytes: number;
+        exportedAt: string;
+        reason: string;
+        counts: Record<string, number>;
+      }>;
+    }>('/api/workspace/system/snapshots'),
+  rollbackSystemSnapshot: (
+    filename: string,
+    body: { password: string; confirmPhrase: string }
+  ) =>
+    request<{ ok: boolean; restoredFrom: string; preRollbackBackup: string }>(
+      `/api/workspace/system/snapshots/${encodeURIComponent(filename)}/rollback`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  sendApplicationEmail: (body: {
+    scope: 'recruitment' | 'apprenticeship';
+    applicationId: string;
+    subject?: string;
+    message?: string;
+  }) =>
+    request<EmailNotificationLog>('/api/workspace/applications/send-email', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  retryEmailNotification: (id: string) =>
+    request<EmailNotificationLog>(`/api/workspace/email-logs/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+    }),
+  sendTestEmail: (to: string) =>
+    request<EmailNotificationLog>('/api/workspace/email-logs/test', {
+      method: 'POST',
+      body: JSON.stringify({ to }),
     }),
   updateGlobalSettings: (body: Record<string, unknown>) =>
     request<GlobalSettings>('/api/workspace/settings', {
@@ -594,11 +827,29 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     }),
-  updateJobApplication: (id: string, status: string) =>
-    request<JobApplication>(`/api/workspace/job-applications/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
+  createJobApplication: (body: Record<string, unknown>) =>
+    request<JobApplication>('/api/workspace/job-applications', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
+  updateJobApplication: (id: string, body: string | Record<string, unknown>) =>
+    request<JobApplication>(`/api/workspace/job-applications/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(typeof body === 'string' ? { status: body } : body),
+    }),
+  deleteJobApplication: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/job-applications/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  hireJobApplicant: (id: string, body: Record<string, unknown>) =>
+    request<{
+      application: JobApplication;
+      employee: Employee;
+      defaultLogin?: DefaultStaffLoginInfo;
+    }>(
+      `/api/workspace/job-applications/${encodeURIComponent(id)}/hire`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
   createVacancy: (body: Record<string, unknown>) =>
     request<Vacancy>('/api/workspace/vacancies', {
       method: 'POST',
@@ -613,6 +864,48 @@ export const api = {
     request<{ ok: boolean }>(`/api/workspace/vacancies/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  createLetterTemplate: (body: Record<string, unknown>) =>
+    request<LetterTemplate>('/api/workspace/letter-templates', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateLetterTemplate: (id: string, body: Record<string, unknown>) =>
+    request<LetterTemplate>(`/api/workspace/letter-templates/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteLetterTemplate: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/letter-templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  createFormQuestion: (body: Record<string, unknown>) =>
+    request<CustomFormQuestion>('/api/workspace/form-questions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateFormQuestion: (id: string, body: Record<string, unknown>) =>
+    request<CustomFormQuestion>(`/api/workspace/form-questions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteFormQuestion: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/form-questions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  saveFormConfig: (
+    scope: 'recruitment' | 'apprenticeship',
+    businessId: string,
+    sections: FormQuestionSection[]
+  ) =>
+    request<ApplicationFormConfig>(`/api/workspace/form-config/${scope}`, {
+      method: 'PUT',
+      body: JSON.stringify({ businessId, sections }),
+    }),
+  restoreFormConfig: (scope: 'recruitment' | 'apprenticeship', businessId: string) =>
+    request<ApplicationFormConfig>(`/api/workspace/form-config/${scope}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ businessId }),
+    }),
   createApprenticeship: (body: Record<string, unknown>) =>
     request<ApprenticeshipProgramme>('/api/workspace/apprenticeships', {
       method: 'POST',
@@ -620,6 +913,88 @@ export const api = {
     }),
   updateApprenticeship: (id: string, body: Record<string, unknown>) =>
     request<ApprenticeshipProgramme>(`/api/workspace/apprenticeships/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteApprenticeship: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/apprenticeships/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  createApprenticeshipApplication: (body: Record<string, unknown>) =>
+    request<ApprenticeshipApplication>('/api/workspace/apprenticeship-applications', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateApprenticeshipApplication: (id: string, body: Record<string, unknown>) =>
+    request<ApprenticeshipApplication>(
+      `/api/workspace/apprenticeship-applications/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    ),
+  deleteApprenticeshipApplication: (id: string) =>
+    request<{ ok: boolean }>(
+      `/api/workspace/apprenticeship-applications/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  enrollApprenticePayroll: (id: string, body: Record<string, unknown>) =>
+    request<{
+      application: ApprenticeshipApplication;
+      employee: Employee;
+      defaultLogin?: DefaultStaffLoginInfo;
+    }>(
+      `/api/workspace/apprenticeship-applications/${encodeURIComponent(id)}/enroll-payroll`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  toggleEmployeeLogin: (employeeId: string, active?: boolean) =>
+    request<{ employeeId: string; userId: string; active: boolean; email: string }>(
+      `/api/workspace/employees/${encodeURIComponent(employeeId)}/toggle-login`,
+      { method: 'POST', body: JSON.stringify({ active }) }
+    ),
+  updateResignation: (id: string, status: 'submitted' | 'acknowledged' | 'completed') =>
+    request<ResignationRecord>(`/api/workspace/hr/resignations/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+  createPayItem: (body: Record<string, unknown>) =>
+    request<PayItem>('/api/workspace/pay-items', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updatePayItem: (id: string, body: Record<string, unknown>) =>
+    request<PayItem>(`/api/workspace/pay-items/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deletePayItem: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/pay-items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  assignSavingsBank: (businessId: string, moneyAccountId: string) =>
+    request<{ businessId: string; moneyAccountId: string }>('/api/workspace/savings/bank', {
+      method: 'PUT',
+      body: JSON.stringify({ businessId, moneyAccountId }),
+    }),
+  requestSavingsWithdrawal: (body: Record<string, unknown>) =>
+    request<SavingsWithdrawalRequest>('/api/workspace/savings/withdrawals', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSavingsWithdrawal: (id: string, status: 'approved' | 'paid' | 'declined') =>
+    request<SavingsWithdrawalRequest>(
+      `/api/workspace/savings/withdrawals/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify({ status }) }
+    ),
+  recordSavingsDeposit: (body: Record<string, unknown>) =>
+    request<SavingsDepositRecord>('/api/workspace/savings/deposits', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  applyStaffLoan: (body: Record<string, unknown>) =>
+    request<StaffLoan>('/api/workspace/staff-loans', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateStaffLoan: (id: string, body: Record<string, unknown>) =>
+    request<StaffLoan>(`/api/workspace/staff-loans/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
@@ -662,6 +1037,71 @@ export const api = {
     request<JournalEntry>('/api/workspace/journal-entries', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  archiveJournalEntry: (id: string) =>
+    request<{ ok: boolean; archived: JournalEntry }>(`/api/workspace/journal-entries/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  restoreJournalEntry: (id: string) =>
+    request<{ ok: boolean; entry: JournalEntry }>(
+      `/api/workspace/journal-entries/${encodeURIComponent(id)}/restore`,
+      { method: 'POST' }
+    ),
+  permanentDeleteJournalEntry: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/journal-entries/${encodeURIComponent(id)}/permanent`, {
+      method: 'DELETE',
+    }),
+  autoPostJournals: (businessId: string) =>
+    request<{ createdCount: number; entries: JournalEntry[] }>('/api/workspace/ledger/auto-post', {
+      method: 'POST',
+      body: JSON.stringify({ businessId }),
+    }),
+  createLedgerAccount: (body: Record<string, unknown>) =>
+    request<LedgerAccount>('/api/workspace/ledger-accounts', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  seedCommonLedgerAccounts: (businessId: string) =>
+    request<{ addedCount: number; accounts: LedgerAccount[] }>('/api/workspace/ledger-accounts/seed-common', {
+      method: 'POST',
+      body: JSON.stringify({ businessId }),
+    }),
+  submitEodStockCount: (body: Record<string, unknown>) =>
+    request<{ count: StockCountRecord; stockItems: StockItem[] }>('/api/workspace/stock/eod-count', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createDailyClosing: (body: Record<string, unknown>) =>
+    request<{ closing: DailyClosingRecord; stockCount?: StockCountRecord }>('/api/workspace/daily-closings', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateDailyClosing: (id: string, body: Record<string, unknown>) =>
+    request<{ closing: DailyClosingRecord }>(`/api/workspace/daily-closings/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  updateLoan: (id: string, body: Record<string, unknown>) =>
+    request<BusinessLoan>(`/api/workspace/loans/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getAccessControl: () =>
+    request<{
+      rolePermissions: RolePermissionConfig;
+      users: SafeUser[];
+      pendingSupplierReceipts: SupplierPayment[];
+      archivedJournalCount: number;
+    }>('/api/workspace/access-control'),
+  saveAccessControl: (rolePermissions: RolePermissionConfig) =>
+    request<{ rolePermissions: RolePermissionConfig }>('/api/workspace/access-control', {
+      method: 'PUT',
+      body: JSON.stringify({ rolePermissions }),
+    }),
+  runAccountAudit: (businessId: string) =>
+    request<AccountAuditReport>('/api/workspace/audit/run', {
+      method: 'POST',
+      body: JSON.stringify({ businessId }),
     }),
   recordAttendance: (body: Record<string, unknown>) =>
     request<AttendanceRecord>('/api/workspace/hr/attendance', {

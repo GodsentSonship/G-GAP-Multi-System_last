@@ -6,6 +6,8 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import {
   appendAudit,
   getDb,
+  getDefaultRolePermissions,
+  getStandardFormSections,
   hashPassword,
   hydrateFromSupabase,
   sanitizeUser,
@@ -13,14 +15,75 @@ import {
   verifyPassword,
 } from './server/store.ts';
 import type { DatabaseState } from './server/store.ts';
-import type { Business, Invoice, PayrollRun, PrintJobStatus, UserAccount } from './src/types/ggap.ts';
+import type {
+  AccountAuditFinding,
+  ApprenticeshipFormVoucher,
+  Business,
+  Customer,
+  DailyClosingBankReconciliation,
+  DailyClosingChannel,
+  DailyClosingEntry,
+  DailyClosingEntryType,
+  DailyClosingRecord,
+  EmailNotificationLog,
+  FormAnswerType,
+  FormQuestionSection,
+  Invoice,
+  JournalEntry,
+  LedgerAccount,
+  PayrollRun,
+  PrintJobStatus,
+  RolePermissionConfig,
+  StockCountItemLine,
+  UserAccount,
+  UserRoleCode,
+} from './src/types/ggap.ts';
+
+function sanitizeRichHtml(raw: unknown): string {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  return str
+    .replace(/<\s*(script|iframe|object|embed|style|link|meta)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|iframe|object|embed|style|link|meta)[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, '');
+}
 
 const PORT = Number(process.env.PORT || 3000);
 const SESSION_SECRET =
   process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const COOKIE_NAME = 'ggap_session';
 
-const resetCodes = new Map<string, { code: string; expiresAt: number }>();
+interface ResetCodeEntry {
+  codeHash: string;
+  salt: string;
+  expiresAt: number;
+  attempts: number;
+  lastSentAt: number;
+  requestCount: number;
+  windowStart: number;
+}
+
+const resetCodes = new Map<string, ResetCodeEntry>();
+const RESET_OTP_TTL_MS = 10 * 60 * 1000;
+const RESET_COOLDOWN_MS = 60 * 1000;
+const RESET_WINDOW_MS = 15 * 60 * 1000;
+const RESET_MAX_REQUESTS_PER_WINDOW = 5;
+const RESET_MAX_VERIFY_ATTEMPTS = 5;
+
+function hashResetOtp(emailLower: string, code: string, salt: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${salt}:${emailLower}:${code}`)
+    .digest('hex');
+}
+
+function verifyResetOtpHash(emailLower: string, code: string, entry: ResetCodeEntry): boolean {
+  const expected = Buffer.from(entry.codeHash, 'hex');
+  const actual = Buffer.from(hashResetOtp(emailLower, code, entry.salt), 'hex');
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
 
 function signToken(userId: string): string {
   const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
@@ -171,6 +234,300 @@ function verifyMutationOrigin(req: Request): boolean {
   return false;
 }
 
+type WorkspacePermKey =
+  | 'sales'
+  | 'operations'
+  | 'inventory'
+  | 'finance'
+  | 'hr'
+  | 'reports'
+  | 'settings'
+  | 'suppliersPay'
+  | 'audit'
+  | 'deleteRecords';
+
+function resolveWorkspacePermission(
+  method: string,
+  reqPath: string
+): WorkspacePermKey | 'ceo_only' | null {
+  const m = method.toUpperCase();
+  const p = reqPath.split('?')[0];
+  if (!p.startsWith('/api/workspace')) return null;
+
+  // Always accessible to any authenticated user (core snapshot, live stream, own profile)
+  if (
+    p === '/api/workspace' ||
+    p === '/api/workspace/' ||
+    p === '/api/workspace/events' ||
+    p === '/api/workspace/profile' ||
+    p.startsWith('/api/workspace/profile/') ||
+    p === '/api/workspace/onboarding'
+  ) {
+    return null;
+  }
+
+  // CEO-only admin endpoints
+  if (
+    p.startsWith('/api/workspace/users') ||
+    p.startsWith('/api/workspace/access-control') ||
+    p.startsWith('/api/workspace/system/') ||
+    p === '/api/workspace/backup' ||
+    p === '/api/workspace/restore' ||
+    p.startsWith('/api/workspace/email-logs')
+  ) {
+    return 'ceo_only';
+  }
+
+  // Employee self-service creation routes (POST only; approvals/edits require HR)
+  if (
+    m === 'POST' &&
+    (p === '/api/workspace/savings/withdrawals' ||
+      p === '/api/workspace/staff-loans' ||
+      p === '/api/workspace/hr/leave' ||
+      p === '/api/workspace/hr/resignations')
+  ) {
+    return null;
+  }
+
+  // Supplier payments
+  if (p.startsWith('/api/workspace/supplier-payments')) {
+    return 'suppliersPay';
+  }
+
+  // Sales
+  if (
+    p.startsWith('/api/workspace/customers') ||
+    p.startsWith('/api/workspace/suppliers') ||
+    p.startsWith('/api/workspace/items') ||
+    p.startsWith('/api/workspace/quotations') ||
+    p.startsWith('/api/workspace/invoices') ||
+    p.startsWith('/api/workspace/payments')
+  ) {
+    return 'sales';
+  }
+
+  // Inventory
+  if (
+    p.startsWith('/api/workspace/stock') ||
+    p.startsWith('/api/workspace/purchases') ||
+    p.startsWith('/api/workspace/purchase-orders') ||
+    p.startsWith('/api/workspace/inventory')
+  ) {
+    return 'inventory';
+  }
+
+  // Operations / Print Jobs
+  if (p.startsWith('/api/workspace/print-jobs')) {
+    return 'operations';
+  }
+
+  // Audit
+  if (p.startsWith('/api/workspace/audit') || p.startsWith('/api/workspace/account-audit')) {
+    return 'audit';
+  }
+
+  // Reports & Service Reviews
+  if (
+    p.startsWith('/api/workspace/reports') ||
+    p.startsWith('/api/workspace/service-reviews') ||
+    p.startsWith('/api/workspace/reviews')
+  ) {
+    return 'reports';
+  }
+
+  // Finance & Banking
+  if (
+    p.startsWith('/api/workspace/expenses') ||
+    p.startsWith('/api/workspace/money-accounts') ||
+    p.startsWith('/api/workspace/liquidity') ||
+    p.startsWith('/api/workspace/ledger') ||
+    p.startsWith('/api/workspace/journal') ||
+    p.startsWith('/api/workspace/accounts') ||
+    p.startsWith('/api/workspace/taxes') ||
+    p.startsWith('/api/workspace/closing') ||
+    p.startsWith('/api/workspace/daily-closings') ||
+    p.startsWith('/api/workspace/loans') ||
+    p.startsWith('/api/workspace/momo')
+  ) {
+    return 'finance';
+  }
+
+  // HR, Payroll, Recruitment & Apprenticeship
+  if (
+    p.startsWith('/api/workspace/employees') ||
+    p.startsWith('/api/workspace/payroll') ||
+    p.startsWith('/api/workspace/pay-components') ||
+    p.startsWith('/api/workspace/allowances') ||
+    p.startsWith('/api/workspace/hr') ||
+    p.startsWith('/api/workspace/attendance') ||
+    p.startsWith('/api/workspace/vacancies') ||
+    p.startsWith('/api/workspace/job-applications') ||
+    p.startsWith('/api/workspace/apprenticeship') ||
+    p.startsWith('/api/workspace/letter-templates') ||
+    p.startsWith('/api/workspace/form-questions') ||
+    p.startsWith('/api/workspace/applications') ||
+    p.startsWith('/api/workspace/savings') ||
+    p.startsWith('/api/workspace/staff-loans') ||
+    p.startsWith('/api/workspace/free-grants')
+  ) {
+    return 'hr';
+  }
+
+  // Settings & Messages
+  if (
+    p.startsWith('/api/workspace/settings') ||
+    p.startsWith('/api/workspace/inquiries') ||
+    p.startsWith('/api/workspace/sms')
+  ) {
+    return 'settings';
+  }
+
+  // Business updates
+  if (p.startsWith('/api/workspace/businesses') && m !== 'GET') {
+    return m === 'POST' ? 'ceo_only' : 'settings';
+  }
+
+  return null;
+}
+
+const SECTION_ITEM_PREFIXES: Record<WorkspacePermKey, string[]> = {
+  sales: [
+    '/sales/customers',
+    '/sales/suppliers',
+    '/sales/items',
+    '/sales/quotations',
+    '/sales/invoices',
+    '/sales/payments',
+    '/sales/debtors',
+    '/sales/statements',
+  ],
+  inventory: ['/inventory/stock', '/inventory/purchases'],
+  operations: ['/industry/print-jobs'],
+  finance: [
+    '/momo/balances',
+    '/finance/expense-entry',
+    '/finance/liquidity',
+    '/finance/accounts',
+    '/finance/ledger',
+    '/finance/journal',
+    '/finance/taxes',
+    '/finance/closing',
+    '/finance/loans',
+  ],
+  hr: [
+    '/payroll/employees',
+    '/payroll/hr',
+    '/payroll/components',
+    '/payroll/runs',
+    '/payroll/journal',
+    '/payroll/recruitment',
+    '/payroll/apprenticeship',
+    '/payroll/apprenticeship-free',
+  ],
+  reports: [
+    '/reports',
+    '/reports/service-reviews',
+    '/finance/momo-report',
+    '/finance/monthly',
+    '/finance/reports',
+  ],
+  settings: ['/businesses/settings', '/settings', '/sales/messages'],
+  audit: ['/finance/audit'],
+  suppliersPay: [],
+  deleteRecords: [],
+};
+
+const VALID_ROLE_PERM_KEYS: WorkspacePermKey[] = [
+  'sales',
+  'operations',
+  'inventory',
+  'finance',
+  'hr',
+  'reports',
+  'settings',
+  'suppliersPay',
+  'audit',
+  'deleteRecords',
+];
+
+const VALID_PERMISSION_ITEMS = new Set(Object.values(SECTION_ITEM_PREFIXES).flat());
+
+function resolveWorkspaceItemPath(reqPath: string): string | null {
+  const p = reqPath.split('?')[0];
+  // Sales
+  if (p.startsWith('/api/workspace/customers')) return '/sales/customers';
+  if (p.startsWith('/api/workspace/suppliers')) return '/sales/suppliers';
+  if (p.startsWith('/api/workspace/items')) return '/sales/items';
+  if (p.startsWith('/api/workspace/quotations')) return '/sales/quotations';
+  if (p.startsWith('/api/workspace/invoices')) return '/sales/invoices';
+  if (p.startsWith('/api/workspace/payments')) return '/sales/payments';
+  if (p.startsWith('/api/workspace/inquiries')) return '/sales/messages';
+  // Inventory
+  if (p.startsWith('/api/workspace/stock') || p.startsWith('/api/workspace/inventory')) return '/inventory/stock';
+  if (p.startsWith('/api/workspace/purchases') || p.startsWith('/api/workspace/purchase-orders')) return '/inventory/purchases';
+  // Operations
+  if (p.startsWith('/api/workspace/print-jobs')) return '/industry/print-jobs';
+  // Audit
+  if (p.startsWith('/api/workspace/audit') || p.startsWith('/api/workspace/account-audit')) return '/finance/audit';
+  // Reports & Reviews
+  if (p.startsWith('/api/workspace/service-reviews') || p.startsWith('/api/workspace/reviews')) return '/reports/service-reviews';
+  if (p.startsWith('/api/workspace/reports')) return '/reports';
+  // Finance & MoMo
+  if (p.startsWith('/api/workspace/expenses')) return '/finance/expense-entry';
+  if (p.startsWith('/api/workspace/money-accounts') || p.startsWith('/api/workspace/liquidity')) return '/finance/liquidity';
+  if (p.startsWith('/api/workspace/accounts')) return '/finance/accounts';
+  if (p.startsWith('/api/workspace/ledger')) return '/finance/ledger';
+  if (p.startsWith('/api/workspace/journal')) return '/finance/journal';
+  if (p.startsWith('/api/workspace/taxes')) return '/finance/taxes';
+  if (p.startsWith('/api/workspace/closing') || p.startsWith('/api/workspace/daily-closings')) return '/finance/closing';
+  if (p.startsWith('/api/workspace/loans')) return '/finance/loans';
+  if (p.startsWith('/api/workspace/momo')) return '/momo/balances';
+  // HR & Payroll
+  if (p.startsWith('/api/workspace/employees')) return '/payroll/employees';
+  if (p.startsWith('/api/workspace/pay-components') || p.startsWith('/api/workspace/allowances')) return '/payroll/components';
+  if (p.startsWith('/api/workspace/payroll')) return '/payroll/runs';
+  if (p.startsWith('/api/workspace/hr') || p.startsWith('/api/workspace/attendance') || p.startsWith('/api/workspace/letter-templates')) return '/payroll/hr';
+  if (p.startsWith('/api/workspace/vacancies') || p.startsWith('/api/workspace/job-applications')) return '/payroll/recruitment';
+  if (p.startsWith('/api/workspace/apprenticeship')) return '/payroll/apprenticeship';
+  if (p.startsWith('/api/workspace/free-grants')) return '/payroll/apprenticeship-free';
+  // Settings
+  if (p.startsWith('/api/workspace/settings')) return '/settings';
+  if (p.startsWith('/api/workspace/businesses')) return '/businesses/settings';
+  return null;
+}
+
+function hasUserRolePerm(db: DatabaseState, user: UserAccount, key: WorkspacePermKey): boolean {
+  if (user.role === 'ceo') return true;
+  const live = db.rolePermissions?.[user.role];
+  if (live && typeof live[key] === 'boolean') {
+    return Boolean(live[key]);
+  }
+  const defaults = getDefaultRolePermissions();
+  return Boolean(defaults[user.role]?.[key]);
+}
+
+function hasUserRoutePerm(
+  db: DatabaseState,
+  user: UserAccount,
+  reqPath: string,
+  sectionKey: WorkspacePermKey
+): boolean {
+  if (user.role === 'ceo') return true;
+  const live = db.rolePermissions?.[user.role];
+  const liveItems = live?.items;
+  const exactItem = resolveWorkspaceItemPath(reqPath);
+  if (exactItem && liveItems && typeof liveItems[exactItem] === 'boolean') {
+    return Boolean(liveItems[exactItem]);
+  }
+  if (hasUserRolePerm(db, user, sectionKey)) return true;
+  // For shared endpoints without an exact item mapping, allow if any child item in this section is explicitly enabled
+  if (!exactItem && liveItems) {
+    const children = SECTION_ITEM_PREFIXES[sectionKey] || [];
+    if (children.some((child) => liveItems[child] === true)) return true;
+  }
+  return false;
+}
+
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   if (!verifyMutationOrigin(req)) {
     res.status(403).json({ error: 'Cross-site request blocked. Refresh and try again.' });
@@ -182,6 +539,31 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
     return;
   }
   req.authUser = user;
+
+  // Enforce live rolePermissions matrix (including per-item overrides) across /api/workspace/* routes (CEO always allowed)
+  if (user.role !== 'ceo' && req.path.startsWith('/api/workspace/')) {
+    const db = getDb();
+    const required = resolveWorkspacePermission(req.method, req.path);
+    if (required === 'ceo_only') {
+      res.status(403).json({
+        error: 'Access denied: only the Administrator / CEO can perform this action.',
+      });
+      return;
+    }
+    if (required && !hasUserRoutePerm(db, user, req.path, required)) {
+      res.status(403).json({
+        error: `Access denied: your role (${user.role.replace(/_/g, ' ')}) does not have permission for this item.`,
+      });
+      return;
+    }
+    if (req.method.toUpperCase() === 'DELETE' && !hasUserRolePerm(db, user, 'deleteRecords')) {
+      res.status(403).json({
+        error: `Access denied: your role (${user.role.replace(/_/g, ' ')}) is not permitted to delete records.`,
+      });
+      return;
+    }
+  }
+
   next();
 }
 
@@ -212,6 +594,18 @@ function maskSecret(secret?: string): string {
   if (!s) return '';
   if (s.length <= 4) return '••••';
   return `••••${s.slice(-4)}`;
+}
+
+function sanitizeBusinessLogoDataUrl(raw: unknown): string | undefined {
+  if (raw === null || raw === '') return '';
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > 2_000_000) return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
 }
 
 function sanitizeBusinessForClient(biz: Business): Business {
@@ -331,6 +725,473 @@ function normalizeGhanaPhone(raw: string): string {
     return `233${cleaned.slice(1)}`;
   }
   return cleaned;
+}
+
+function getEmailProviderStatus(): { configured: boolean; provider: 'resend'; from: string } {
+  const from =
+    (process.env.EMAIL_FROM || '').trim() || "G'GAP Group <noreply@ggapgroup.com>";
+  const configured = Boolean((process.env.RESEND_API_KEY || '').trim());
+  return { configured, provider: 'resend', from };
+}
+
+function escapeEmailHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderBrandedEmailHtml(opts: {
+  orgName: string;
+  heading: string;
+  paragraphs: string[];
+  details?: { label: string; value: string }[];
+  footerNote?: string;
+}): string {
+  const rows = (opts.details || [])
+    .filter((d) => d.value)
+    .map(
+      (d) =>
+        `<tr><td style="padding:6px 10px;color:#52525b;font-size:13px;border-bottom:1px solid #e4e4e7;">${escapeEmailHtml(d.label)}</td><td style="padding:6px 10px;color:#18181b;font-size:13px;font-weight:600;border-bottom:1px solid #e4e4e7;">${escapeEmailHtml(d.value)}</td></tr>`
+    )
+    .join('');
+  const bodyHtml = opts.paragraphs
+    .map(
+      (p) =>
+        `<p style="margin:0 0 12px 0;color:#27272a;font-size:14px;line-height:1.6;">${escapeEmailHtml(p)}</p>`
+    )
+    .join('');
+  return `<!doctype html><html><body style="margin:0;padding:24px;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"><div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e4e4e7;border-radius:8px;overflow:hidden;"><div style="background:#0f5132;color:#ffffff;padding:18px 24px;"><div style="font-size:16px;font-weight:700;">${escapeEmailHtml(opts.orgName)}</div></div><div style="padding:24px;"><h2 style="margin:0 0 14px 0;color:#18181b;font-size:18px;">${escapeEmailHtml(opts.heading)}</h2>${bodyHtml}${rows ? `<table style="width:100%;border-collapse:collapse;margin:16px 0;background:#fafafa;border:1px solid #e4e4e7;">${rows}</table>` : ''}<p style="margin:18px 0 0 0;color:#71717a;font-size:12px;">${escapeEmailHtml(opts.footerNote || `This is an automated email notification from ${opts.orgName}.`)}</p></div></div></body></html>`;
+}
+
+function sanitizeEmailLog(log: EmailNotificationLog): EmailNotificationLog {
+  const { textBody: _t, htmlBody: _h, ...safe } = log;
+  return safe;
+}
+
+const RESEND_RETRY_DELAYS_MS = [0, 500, 1500];
+
+async function deliverViaResendWithRetry(payload: {
+  from: string;
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<{
+  status: EmailNotificationLog['status'];
+  messageId?: string;
+  attempts: number;
+  detail: string;
+}> {
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  if (!apiKey) {
+    return {
+      status: 'queued_no_provider',
+      attempts: 0,
+      detail: 'Email logged. Configure RESEND_API_KEY and EMAIL_FROM in environment secrets to deliver live emails via Resend.',
+    };
+  }
+
+  let lastDetail = 'Resend delivery failed';
+  let attempts = 0;
+
+  for (let i = 0; i < RESEND_RETRY_DELAYS_MS.length; i++) {
+    const delay = RESEND_RETRY_DELAYS_MS[i];
+    if (delay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    attempts = i + 1;
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: payload.from,
+          to: [payload.to],
+          subject: payload.subject,
+          text: payload.text,
+          html: payload.html,
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        id?: string;
+        message?: string;
+        name?: string;
+      };
+      if (resp.ok) {
+        return {
+          status: 'sent',
+          messageId: data.id,
+          attempts,
+          detail: data.id
+            ? `Delivered via Resend (${data.id})${attempts > 1 ? ` after ${attempts} attempts` : ''}`
+            : `Delivered via Resend${attempts > 1 ? ` after ${attempts} attempts` : ''}`,
+        };
+      }
+      lastDetail = data.message || `Resend returned HTTP ${resp.status}`;
+      const isTransient = resp.status === 429 || resp.status >= 500;
+      if (!isTransient) {
+        console.error(`[email:resend] Non-retryable HTTP ${resp.status} for ${payload.to}: ${lastDetail}`);
+        break;
+      }
+      console.warn(`[email:resend] Transient HTTP ${resp.status} (attempt ${attempts}/${RESEND_RETRY_DELAYS_MS.length}) for ${payload.to}: ${lastDetail}`);
+    } catch (err) {
+      lastDetail = err instanceof Error ? err.message : 'Resend network error';
+      console.warn(`[email:resend] Network error (attempt ${attempts}/${RESEND_RETRY_DELAYS_MS.length}) for ${payload.to}: ${lastDetail}`);
+    }
+  }
+
+  return {
+    status: 'failed',
+    attempts,
+    detail: `${lastDetail} (${attempts} attempt${attempts === 1 ? '' : 's'})`,
+  };
+}
+
+async function sendTransactionalEmail(
+  db: DatabaseState,
+  opts: {
+    businessId: string;
+    to: string;
+    recipientName: string;
+    scope: EmailNotificationLog['scope'];
+    applicationId?: string;
+    stage: string;
+    subject: string;
+    text: string;
+    html: string;
+    /** When true (e.g. OTP codes, temporary passwords), omit body text/html from persisted logs */
+    sensitive?: boolean;
+    redactedPreview?: string;
+  }
+): Promise<EmailNotificationLog | null> {
+  const recipient = String(opts.to || '').trim();
+  if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+    return null;
+  }
+  const { from } = getEmailProviderStatus();
+  const result = await deliverViaResendWithRetry({
+    from,
+    to: recipient,
+    subject: opts.subject,
+    text: opts.text,
+    html: opts.html,
+  });
+
+  const nowIso = new Date().toISOString();
+  const isSensitive = Boolean(opts.sensitive);
+  const log: EmailNotificationLog = {
+    id: `eml-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    businessId: opts.businessId || db.businesses[0]?.id || '',
+    to: recipient,
+    applicantName: opts.recipientName,
+    scope: opts.scope,
+    applicationId: opts.applicationId,
+    stage: opts.stage,
+    subject: opts.subject,
+    bodyPreview: isSensitive
+      ? opts.redactedPreview || '[Sensitive credentials redacted from delivery log]'
+      : opts.text.slice(0, 260),
+    status: result.status,
+    provider: 'resend',
+    messageId: result.messageId,
+    attempts: result.attempts,
+    retryable: !isSensitive && result.status !== 'sent',
+    ...(isSensitive ? {} : { textBody: opts.text, htmlBody: opts.html }),
+    detail: result.detail,
+    createdAt: nowIso,
+    lastAttemptAt: nowIso,
+  };
+  if (!db.emailNotifications) db.emailNotifications = [];
+  db.emailNotifications.unshift(log);
+  if (db.emailNotifications.length > 500) {
+    db.emailNotifications = db.emailNotifications.slice(0, 500);
+  }
+  return log;
+}
+
+async function sendApplicantProgressEmail(
+  db: DatabaseState,
+  opts: {
+    businessId: string;
+    to: string;
+    applicantName: string;
+    scope: EmailNotificationLog['scope'];
+    applicationId?: string;
+    stage: string;
+    subject: string;
+    text: string;
+    html: string;
+  }
+): Promise<EmailNotificationLog | null> {
+  return sendTransactionalEmail(db, {
+    businessId: opts.businessId,
+    to: opts.to,
+    recipientName: opts.applicantName,
+    scope: opts.scope,
+    applicationId: opts.applicationId,
+    stage: opts.stage,
+    subject: opts.subject,
+    text: opts.text,
+    html: opts.html,
+  });
+}
+
+function buildPaymentReceiptEmail(opts: {
+  orgName: string;
+  currency: string;
+  customerName: string;
+  receiptNumber: string;
+  invoiceNumber: string;
+  amount: number;
+  remaining: number;
+  status: string;
+  method: string;
+  receiptUrl: string;
+  reviewUrl: string;
+}): { subject: string; text: string; html: string } {
+  const statusLabel =
+    opts.status === 'paid'
+      ? 'PAID IN FULL'
+      : `PARTIAL — Balance ${opts.currency} ${opts.remaining.toFixed(2)}`;
+  const subject = `Payment Receipt ${opts.receiptNumber} (${opts.currency} ${opts.amount.toFixed(2)}) — ${opts.orgName}`;
+  const paragraphs = [
+    `Dear ${opts.customerName},`,
+    `Thank you for your payment to ${opts.orgName}. Your payment has been confirmed and recorded.`,
+    `View or download your official receipt: ${opts.receiptUrl}`,
+    `Share feedback on our service: ${opts.reviewUrl}`,
+  ];
+  const details = [
+    { label: 'Receipt Number', value: opts.receiptNumber },
+    { label: 'Invoice Number', value: opts.invoiceNumber },
+    { label: 'Amount Paid', value: `${opts.currency} ${opts.amount.toFixed(2)}` },
+    { label: 'Payment Method', value: opts.method.replace(/_/g, ' ').toUpperCase() },
+    { label: 'Invoice Status', value: statusLabel },
+  ];
+  const text = `${paragraphs.join('\n\n')}\n\n${details.map((d) => `${d.label}: ${d.value}`).join('\n')}`;
+  const html = renderBrandedEmailHtml({
+    orgName: opts.orgName,
+    heading: `Payment Receipt · ${opts.receiptNumber}`,
+    paragraphs,
+    details,
+    footerNote: `Official automated payment notification from ${opts.orgName}.`,
+  });
+  return { subject, text, html };
+}
+
+function buildJobStageEmail(
+  orgName: string,
+  appRec: {
+    id: string;
+    fullName: string;
+    vacancyTitle: string;
+    status: string;
+    interviewDate?: string;
+    interviewTime?: string;
+    interviewLocation?: string;
+    interviewNotes?: string;
+    offeredSalary?: number;
+  },
+  extra?: { staffNumber?: string; loginEmail?: string }
+): { subject: string; text: string; html: string } {
+  const details: { label: string; value: string }[] = [
+    { label: 'Position', value: appRec.vacancyTitle },
+    { label: 'Application Ref', value: appRec.id },
+    { label: 'Current Status', value: appRec.status.replace(/_/g, ' ').toUpperCase() },
+  ];
+  let subject = `Application Update: ${appRec.vacancyTitle} — ${orgName}`;
+  let heading = 'Application status update';
+  let paragraphs: string[] = [];
+
+  switch (appRec.status) {
+    case 'submitted':
+      subject = `Application Received: ${appRec.vacancyTitle} — ${orgName}`;
+      heading = 'We received your job application';
+      paragraphs = [
+        `Dear ${appRec.fullName},`,
+        `Thank you for applying for the ${appRec.vacancyTitle} role at ${orgName}. Our HR team has received your application and will review your details shortly.`,
+        'We will email you whenever your application moves to the next stage.',
+      ];
+      break;
+    case 'shortlisted':
+      subject = `Shortlisted: ${appRec.vacancyTitle} — ${orgName}`;
+      heading = 'You have been shortlisted!';
+      paragraphs = [
+        `Dear ${appRec.fullName},`,
+        `Good news! Your application for ${appRec.vacancyTitle} at ${orgName} has been shortlisted for further consideration.`,
+        'Our HR team will follow up soon with interview scheduling details.',
+      ];
+      break;
+    case 'interview':
+      subject = `Interview Invitation: ${appRec.vacancyTitle} — ${orgName}`;
+      heading = 'You are invited for an interview';
+      paragraphs = [
+        `Dear ${appRec.fullName},`,
+        `We are pleased to invite you for an interview for the ${appRec.vacancyTitle} position at ${orgName}.`,
+        'Please review the details below and come along with relevant certificates and a valid national ID.',
+      ];
+      if (appRec.interviewDate) details.push({ label: 'Interview Date', value: appRec.interviewDate });
+      if (appRec.interviewTime) details.push({ label: 'Interview Time', value: appRec.interviewTime });
+      if (appRec.interviewLocation) details.push({ label: 'Location / Venue', value: appRec.interviewLocation });
+      if (appRec.interviewNotes) details.push({ label: 'Notes', value: appRec.interviewNotes });
+      break;
+    case 'offer':
+      subject = `Job Offer: ${appRec.vacancyTitle} — ${orgName}`;
+      heading = 'Congratulations — Job Offer';
+      paragraphs = [
+        `Dear ${appRec.fullName},`,
+        `We are delighted to extend an offer for the ${appRec.vacancyTitle} position at ${orgName}.`,
+        'Please contact our HR office to confirm your acceptance and onboarding schedule.',
+      ];
+      if (appRec.offeredSalary && appRec.offeredSalary > 0) {
+        details.push({ label: 'Offered Salary', value: `GH₵${appRec.offeredSalary.toFixed(2)}` });
+      }
+      break;
+    case 'hired':
+      subject = `Welcome to ${orgName}: ${appRec.vacancyTitle}`;
+      heading = `Welcome aboard, ${appRec.fullName}!`;
+      paragraphs = [
+        `Dear ${appRec.fullName},`,
+        `Congratulations! You have officially been hired for the ${appRec.vacancyTitle} role at ${orgName} and added to our staff payroll.`,
+        'Your default staff portal account has been created. Please obtain your temporary password from HR or use the Set Password page with your registered email and phone number.',
+      ];
+      if (extra?.staffNumber) details.push({ label: 'Staff Number', value: extra.staffNumber });
+      if (extra?.loginEmail) details.push({ label: 'Portal Login Email', value: extra.loginEmail });
+      break;
+    case 'declined':
+      subject = `Application Outcome: ${appRec.vacancyTitle} — ${orgName}`;
+      heading = 'Thank you for applying';
+      paragraphs = [
+        `Dear ${appRec.fullName},`,
+        `Thank you for your interest in the ${appRec.vacancyTitle} position at ${orgName} and for the time you spent applying.`,
+        'After careful review, we will not be moving forward with your application at this time. We wish you the very best in your career and encourage you to apply for future openings.',
+      ];
+      break;
+    default:
+      paragraphs = [
+        `Dear ${appRec.fullName},`,
+        `Your application for ${appRec.vacancyTitle} at ${orgName} has been updated to: ${appRec.status}.`,
+      ];
+  }
+
+  const text = `${paragraphs.join('\n\n')}\n\n${details.map((d) => `${d.label}: ${d.value}`).join('\n')}\n\n— ${orgName}`;
+  const html = renderBrandedEmailHtml({ orgName, heading, paragraphs, details });
+  return { subject, text, html };
+}
+
+function buildApprenticeshipStageEmail(
+  orgName: string,
+  rec: {
+    id: string;
+    fullName: string;
+    programmeTitle: string;
+    accessCode: string;
+    status: string;
+    paymentStatus?: string;
+    startDate?: string;
+    mentorName?: string;
+    trainingModule?: string;
+    notes?: string;
+  },
+  extra?: { staffNumber?: string; loginEmail?: string; reason?: string }
+): { subject: string; text: string; html: string } {
+  const details: { label: string; value: string }[] = [
+    { label: 'Programme', value: rec.programmeTitle },
+    { label: 'Access Code', value: rec.accessCode },
+    { label: 'Application Status', value: rec.status.replace(/_/g, ' ').toUpperCase() },
+    { label: 'Payment Status', value: (rec.paymentStatus || 'unpaid').toUpperCase() },
+  ];
+  let subject = `Apprenticeship Update: ${rec.programmeTitle} — ${orgName}`;
+  let heading = 'Apprenticeship application update';
+  let paragraphs: string[] = [];
+
+  if (extra?.reason === 'payment_verified') {
+    subject = `Payment Verified: ${rec.programmeTitle} — ${orgName}`;
+    heading = 'Your application fee has been verified';
+    paragraphs = [
+      `Dear ${rec.fullName},`,
+      `Your application payment for the ${rec.programmeTitle} apprenticeship programme at ${orgName} has been verified.`,
+      `Keep your access code (${rec.accessCode}) safe to check your admission documents anytime.`,
+    ];
+  } else {
+    switch (rec.status) {
+      case 'pending':
+        subject = `Apprenticeship Application Received: ${rec.programmeTitle} — ${orgName}`;
+        heading = 'We received your apprenticeship application';
+        paragraphs = [
+          `Dear ${rec.fullName},`,
+          `Thank you for applying to the ${rec.programmeTitle} apprenticeship programme at ${orgName}.`,
+          `Please save your access code (${rec.accessCode}) — you can use it on our portal to track your status and print your admission documents. We will email you whenever your status updates.`,
+        ];
+        break;
+      case 'admitted':
+        subject = `Admission Offer: ${rec.programmeTitle} — ${orgName}`;
+        heading = 'Congratulations — You have been admitted!';
+        paragraphs = [
+          `Dear ${rec.fullName},`,
+          `Congratulations! You have been admitted to the ${rec.programmeTitle} apprenticeship programme at ${orgName}.`,
+          'Please visit our office or check the apprenticeship portal with your access code for your admission pack and orientation dates.',
+        ];
+        if (rec.startDate) details.push({ label: 'Start Date', value: rec.startDate });
+        break;
+      case 'in_training':
+        subject = `Training Enrolled: ${rec.programmeTitle} — ${orgName}`;
+        heading = 'Welcome to training!';
+        paragraphs = [
+          `Dear ${rec.fullName},`,
+          `You are now actively enrolled in the ${rec.programmeTitle} apprenticeship programme at ${orgName}.`,
+          extra?.loginEmail
+            ? 'Your apprentice portal login has been provisioned. Obtain your temporary password from HR or use Set Password with your registered email and phone.'
+            : 'We wish you a productive and rewarding training journey with us.',
+        ];
+        if (rec.startDate) details.push({ label: 'Start Date', value: rec.startDate });
+        if (rec.mentorName) details.push({ label: 'Assigned Mentor', value: rec.mentorName });
+        if (rec.trainingModule) details.push({ label: 'Current Module', value: rec.trainingModule });
+        if (extra?.staffNumber) details.push({ label: 'Apprentice ID', value: extra.staffNumber });
+        if (extra?.loginEmail) details.push({ label: 'Portal Login Email', value: extra.loginEmail });
+        break;
+      case 'waitlisted':
+        subject = `Waitlist Notice: ${rec.programmeTitle} — ${orgName}`;
+        heading = 'You are on our waitlist';
+        paragraphs = [
+          `Dear ${rec.fullName},`,
+          `Your application for the ${rec.programmeTitle} programme at ${orgName} has been placed on our waitlist. We will notify you immediately if a slot opens up.`,
+        ];
+        break;
+      case 'graduated':
+        subject = `Congratulations Graduate: ${rec.programmeTitle} — ${orgName}`;
+        heading = 'Congratulations on completing your apprenticeship!';
+        paragraphs = [
+          `Dear ${rec.fullName},`,
+          `Congratulations on successfully graduating from the ${rec.programmeTitle} apprenticeship programme at ${orgName}! We are proud of your progress and wish you every success.`,
+        ];
+        break;
+      case 'declined':
+        subject = `Apprenticeship Application Outcome: ${rec.programmeTitle} — ${orgName}`;
+        heading = 'Thank you for applying';
+        paragraphs = [
+          `Dear ${rec.fullName},`,
+          `Thank you for applying to the ${rec.programmeTitle} apprenticeship programme at ${orgName}. Unfortunately, we are unable to offer admission in this intake.`,
+        ];
+        break;
+      default:
+        paragraphs = [
+          `Dear ${rec.fullName},`,
+          `Your apprenticeship application for ${rec.programmeTitle} at ${orgName} has been updated to: ${rec.status}.`,
+        ];
+    }
+  }
+  if (rec.notes) details.push({ label: 'Notes', value: rec.notes });
+
+  const text = `${paragraphs.join('\n\n')}\n\n${details.map((d) => `${d.label}: ${d.value}`).join('\n')}\n\n— ${orgName}`;
+  const html = renderBrandedEmailHtml({ orgName, heading, paragraphs, details });
+  return { subject, text, html };
 }
 
 async function sendSmsViaGateway(
@@ -551,14 +1412,71 @@ async function startServer() {
   await hydrateFromSupabase();
   const app = express();
   app.set('trust proxy', 1);
-  app.use(
-    express.json({
-      limit: '2mb',
-      verify: (req, _res, buf) => {
-        (req as Request & { rawBody?: Buffer }).rawBody = buf;
-      },
-    })
-  );
+  const defaultJsonParser = express.json({
+    limit: '5mb',
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: Buffer }).rawBody = buf;
+    },
+  });
+  app.use((req, res, next) => {
+    if (req.path === '/api/workspace/system/restore-legacy' || req.path === '/api/workspace/restore') {
+      return next();
+    }
+    return defaultJsonParser(req, res, next);
+  });
+
+  function sanitizePassportPhoto(raw: unknown): string | undefined {
+    const s = String(raw || '').trim();
+    if (!s) return undefined;
+    if (s.length > 1_800_000) return undefined;
+    if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)) {
+      return s;
+    }
+    return undefined;
+  }
+
+  function sanitizeCvDataUrl(raw: unknown): string | undefined {
+    const s = String(raw || '').trim();
+    if (!s) return undefined;
+    if (s.length > 2_800_000) return undefined;
+    if (
+      /^data:(application\/pdf|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document|image\/(jpeg|jpg|png|webp));base64,[A-Za-z0-9+/=]+$/i.test(
+        s
+      )
+    ) {
+      return s;
+    }
+    return undefined;
+  }
+
+  function sanitizeAnswers(raw: unknown): Record<string, string> | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, 120)) {
+      const key = String(k).slice(0, 120).trim();
+      if (!key) continue;
+      out[key] = String(v ?? '').slice(0, 2000).trim();
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+
+  function sanitizeSnapshot(
+    raw: unknown
+  ): { section: string; prompt: string; answer: string }[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const list = raw
+      .slice(0, 120)
+      .map((item) => {
+        const o = (item || {}) as Record<string, unknown>;
+        return {
+          section: String(o.section || '').slice(0, 160).trim(),
+          prompt: String(o.prompt || '').slice(0, 300).trim(),
+          answer: String(o.answer || '').slice(0, 2000).trim(),
+        };
+      })
+      .filter((x) => x.prompt);
+    return list.length > 0 ? list : undefined;
+  }
 
   app.get('/manifest.webmanifest', (_req, res) => {
     res.type('application/manifest+json').json({
@@ -577,16 +1495,161 @@ async function startServer() {
     res.json({ ok: true, time: new Date().toISOString() });
   });
 
+  function normalizeExpiryDate(raw: unknown): string | undefined {
+    const s = String(raw ?? '').trim();
+    if (!s) return undefined;
+    const match = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+    return match ? match[1] : undefined;
+  }
+
+  function isPastExpiryDate(dateStr?: string | null): boolean {
+    const clean = normalizeExpiryDate(dateStr);
+    if (!clean) return false;
+    const todayYmd = new Date().toISOString().slice(0, 10);
+    return clean < todayYmd;
+  }
+
+  function sanitizeProfileAvatar(raw: unknown): string | undefined {
+    const val = String(raw || '').trim();
+    if (!val) return undefined;
+    if (val.startsWith('/assets/') && !val.includes('..') && val.length <= 400) {
+      return val;
+    }
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(val)) {
+      if (val.length > 2_800_000) return undefined; // ~2 MB binary limit
+      return val;
+    }
+    return undefined;
+  }
+
+  function provisionDefaultStaffLogin(
+    db: DatabaseState,
+    opts: {
+      fullName: string;
+      email?: string;
+      phone?: string;
+      staffNumber: string;
+      businessId: string;
+      branchId?: string | null;
+      existingUserId?: string | null;
+      avatarUrl?: string | null;
+    }
+  ) {
+    const safeAvatar = sanitizeProfileAvatar(opts.avatarUrl);
+
+    if (opts.existingUserId) {
+      const linked = db.users.find((u) => u.id === opts.existingUserId);
+      if (linked) {
+        if (safeAvatar && !linked.avatarUrl) linked.avatarUrl = safeAvatar;
+        return {
+          userId: linked.id,
+          defaultLogin: {
+            email: linked.email,
+            created: false,
+            role: linked.role,
+            note: 'Already linked to an existing system login.',
+          },
+        };
+      }
+    }
+
+    const rawEmail = String(opts.email || '').trim().toLowerCase();
+    const hasValidEmail = rawEmail.includes('@') && rawEmail.includes('.');
+    if (hasValidEmail) {
+      const existingByEmail = db.users.find((u) => u.email.toLowerCase() === rawEmail);
+      if (existingByEmail) {
+        if (!existingByEmail.active) existingByEmail.active = true;
+        if (safeAvatar && !existingByEmail.avatarUrl) existingByEmail.avatarUrl = safeAvatar;
+        return {
+          userId: existingByEmail.id,
+          defaultLogin: {
+            email: existingByEmail.email,
+            created: false,
+            role: existingByEmail.role,
+            note: 'Linked to existing account with this email address.',
+          },
+        };
+      }
+    }
+
+    const slug = opts.staffNumber.toLowerCase().replace(/[^a-z0-9]+/g, '') || `staff${Date.now()}`;
+    let loginEmail = hasValidEmail ? rawEmail : `${slug}@staff.ggap.local`;
+    let suffix = 1;
+    while (db.users.some((u) => u.email.toLowerCase() === loginEmail)) {
+      loginEmail = `${slug}${suffix}@staff.ggap.local`;
+      suffix += 1;
+    }
+
+    const temporaryPassword = `GG-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const staffUser: UserAccount = {
+      id: `usr-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      email: loginEmail,
+      passwordHash: hashPassword(temporaryPassword),
+      fullName: opts.fullName.trim().toUpperCase(),
+      phone: String(opts.phone || '').trim(),
+      role: 'staff',
+      businessId: opts.businessId || null,
+      branchId: opts.branchId || null,
+      departmentId: null,
+      active: true,
+      needsOnboarding: false,
+      payoutMethod: 'momo',
+      momoNetwork: 'MTN',
+      momoNumber: String(opts.phone || '').trim(),
+      bankName: '',
+      bankAccount: '',
+      bankAccountName: '',
+      region: 'Central',
+      district: '',
+      ghanaPostGps: '',
+      ...(safeAvatar ? { avatarUrl: safeAvatar } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    db.users.push(staffUser);
+    return {
+      userId: staffUser.id,
+      defaultLogin: {
+        email: staffUser.email,
+        temporaryPassword,
+        created: true,
+        role: staffUser.role,
+        note: 'Default staff login created. Share this one-time temporary password securely with the employee.',
+      },
+    };
+  }
+
   // ── Public Corporate Website API ───────────────────────────────────────
   app.get('/api/public/site', (_req, res) => {
     const db = getDb();
+    const activeBusinesses = db.businesses.filter((b) => b.status === 'active');
+    const existingConfigs = db.applicationFormConfigs || [];
+    const publicConfigs = activeBusinesses.flatMap((biz) =>
+      (['recruitment', 'apprenticeship'] as const).map((scope) => {
+        const found = existingConfigs.find((c) => c.businessId === biz.id && c.scope === scope);
+        return (
+          found || {
+            id: `cfg-${scope === 'recruitment' ? 'rec' : 'app'}-${biz.id}`,
+            businessId: biz.id,
+            scope,
+            isCustomised: false,
+            sections: getStandardFormSections(scope),
+            updatedAt: new Date().toISOString(),
+          }
+        );
+      })
+    );
     res.json({
       settings: db.settings,
-      businesses: db.businesses.filter((b) => b.status === 'active').map(sanitizeBusinessForClient),
+      businesses: activeBusinesses.map(sanitizeBusinessForClient),
       branches: db.branches.filter((b) => b.status === 'active'),
       boardMembers: db.boardMembers,
-      vacancies: db.vacancies.filter((v) => v.published),
-      apprenticeshipProgrammes: db.apprenticeshipProgrammes.filter((a) => a.published),
+      vacancies: db.vacancies.filter(
+        (v) => v.published && v.status !== 'closed' && !isPastExpiryDate(v.expiry_date || v.closingDate)
+      ),
+      apprenticeshipProgrammes: db.apprenticeshipProgrammes.filter(
+        (a) => a.published && a.status !== 'closed' && !isPastExpiryDate(a.expiry_date)
+      ),
+      applicationFormConfigs: publicConfigs,
     });
   });
 
@@ -612,65 +1675,653 @@ async function startServer() {
     res.status(201).json(record);
   });
 
-  app.post('/api/public/vacancies/:id/apply', (req, res) => {
+  app.post('/api/public/vacancies/:id/apply', async (req, res) => {
     const db = getDb();
-    const vacancy = db.vacancies.find((v) => v.id === req.params.id && v.published);
+    const vacancy = db.vacancies.find(
+      (v) => v.id === req.params.id && v.published && v.status !== 'closed'
+    );
     if (!vacancy) {
-      res.status(404).json({ error: 'Vacancy not found.' });
+      res.status(404).json({ error: 'Vacancy not found or closed.' });
       return;
     }
-    const { fullName, phone, email, qualifications, coverNote } = req.body as Record<string, string>;
-    if (!fullName?.trim() || !phone?.trim()) {
+    if (isPastExpiryDate(vacancy.expiry_date || vacancy.closingDate)) {
+      res.status(410).json({ error: 'This vacancy has passed its deadline and is no longer accepting applications.' });
+      return;
+    }
+    const b = (req.body || {}) as Record<string, unknown>;
+    const fullName = String(b.fullName || '').trim();
+    const phone = String(b.phone || '').trim();
+    if (!fullName || !phone) {
       res.status(400).json({ error: 'Full name and phone number are required.' });
+      return;
+    }
+    const passportPhotoUrl = sanitizePassportPhoto(b.passportPhotoUrl);
+    if (b.passportPhotoUrl && !passportPhotoUrl) {
+      res.status(400).json({ error: 'Passport photo must be a JPG, PNG, or WebP image under 1.5MB.' });
       return;
     }
     const appRecord = {
       id: `japp-${Date.now()}`,
       vacancyId: vacancy.id,
       vacancyTitle: vacancy.title,
-      fullName: fullName.trim(),
-      phone: phone.trim(),
-      email: (email || '').trim(),
-      qualifications: (qualifications || '').trim(),
-      coverNote: (coverNote || '').trim(),
+      fullName,
+      phone,
+      email: String(b.email || '').trim(),
+      qualifications: String(b.qualifications || '').trim(),
+      coverNote: String(b.coverNote || '').trim(),
+      residentialAddress: String(b.residentialAddress || '').trim() || undefined,
+      ssnitNumber: String(b.ssnitNumber || '').trim() || undefined,
+      intendedServiceLength: String(b.intendedServiceLength || '').trim() || undefined,
+      expectedSalary: b.expectedSalary ? Math.max(0, Number(b.expectedSalary) || 0) : undefined,
+      passportPhotoUrl,
+      cvFileName: String(b.cvFileName || '').slice(0, 180).trim() || undefined,
+      cvFileData: sanitizeCvDataUrl(b.cvFileData),
+      answers: sanitizeAnswers(b.answers),
+      questionSnapshot: sanitizeSnapshot(b.questionSnapshot),
+      source: 'Public Careers Portal',
+      reviewed: false,
       status: 'submitted' as const,
       submittedAt: new Date().toISOString(),
     };
     db.jobApplications.unshift(appRecord);
+    const vacBiz = db.businesses.find((biz) => biz.id === vacancy.businessId);
+    const orgName = vacBiz?.name || db.settings.groupName || "G'GAP";
+    let emailNotification: EmailNotificationLog | null = null;
+    if (appRecord.email) {
+      const mail = buildJobStageEmail(orgName, appRecord);
+      emailNotification = await sendApplicantProgressEmail(db, {
+        businessId: vacancy.businessId,
+        to: appRecord.email,
+        applicantName: appRecord.fullName,
+        scope: 'recruitment',
+        applicationId: appRecord.id,
+        stage: 'submitted',
+        ...mail,
+      });
+    }
     saveDb(db);
-    res.status(201).json(appRecord);
+    res.status(201).json({ ...appRecord, emailNotification });
   });
 
-  app.post('/api/public/apprenticeship/:id/apply', (req, res) => {
+  const VOUCHER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  function randomVoucherChars(length: number): string {
+    const bytes = crypto.randomBytes(length);
+    let out = '';
+    for (let i = 0; i < length; i += 1) {
+      out += VOUCHER_ALPHABET[bytes[i] % VOUCHER_ALPHABET.length];
+    }
+    return out;
+  }
+  function generateUniqueVoucherSerial(db: DatabaseState): string {
+    const list = db.apprenticeshipVouchers || [];
+    const year = new Date().getFullYear();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const candidate = `GGAP-${year}-${randomVoucherChars(6)}`;
+      if (!list.some((v) => v.serialNumber.toUpperCase() === candidate)) return candidate;
+    }
+    return `GGAP-${year}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  }
+  function generateVoucherPin(): string {
+    return `${randomVoucherChars(4)}-${randomVoucherChars(4)}-${randomVoucherChars(4)}`;
+  }
+  function normalizeVoucherCode(raw: unknown): string {
+    return String(raw || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+  }
+  function normalizePersonName(raw: unknown): string {
+    return String(raw || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLowerCase();
+  }
+  function normalizeContactPhone(raw: unknown): string {
+    const gh = normalizeGhanaPhone(String(raw || ''));
+    if (gh) return gh;
+    return String(raw || '').replace(/\D+/g, '');
+  }
+  function timingSafeCodeMatch(a: string, b: string): boolean {
+    if (!a || !b) return false;
+    const bufA = Buffer.from(a, 'utf8');
+    const bufB = Buffer.from(b, 'utf8');
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  }
+  function escapeSimpleHtml(raw: string): string {
+    return String(raw || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+  function isApprenticeshipFreeEntry(prog: { formPrice?: number; freeSlots?: number; freeSlotsUsed?: number }): boolean {
+    const price = Number(prog.formPrice || 0);
+    if (price <= 0) return true;
+    const usedSoFar = Number(prog.freeSlotsUsed || 0);
+    const totalFree = Number(prog.freeSlots || 0);
+    return usedSoFar < totalFree;
+  }
+  function findVoucherForProgramme(
+    db: DatabaseState,
+    programmeId: string,
+    serialRaw: unknown,
+    pinRaw: unknown
+  ): { ok: true; voucher: ApprenticeshipFormVoucher } | { ok: false; status: number; error: string } {
+    const normSerial = normalizeVoucherCode(serialRaw);
+    const normPin = normalizeVoucherCode(pinRaw);
+    if (!normSerial || !normPin) {
+      return { ok: false, status: 403, error: 'Please enter both your Serial Number and PIN code to access this form.' };
+    }
+    const list = db.apprenticeshipVouchers || [];
+    const bySerial = list.find((v) => normalizeVoucherCode(v.serialNumber) === normSerial);
+    if (!bySerial || !timingSafeCodeMatch(normalizeVoucherCode(bySerial.pinCode), normPin)) {
+      return { ok: false, status: 403, error: 'Invalid Serial Number or PIN code. Please check your purchase confirmation and try again.' };
+    }
+    if (bySerial.programmeId !== programmeId) {
+      return {
+        ok: false,
+        status: 403,
+        error: `This Serial Number & PIN was issued for "${bySerial.programmeTitle}", not this training programme.`,
+      };
+    }
+    if (bySerial.status === 'used') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'This Serial Number & PIN has already been used to submit an application. Each code can only be used once.',
+      };
+    }
+    return { ok: true, voucher: bySerial };
+  }
+  async function emailVoucherCredentials(
+    db: DatabaseState,
+    orgName: string,
+    voucher: ApprenticeshipFormVoucher,
+    formUrl: string
+  ): Promise<boolean> {
+    if (!voucher.buyerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(voucher.buyerEmail)) return false;
+    const safeOrg = escapeSimpleHtml(orgName);
+    const safeBuyer = escapeSimpleHtml(voucher.buyerName);
+    const safeProg = escapeSimpleHtml(voucher.programmeTitle);
+    const safeSerial = escapeSimpleHtml(voucher.serialNumber);
+    const safePin = escapeSimpleHtml(voucher.pinCode);
+    const safeUrl = escapeSimpleHtml(formUrl);
+    const subject = `Your Form Serial Number & PIN — ${voucher.programmeTitle} (${orgName})`;
+    const text = [
+      `Hello ${voucher.buyerName},`,
+      '',
+      `Thank you for purchasing the training programme application form for ${voucher.programmeTitle} at ${orgName}.`,
+      '',
+      `Serial Number: ${voucher.serialNumber}`,
+      `PIN Code: ${voucher.pinCode}`,
+      `Amount Paid: ${voucher.currency} ${Number(voucher.amount || 0).toFixed(2)}`,
+      voucher.paymentReference ? `Payment Ref: ${voucher.paymentReference}` : '',
+      '',
+      'Keep these codes confidential. Each Serial Number & PIN can only be used once to unlock and submit your application form.',
+      `Open form: ${formUrl}`,
+      '',
+      `Regards,`,
+      orgName,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const html = `
+      <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#111815;border:1px solid #dce4df;border-radius:12px;overflow:hidden;">
+        <div style="background:#0b5d36;color:#ffffff;padding:18px 24px;">
+          <div style="font-size:11px;letter-spacing:0.12em;text-transform:uppercase;opacity:0.9;">${safeOrg}</div>
+          <h2 style="margin:6px 0 0;font-size:20px;">Training Form Access Codes</h2>
+        </div>
+        <div style="padding:24px;line-height:1.6;">
+          <p style="margin-top:0;">Hello <strong>${safeBuyer}</strong>,</p>
+          <p>Your payment for the <strong>${safeProg}</strong> application form has been confirmed. Use the Serial Number and PIN code below to unlock and submit your application form:</p>
+          <div style="background:#eaf2ec;border:1px solid #b9d4c4;border-radius:10px;padding:16px 20px;margin:18px 0;">
+            <div style="font-size:12px;color:#36413b;text-transform:uppercase;letter-spacing:0.08em;">Serial Number</div>
+            <div style="font-family:monospace;font-size:22px;font-weight:700;color:#0b5d36;letter-spacing:0.06em;margin-bottom:12px;">${safeSerial}</div>
+            <div style="font-size:12px;color:#36413b;text-transform:uppercase;letter-spacing:0.08em;">PIN Code</div>
+            <div style="font-family:monospace;font-size:22px;font-weight:700;color:#0b5d36;letter-spacing:0.06em;">${safePin}</div>
+          </div>
+          <p style="font-size:13px;color:#4a5750;">Keep these codes private. They are valid for one application submission only.</p>
+          <p style="margin:20px 0 8px;">
+            <a href="${safeUrl}" style="display:inline-block;background:#0b5d36;color:#ffffff;text-decoration:none;font-weight:600;padding:11px 20px;border-radius:8px;">Open Application Form</a>
+          </p>
+        </div>
+      </div>
+    `;
+    const log = await sendTransactionalEmail(db, {
+      businessId: voucher.businessId,
+      to: voucher.buyerEmail,
+      recipientName: voucher.buyerName,
+      scope: 'apprenticeship',
+      stage: 'voucher_issued',
+      subject,
+      text,
+      html,
+      sensitive: true,
+      redactedPreview: `Issued training form voucher ${voucher.serialNumber} for ${voucher.programmeTitle} (PIN redacted).`,
+    });
+    return log?.status === 'sent';
+  }
+  async function smsVoucherCredentials(
+    biz: Business | undefined,
+    orgName: string,
+    voucher: ApprenticeshipFormVoucher
+  ): Promise<{ sent: boolean; detail: string }> {
+    if (!biz || !voucher.buyerPhone) {
+      return { sent: false, detail: 'Missing phone number or business record.' };
+    }
+    const enabled = biz.smsSettings?.enabled !== false;
+    const hasKey = Boolean(String(biz.smsSettings?.apiKey || '').trim());
+    if (!enabled || !hasKey) {
+      return { sent: false, detail: 'Business SMS gateway is not enabled yet.' };
+    }
+    const senderTag = String(biz.smsSettings?.senderId || 'GGAP').trim().slice(0, 11);
+    const smsBody = `[${senderTag}] ${orgName}: Payment confirmed for ${voucher.programmeTitle}. Serial: ${voucher.serialNumber} | PIN: ${voucher.pinCode}. Locked to ${voucher.buyerName} (${voucher.buyerPhone}). Valid for 1 submission.`;
+    try {
+      const result = await sendSmsViaGateway(biz, voucher.buyerPhone, smsBody);
+      return { sent: result.ok, detail: result.detail };
+    } catch (err) {
+      return { sent: false, detail: (err as Error).message };
+    }
+  }
+
+  app.post('/api/public/apprenticeship/:id/voucher/initialize', async (req, res) => {
     const db = getDb();
-    const prog = db.apprenticeshipProgrammes.find((p) => p.id === req.params.id && p.published);
+    const prog = db.apprenticeshipProgrammes.find(
+      (p) => p.id === req.params.id && p.published && p.status !== 'closed'
+    );
     if (!prog) {
-      res.status(404).json({ error: 'Programme not found.' });
+      res.status(404).json({ error: 'Training programme not found or closed.' });
       return;
     }
-    const { fullName, phone, email, guardianPhone, address } = req.body as Record<string, string>;
-    if (!fullName?.trim() || !phone?.trim()) {
+    if (isPastExpiryDate(prog.expiry_date)) {
+      res.status(410).json({ error: 'This training programme has passed its deadline and is no longer accepting applications.' });
+      return;
+    }
+    if (Number(prog.formPrice || 0) <= 0) {
+      res.status(400).json({ error: 'This training programme is free — no Serial Number or PIN purchase is needed.' });
+      return;
+    }
+    const biz = db.businesses.find((b) => b.id === prog.businessId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    const secret = String(biz.paymentSettings?.paystackSecretKey || '').trim();
+    if (!biz.paymentSettings?.paystackEnabled || !secret) {
+      res.status(400).json({
+        error: 'Paystack online checkout is not yet enabled for this business. Please contact the office to purchase a Serial Number & PIN code.',
+      });
+      return;
+    }
+    const buyerName = String(req.body?.buyerName || '').trim().slice(0, 140);
+    const buyerPhone = String(req.body?.buyerPhone || '').trim().slice(0, 40);
+    const buyerEmail = String(req.body?.buyerEmail || '').trim().toLowerCase().slice(0, 160);
+    if (!buyerName || !buyerPhone) {
+      res.status(400).json({ error: 'Full name and contact phone number are required to purchase a Serial Number & PIN.' });
+      return;
+    }
+    if (buyerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(buyerEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address or leave it blank.' });
+    return;
+    }
+    const paystackEmail =
+      buyerEmail ||
+      (biz.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(biz.email.trim())
+        ? biz.email.trim().toLowerCase()
+        : 'payments@ggap-buz.app');
+
+    const baseAmount = Math.max(0, Math.round(Number(prog.formPrice || 0) * 100) / 100);
+    const { serviceCharge, totalPayable } = computeServiceCharge(baseAmount, biz);
+    const currency = biz.currency || 'GHS';
+    const reference = `GGAP-VCH-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const baseUrl = getPaymentBaseUrl(biz, req);
+    const defaultCallback = `${baseUrl}/apprenticeship/buy-pin?programme=${encodeURIComponent(prog.id)}&voucherVerify=1`;
+    const callbackUrl = sanitizeHttpUrl(req.body?.callbackUrl) || defaultCallback;
+
+    try {
+      const resp = await fetch('https://api.paystack.co/transaction/initialize', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${secret}`,
+        },
+        body: JSON.stringify({
+          email: paystackEmail,
+          amount: Math.round(totalPayable * 100),
+          currency,
+          reference,
+          callback_url: callbackUrl,
+          metadata: {
+            kind: 'apprenticeship_voucher',
+            programmeId: prog.id,
+            programmeTitle: prog.title,
+            businessId: biz.id,
+            buyerName,
+            buyerPhone,
+            buyerEmail,
+            baseAmount,
+            serviceCharge,
+          },
+        }),
+        signal: AbortSignal.timeout(9000),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        status?: boolean;
+        message?: string;
+        data?: { authorization_url?: string; access_code?: string; reference?: string };
+      };
+      if (!resp.ok || !json.status || !json.data?.authorization_url) {
+        res.status(502).json({
+          error: json.message || 'Paystack could not initialize checkout. Please check Paystack settings or try again.',
+        });
+        return;
+      }
+      res.json({
+        authorizationUrl: json.data.authorization_url,
+        accessCode: json.data.access_code || '',
+        reference: json.data.reference || reference,
+        baseAmount,
+        serviceCharge,
+        totalCharged: totalPayable,
+        currency,
+      });
+    } catch (err) {
+      res.status(502).json({ error: `Paystack connection failed: ${(err as Error).message}` });
+    }
+  });
+
+  app.post('/api/public/apprenticeship/:id/voucher/verify', async (req, res) => {
+    const db = getDb();
+    if (!db.apprenticeshipVouchers) db.apprenticeshipVouchers = [];
+    const prog = db.apprenticeshipProgrammes.find((p) => p.id === req.params.id);
+    if (!prog) {
+      res.status(404).json({ error: 'Training programme not found.' });
+      return;
+    }
+    const reference = String(req.body?.reference || req.query.reference || '').trim();
+    if (!reference) {
+      res.status(400).json({ error: 'Payment reference is required.' });
+      return;
+    }
+
+    // Idempotent: if a voucher was already issued for this exact Paystack reference, return it
+    const existing = db.apprenticeshipVouchers.find(
+      (v) => v.programmeId === prog.id && v.paymentReference === reference
+    );
+    if (existing) {
+      res.json({
+        verified: true,
+        smsSent: Boolean(existing.smsSent),
+        voucher: {
+          serialNumber: existing.serialNumber,
+          pinCode: existing.pinCode,
+          buyerName: existing.buyerName,
+          buyerPhone: existing.buyerPhone,
+          buyerEmail: existing.buyerEmail,
+          amount: existing.amount,
+          currency: existing.currency,
+          programmeTitle: existing.programmeTitle,
+          paymentReference: existing.paymentReference,
+          status: existing.status,
+        },
+      });
+      return;
+    }
+
+    // Prevent cross-programme replay of a reference already used on another programme
+    const usedElsewhere = db.apprenticeshipVouchers.find((v) => v.paymentReference === reference);
+    if (usedElsewhere) {
+      res.status(409).json({ error: 'This payment reference has already been redeemed for another programme.' });
+      return;
+    }
+
+    const biz = db.businesses.find((b) => b.id === prog.businessId);
+    const secret = String(biz?.paymentSettings?.paystackSecretKey || '').trim();
+    if (!biz || !secret) {
+      res.status(400).json({ error: 'Paystack secret key is not configured for this business.' });
+      return;
+    }
+
+    try {
+      const resp = await fetch(
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+        {
+          headers: { Authorization: `Bearer ${secret}` },
+          signal: AbortSignal.timeout(9000),
+        }
+      );
+      const json = (await resp.json().catch(() => ({}))) as {
+        status?: boolean;
+        message?: string;
+        data?: {
+          status?: string;
+          amount?: number;
+          currency?: string;
+          customer?: { email?: string };
+          metadata?: {
+            kind?: string;
+            programmeId?: string;
+            buyerName?: string;
+            buyerPhone?: string;
+            buyerEmail?: string;
+            baseAmount?: number;
+          };
+        };
+      };
+      if (!resp.ok || !json.status || json.data?.status !== 'success') {
+        res.status(400).json({
+          error: json.message || `Payment is not confirmed yet (status: ${json.data?.status || 'unverified'}).`,
+        });
+        return;
+      }
+      const meta = json.data.metadata || {};
+      if (meta.programmeId && meta.programmeId !== prog.id) {
+        res.status(403).json({ error: 'This payment reference does not belong to this training programme.' });
+        return;
+      }
+      const paidPesewas = Number(json.data.amount || 0);
+      const expectedBase = Math.max(0, Math.round(Number(prog.formPrice || 0) * 100));
+      if (paidPesewas < expectedBase) {
+        res.status(400).json({ error: 'Verified payment amount is less than the required form fee.' });
+        return;
+      }
+
+      const voucher: ApprenticeshipFormVoucher = {
+        id: `vch-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        businessId: prog.businessId,
+        programmeId: prog.id,
+        programmeTitle: prog.title,
+        serialNumber: generateUniqueVoucherSerial(db),
+        pinCode: generateVoucherPin(),
+        buyerName: String(meta.buyerName || 'Applicant').trim(),
+        buyerPhone: String(meta.buyerPhone || '').trim(),
+        buyerEmail: String(meta.buyerEmail || '').trim().toLowerCase(),
+        amount: Math.round((paidPesewas / 100) * 100) / 100,
+        currency: json.data.currency || biz.currency || 'GHS',
+        source: 'paystack',
+        paymentReference: reference,
+        status: 'unused',
+        createdAt: new Date().toISOString(),
+      };
+      db.apprenticeshipVouchers.unshift(voucher);
+
+      const baseUrl = getPaymentBaseUrl(biz, req);
+      const formUrl = `${baseUrl}/apprenticeship?programme=${encodeURIComponent(prog.id)}`;
+      const orgName = biz.name || db.settings.groupName || "G'GAP";
+      const [emailSent, smsResult] = await Promise.all([
+        emailVoucherCredentials(db, orgName, voucher, formUrl),
+        smsVoucherCredentials(biz, orgName, voucher),
+      ]);
+      voucher.smsSent = smsResult.sent;
+      saveDb(db);
+      res.status(201).json({
+        verified: true,
+        emailSent,
+        smsSent: smsResult.sent,
+        smsDetail: smsResult.detail,
+        voucher: {
+          serialNumber: voucher.serialNumber,
+          pinCode: voucher.pinCode,
+          buyerName: voucher.buyerName,
+          buyerPhone: voucher.buyerPhone,
+          buyerEmail: voucher.buyerEmail,
+          amount: voucher.amount,
+          currency: voucher.currency,
+          programmeTitle: voucher.programmeTitle,
+          paymentReference: voucher.paymentReference,
+          status: voucher.status,
+        },
+      });
+    } catch (err) {
+      res.status(502).json({ error: `Paystack verification error: ${(err as Error).message}` });
+    }
+  });
+
+  app.post('/api/public/apprenticeship/:id/voucher/validate', (req, res) => {
+    const db = getDb();
+    const prog = db.apprenticeshipProgrammes.find(
+      (p) => p.id === req.params.id && p.published && p.status !== 'closed'
+    );
+    if (!prog) {
+      res.status(404).json({ error: 'Training programme not found or closed.' });
+      return;
+    }
+    if (isPastExpiryDate(prog.expiry_date)) {
+      res.status(410).json({ error: 'This training programme has passed its deadline and is no longer accepting applications.' });
+      return;
+    }
+    const check = findVoucherForProgramme(db, prog.id, req.body?.serialNumber, req.body?.pinCode);
+    if (!check.ok) {
+      res.status(check.status).json({ error: check.error });
+      return;
+    }
+    res.json({
+      valid: true,
+      voucher: {
+        serialNumber: check.voucher.serialNumber,
+        buyerName: check.voucher.buyerName,
+        buyerPhone: check.voucher.buyerPhone,
+        buyerEmail: check.voucher.buyerEmail,
+        programmeTitle: check.voucher.programmeTitle,
+      },
+    });
+  });
+
+  app.post('/api/public/apprenticeship/:id/apply', async (req, res) => {
+    const db = getDb();
+    if (!db.apprenticeshipVouchers) db.apprenticeshipVouchers = [];
+    const prog = db.apprenticeshipProgrammes.find(
+      (p) => p.id === req.params.id && p.published && p.status !== 'closed'
+    );
+    if (!prog) {
+      res.status(404).json({ error: 'Programme not found or closed.' });
+      return;
+    }
+    if (isPastExpiryDate(prog.expiry_date)) {
+      res.status(410).json({ error: 'This apprenticeship programme has passed its deadline and is no longer accepting applications.' });
+      return;
+    }
+    const b = (req.body || {}) as Record<string, unknown>;
+    const usedSoFar = prog.freeSlotsUsed || 0;
+    const isFreeFormPrice = Number(prog.formPrice || 0) <= 0;
+    const claimedFreeSlot = !isFreeFormPrice && usedSoFar < (prog.freeSlots || 0);
+    const isFreeEntry = isFreeFormPrice || claimedFreeSlot;
+
+    let redeemedVoucher: ApprenticeshipFormVoucher | null = null;
+    if (!isFreeEntry) {
+      const check = findVoucherForProgramme(db, prog.id, b.serialNumber, b.pinCode);
+      if (!check.ok) {
+        res.status(check.status).json({ error: check.error });
+        return;
+      }
+      redeemedVoucher = check.voucher;
+    }
+
+    const fullName = String(b.fullName || '').trim();
+    const phone = String(b.phone || '').trim();
+    if (!fullName || !phone) {
       res.status(400).json({ error: 'Applicant name and phone number are required.' });
       return;
     }
-    const accessCode = `GGAP-${Math.floor(100000 + Math.random() * 900000)}`;
-    if (prog.freeSlots > 0) prog.freeSlots -= 1;
+    if (redeemedVoucher) {
+      if (
+        redeemedVoucher.buyerName &&
+        normalizePersonName(fullName) !== normalizePersonName(redeemedVoucher.buyerName)
+      ) {
+        res.status(403).json({
+          error: `This Serial Number & PIN was purchased for ${redeemedVoucher.buyerName} and cannot be used under a different name.`,
+        });
+        return;
+      }
+      if (
+        redeemedVoucher.buyerPhone &&
+        normalizeContactPhone(phone) !== normalizeContactPhone(redeemedVoucher.buyerPhone)
+      ) {
+        res.status(403).json({
+          error: `This Serial Number & PIN is linked to contact ${redeemedVoucher.buyerPhone} and cannot be used with a different phone number.`,
+        });
+        return;
+      }
+    }
+    const passportPhotoUrl = sanitizePassportPhoto(b.passportPhotoUrl);
+    if (b.passportPhotoUrl && !passportPhotoUrl) {
+      res.status(400).json({ error: 'Passport photo must be a JPG, PNG, or WebP image under 1.5MB.' });
+      return;
+    }
+    const accessCode = `GGAP-${crypto.randomInt(100000, 1000000)}`;
+    if (claimedFreeSlot) {
+      prog.freeSlotsUsed = usedSoFar + 1;
+    }
+    const nowIso = new Date().toISOString();
     const record = {
       id: `aapp-${Date.now()}`,
       programmeId: prog.id,
       programmeTitle: prog.title,
       accessCode,
-      fullName: fullName.trim(),
-      phone: phone.trim(),
-      email: (email || '').trim(),
-      guardianPhone: (guardianPhone || '').trim(),
-      address: (address || '').trim(),
+      fullName,
+      phone,
+      email: String(b.email || '').trim(),
+      guardianPhone: String(b.guardianPhone || '').trim(),
+      address: String(b.address || '').trim(),
+      lastSchoolAttended: String(b.lastSchoolAttended || '').trim() || undefined,
+      deliveryChoice: String(b.deliveryChoice || 'WhatsApp / Email & Print').trim() || undefined,
+      passportPhotoUrl,
+      documentFileName: String(b.documentFileName || '').slice(0, 180).trim() || undefined,
+      answers: sanitizeAnswers(b.answers),
+      questionSnapshot: sanitizeSnapshot(b.questionSnapshot),
+      paymentStatus: isFreeEntry ? ('voucher' as const) : ('verified' as const),
+      paymentAmount: isFreeEntry ? 0 : redeemedVoucher?.amount ?? (prog.formPrice || 0),
+      paymentRef: redeemedVoucher?.paymentReference || undefined,
+      voucherSerial: redeemedVoucher?.serialNumber || undefined,
+      paidAt: redeemedVoucher ? redeemedVoucher.createdAt : undefined,
       status: 'pending' as const,
-      submittedAt: new Date().toISOString(),
+      submittedAt: nowIso,
     };
+    if (redeemedVoucher) {
+      redeemedVoucher.status = 'used';
+      redeemedVoucher.usedAt = nowIso;
+      redeemedVoucher.usedByApplicationId = record.id;
+      redeemedVoucher.usedByName = fullName;
+    }
     db.apprenticeshipApplications.unshift(record);
+    const progBiz = db.businesses.find((biz) => biz.id === prog.businessId);
+    const orgName = progBiz?.name || db.settings.groupName || "G'GAP";
+    let emailNotification: EmailNotificationLog | null = null;
+    if (record.email) {
+      const mail = buildApprenticeshipStageEmail(orgName, record);
+      emailNotification = await sendApplicantProgressEmail(db, {
+        businessId: prog.businessId,
+        to: record.email,
+        applicantName: record.fullName,
+        scope: 'apprenticeship',
+        applicationId: record.id,
+        stage: 'pending',
+        ...mail,
+      });
+    }
     saveDb(db);
-    res.status(201).json(record);
+    res.status(201).json({ ...record, emailNotification });
   });
 
   app.get('/api/public/apprenticeship/lookup/:code', (req, res) => {
@@ -696,61 +2347,22 @@ async function startServer() {
       return;
     }
     const programme = db.apprenticeshipProgrammes.find((p) => p.id === found.programmeId);
-    res.json({ application: found, programme, settings: db.settings });
+    const biz = programme ? db.businesses.find((b) => b.id === programme.businessId) : undefined;
+    res.json({
+      application: found,
+      programme,
+      business: biz ? sanitizeBusinessForClient(biz) : undefined,
+      settings: db.settings,
+    });
   });
 
-  app.get('/api/public/prices/:businessId', (req, res) => {
-    const db = getDb();
-    const biz = db.businesses.find((b) => b.id === req.params.businessId && b.status === 'active');
-    if (!biz) {
-      res.status(404).json({ error: 'Business price list not found.' });
-      return;
-    }
-    const items = db.items.filter((i) => i.businessId === biz.id && i.status === 'active');
-    res.json({ business: sanitizeBusinessForClient(biz), items });
+  // Public price list removed from public view
+  app.get('/api/public/prices/:businessId', (_req, res) => {
+    res.status(404).json({ error: 'Public price list is not available. Please contact us for a quotation.' });
   });
 
-  app.post('/api/public/prices/:businessId/request', (req, res) => {
-    const db = getDb();
-    const biz = db.businesses.find((b) => b.id === req.params.businessId);
-    if (!biz) {
-      res.status(404).json({ error: 'Business not found.' });
-      return;
-    }
-    const { customerName, customerPhone, customerEmail, notes, lines } = req.body as {
-      customerName?: string;
-      customerPhone?: string;
-      customerEmail?: string;
-      notes?: string;
-      lines?: { itemId: string | null; description: string; quantity: number; unitPrice: number }[];
-    };
-    if (!customerName?.trim() || !customerPhone?.trim() || !lines?.length) {
-      res.status(400).json({ error: 'Your name, phone number, and at least one item are required.' });
-      return;
-    }
-    const cleanLines = lines.map((l) => ({
-      itemId: l.itemId || null,
-      description: l.description,
-      quantity: Math.max(1, Number(l.quantity || 1)),
-      unitPrice: Number(l.unitPrice || 0),
-      total: Math.max(1, Number(l.quantity || 1)) * Number(l.unitPrice || 0),
-    }));
-    const total = cleanLines.reduce((s, l) => s + l.total, 0);
-    const reqRecord = {
-      id: `ireq-${Date.now()}`,
-      businessId: biz.id,
-      customerName: customerName.trim(),
-      customerPhone: customerPhone.trim(),
-      customerEmail: (customerEmail || '').trim(),
-      lines: cleanLines,
-      total,
-      notes: (notes || '').trim(),
-      status: 'pending' as const,
-      createdAt: new Date().toISOString(),
-    };
-    db.invoiceRequests.unshift(reqRecord);
-    saveDb(db);
-    res.status(201).json(reqRecord);
+  app.post('/api/public/prices/:businessId/request', (_req, res) => {
+    res.status(404).json({ error: 'Public price list requests are disabled. Please contact us directly.' });
   });
 
   function applyPublicInvoiceSettlement(
@@ -837,6 +2449,32 @@ async function startServer() {
       const smsBody = `[${biz.smsSettings!.senderId || 'GGAP'}] Receipt ${payment.receiptNumber} CONFIRMED (${biz.currency} ${settledAmount.toFixed(2)} for ${inv.invoiceNumber}, ${statusText}). Download receipt: ${receiptDownloadUrl} | Rate our service: ${reviewUrl}`;
       void sendSmsViaGateway(biz, cust.phone, smsBody);
     }
+    if (cust?.email) {
+      const mail = buildPaymentReceiptEmail({
+        orgName: biz?.name || db.settings.groupName || "G'GAP Group",
+        currency: biz?.currency || 'GHS',
+        customerName: payment.customerName,
+        receiptNumber: payment.receiptNumber,
+        invoiceNumber: inv.invoiceNumber,
+        amount: settledAmount,
+        remaining: Math.max(0, inv.total - inv.paidAmount),
+        status: inv.status,
+        method: payment.method,
+        receiptUrl,
+        reviewUrl,
+      });
+      void sendTransactionalEmail(db, {
+        businessId: inv.businessId,
+        to: cust.email,
+        recipientName: payment.customerName,
+        scope: 'payment',
+        applicationId: payment.id,
+        stage: inv.status === 'paid' ? 'payment_paid' : 'payment_partial',
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+      }).then(() => saveDb(db));
+    }
     saveDb(db);
     broadcastWorkspaceEvent(db, inv.businessId, 'payment:recorded', {
       paymentId: payment.id,
@@ -875,50 +2513,9 @@ async function startServer() {
     });
   });
 
-  app.post('/api/public/invoice/:id/pay', (req, res) => {
-    const db = getDb();
-    const inv = db.invoices.find((i) => i.id === req.params.id);
-    if (!inv) {
-      res.status(404).json({ error: 'Invoice not found.' });
-      return;
-    }
-    const biz = db.businesses.find((b) => b.id === inv.businessId);
-    if (biz?.paymentSettings?.acceptPaymentLinks === false) {
-      res.status(403).json({ error: 'Online payments through links are currently paused for this business.' });
-      return;
-    }
-    const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
-    const baseAmount = Math.min(balance, Math.max(0, Number(req.body.amount || balance)));
-    if (baseAmount <= 0) {
-      res.status(400).json({ error: 'This invoice is already settled or amount is invalid.' });
-      return;
-    }
-    const rawMethod = String(req.body.method || 'mobile_money').trim();
-    const method: 'mobile_money' | 'bank_transfer' | 'card' =
-      rawMethod === 'bank_transfer' ? 'bank_transfer' : rawMethod === 'card' ? 'card' : 'mobile_money';
-    const { serviceCharge } = computeServiceCharge(baseAmount, biz);
-    const defaultPrefix = method === 'bank_transfer' ? 'BANK' : method === 'card' ? 'CARD' : 'MOMO';
-    const settled = applyPublicInvoiceSettlement(db, inv, {
-      baseAmount,
-      serviceCharge,
-      method,
-      reference: String(req.body.reference || '').trim() || `${defaultPrefix}-${Date.now().toString().slice(-6)}`,
-      payerName: req.body.payerName ? String(req.body.payerName) : undefined,
-      notes:
-        method === 'bank_transfer'
-          ? `Online Bank Transfer (${req.body.bankName || biz?.paymentSettings?.bankName || 'Bank'} ${req.body.payerName || ''})`.trim()
-          : `Public MoMo checkout (${req.body.network || 'MTN MoMo'} ${req.body.phone || ''})`.trim(),
-      source: method === 'bank_transfer' ? 'online_bank_transfer' : 'online_momo',
-      req,
-    });
-    res.status(201).json({
-      payment: settled.payment,
-      invoice: inv,
-      serviceCharge,
-      receiptUrl: settled.receiptUrl,
-      receiptDownloadUrl: settled.receiptDownloadUrl,
-      reviewUrl: settled.reviewUrl,
-      smsSent: settled.smsSent,
+  app.post('/api/public/invoice/:id/pay', (_req, res) => {
+    res.status(400).json({
+      error: 'Direct checkout is disabled. Online checkout payments must be completed exclusively via Paystack.',
     });
   });
 
@@ -1189,15 +2786,25 @@ async function startServer() {
       res.status(404).json({ error: 'QR payment link not found.' });
       return;
     }
-    const lookup = String(req.query.lookup || '').trim().toLowerCase();
-    const openInvoices = db.invoices
-      .filter((i) => i.businessId === counterBiz.id && i.status !== 'draft' && i.total - i.paidAmount > 0)
-      .filter((i) => {
-        if (!lookup) return true;
-        const cust = db.customers.find((c) => c.id === i.customerId);
-        return `${i.invoiceNumber} ${i.customerName} ${cust?.phone || ''}`.toLowerCase().includes(lookup);
-      })
-      .slice(0, 15)
+    const lookup = String(req.query.invoiceNumber || req.query.lookup || '').trim().toLowerCase();
+    const matchedOpen = lookup
+      ? db.invoices
+          .filter((i) => i.businessId === counterBiz.id && i.status !== 'draft')
+          .filter((i) => {
+            const cust = db.customers.find((c) => c.id === i.customerId);
+            return (
+              i.invoiceNumber.toLowerCase() === lookup ||
+              i.invoiceNumber.toLowerCase().includes(lookup) ||
+              (lookup.length >= 4 && `${i.customerName} ${cust?.phone || ''}`.toLowerCase().includes(lookup))
+            );
+          })
+      : [];
+    const exactInv = lookup
+      ? matchedOpen.find((i) => i.invoiceNumber.toLowerCase() === lookup) || (matchedOpen.length === 1 ? matchedOpen[0] : undefined)
+      : undefined;
+    const openInvoices = matchedOpen
+      .filter((i) => i.total - i.paidAmount > 0)
+      .slice(0, 10)
       .map((i) => ({
         id: i.id,
         invoiceNumber: i.invoiceNumber,
@@ -1210,11 +2817,14 @@ async function startServer() {
         status: i.status,
         reviewToken: i.reviewToken,
       }));
+    const exactCust = exactInv ? db.customers.find((c) => c.id === exactInv.customerId) : undefined;
     res.json({
       mode: 'counter' as const,
       business: sanitizeBusinessForClient(counterBiz),
+      invoice: exactInv,
+      customerPhone: exactCust?.phone || '',
       openInvoices,
-      payable: openInvoices.length > 0,
+      payable: exactInv ? exactInv.total - exactInv.paidAmount > 0 : openInvoices.length > 0,
       acceptPaymentLinks: counterBiz.paymentSettings?.acceptPaymentLinks !== false,
       paystackReady: Boolean(
         counterBiz.paymentSettings?.paystackEnabled && counterBiz.paymentSettings?.paystackSecretKey
@@ -1222,63 +2832,9 @@ async function startServer() {
     });
   });
 
-  app.post('/api/public/qr-pay/:token/pay', (req, res) => {
-    const db = getDb();
-    const token = req.params.token.trim().toLowerCase();
-    let inv = db.invoices.find(
-      (i) => (i.qrToken || '').toLowerCase() === token || i.id.toLowerCase() === token || i.invoiceNumber.toLowerCase() === token
-    );
-    if (!inv && req.body?.invoiceId) {
-      const counterBiz = db.businesses.find(
-        (b) =>
-          (b.paymentSettings?.counterQrToken || '').toLowerCase() === token ||
-          b.id.toLowerCase() === token
-      );
-      if (counterBiz) {
-        inv = db.invoices.find((i) => i.id === req.body.invoiceId && i.businessId === counterBiz.id);
-      }
-    }
-    if (!inv) {
-      res.status(404).json({ error: 'Could not find your bill.' });
-      return;
-    }
-    const biz = db.businesses.find((b) => b.id === inv.businessId);
-    if (biz?.paymentSettings?.acceptPaymentLinks === false) {
-      res.status(403).json({ error: 'Online payments through links are currently paused for this business.' });
-      return;
-    }
-    const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
-    const baseAmount = Math.min(balance, Math.max(0, Number(req.body.amount || balance)));
-    if (baseAmount <= 0) {
-      res.status(400).json({ error: 'Bill is already settled.' });
-      return;
-    }
-    const rawMethod = String(req.body.method || 'mobile_money').trim();
-    const method: 'mobile_money' | 'bank_transfer' | 'card' =
-      rawMethod === 'bank_transfer' ? 'bank_transfer' : rawMethod === 'card' ? 'card' : 'mobile_money';
-    const defaultPrefix = method === 'bank_transfer' ? 'QRBANK' : 'QR';
-    const { serviceCharge } = computeServiceCharge(baseAmount, biz);
-    const settled = applyPublicInvoiceSettlement(db, inv, {
-      baseAmount,
-      serviceCharge,
-      method,
-      reference: String(req.body.reference || '').trim() || `${defaultPrefix}-${Date.now().toString().slice(-6)}`,
-      payerName: req.body.payerName,
-      notes:
-        method === 'bank_transfer'
-          ? `QR Bank Transfer checkout (${req.body.bankName || biz?.paymentSettings?.bankName || 'Bank'})`.trim()
-          : `QR Mobile Money checkout (${req.body.network || 'MoMo'} ${req.body.payerPhone || ''})`.trim(),
-      source: method === 'bank_transfer' ? 'qr_bank_transfer' : 'qr_pay',
-      req,
-    });
-    res.status(201).json({
-      payment: settled.payment,
-      invoice: inv,
-      serviceCharge,
-      receiptUrl: settled.receiptUrl,
-      receiptDownloadUrl: settled.receiptDownloadUrl,
-      reviewUrl: settled.reviewUrl,
-      smsSent: settled.smsSent,
+  app.post('/api/public/qr-pay/:token/pay', (_req, res) => {
+    res.status(400).json({
+      error: 'Direct MoMo (*170#) and manual QR checkout are disabled. Please complete payment exclusively via Paystack.',
     });
   });
 
@@ -1370,6 +2926,11 @@ async function startServer() {
   });
 
   // ── Authentication Routes ──────────────────────────────────────────────
+  app.get('/api/auth/status', (_req, res) => {
+    const db = getDb();
+    res.json({ signupLocked: db.users.length > 0 });
+  });
+
   app.get('/api/auth/me', (req, res) => {
     const user = getCurrentUser(req);
     const token = user ? getRequestToken(req) || signToken(user.id) : null;
@@ -1402,6 +2963,14 @@ async function startServer() {
   });
 
   app.post('/api/auth/signup', (req, res) => {
+    const db = getDb();
+    if (db.users.length > 0) {
+      res.status(403).json({
+        error:
+          'Account creation is locked because an Administrator / CEO is already registered. Please sign in with your staff credentials or contact your CEO.',
+      });
+      return;
+    }
     const { email, password, fullName } = req.body as {
       email?: string;
       password?: string;
@@ -1411,21 +2980,13 @@ async function startServer() {
       res.status(400).json({ error: 'Full name, valid email, and password (6+ chars) are required.' });
       return;
     }
-    const db = getDb();
-    const exists = db.users.some(
-      (u) => u.email.toLowerCase() === email.trim().toLowerCase()
-    );
-    if (exists) {
-      res.status(409).json({ error: 'An account with this email already exists.' });
-      return;
-    }
     const newUser: UserAccount = {
       id: `usr-${Date.now()}`,
       email: email.trim().toLowerCase(),
       passwordHash: hashPassword(password),
       fullName: fullName.trim().toUpperCase(),
       phone: '',
-      role: 'business_manager',
+      role: 'ceo',
       businessId: null,
       branchId: null,
       departmentId: null,
@@ -1443,6 +3004,31 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.users.push(newUser);
+    const orgName = db.settings.groupName || "G'GAP Group";
+    const welcomeSubject = `Welcome to ${orgName} — Administrator Account Created`;
+    const welcomeParagraphs = [
+      `Hello ${newUser.fullName},`,
+      `Your Administrator / CEO account for ${orgName} has been created and public self-registration is now locked for security.`,
+      `You can invite staff members, configure role permissions, and manage your businesses from People & Access.`,
+    ];
+    void sendTransactionalEmail(db, {
+      businessId: db.businesses[0]?.id || '',
+      to: newUser.email,
+      recipientName: newUser.fullName,
+      scope: 'auth',
+      stage: 'registration_welcome',
+      subject: welcomeSubject,
+      text: welcomeParagraphs.join('\n\n'),
+      html: renderBrandedEmailHtml({
+        orgName,
+        heading: 'Administrator account ready',
+        paragraphs: welcomeParagraphs,
+        details: [
+          { label: 'Account Email', value: newUser.email },
+          { label: 'Role', value: 'CEO / Administrator' },
+        ],
+      }),
+    }).then(() => saveDb(db));
     saveDb(db);
     const token = setSessionCookie(req, res, newUser.id);
     res.status(201).json({ user: sanitizeUser(newUser), token });
@@ -1475,13 +3061,26 @@ async function startServer() {
         return;
       }
     } else {
+      if (db.users.length > 0) {
+        res.status(403).json({
+          error:
+            'Account creation is locked because an Administrator / CEO is already registered. Only existing staff accounts can sign in.',
+        });
+        return;
+      }
+      if (!password || password.length < 6) {
+        res.status(400).json({
+          error: 'Please set a password (6+ characters) to create the initial CEO account.',
+        });
+        return;
+      }
       user = {
         id: `usr-${Date.now()}`,
         email: targetEmail,
-        passwordHash: hashPassword(crypto.randomBytes(16).toString('hex')),
+        passwordHash: hashPassword(password),
         fullName: (fullName || targetEmail.split('@')[0]).toUpperCase(),
         phone: '',
-        role: 'business_manager',
+        role: 'ceo',
         businessId: null,
         branchId: null,
         departmentId: null,
@@ -1505,25 +3104,214 @@ async function startServer() {
     res.json({ user: sanitizeUser(user), token });
   });
 
-  app.post('/api/auth/request-reset', (req, res) => {
+  app.post('/api/auth/request-reset', async (req, res) => {
     const { email, phone } = req.body as { email?: string; phone?: string };
+    const emailLower = String(email || '').trim().toLowerCase();
+    const phoneNorm = normalizeGhanaPhone(String(phone || ''));
+
+    if (!emailLower || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    if (!phoneNorm || phoneNorm.length < 9) {
+      res.status(400).json({ error: 'Enter a valid phone number (e.g. 055 000 0000).' });
+      return;
+    }
+
+    const now = Date.now();
+    const existing = resetCodes.get(emailLower);
+    if (existing) {
+      const elapsed = now - existing.lastSentAt;
+      if (elapsed < RESET_COOLDOWN_MS) {
+        const waitSec = Math.ceil((RESET_COOLDOWN_MS - elapsed) / 1000);
+        res.status(429).json({
+          error: `Please wait ${waitSec}s before requesting another code.`,
+          retryAfterSeconds: waitSec,
+        });
+        return;
+      }
+      const inWindow = now - existing.windowStart < RESET_WINDOW_MS;
+      if (inWindow && existing.requestCount >= RESET_MAX_REQUESTS_PER_WINDOW) {
+        res.status(429).json({
+          error: 'Too many reset requests. Please wait 15 minutes and try again.',
+          retryAfterSeconds: Math.ceil((RESET_WINDOW_MS - (now - existing.windowStart)) / 1000),
+        });
+        return;
+      }
+    }
+
     const db = getDb();
-    const user = db.users.find(
-      (u) =>
-        u.email.toLowerCase() === (email || '').trim().toLowerCase() &&
-        (!u.phone || u.phone.replace(/\s+/g, '') === (phone || '').replace(/\s+/g, ''))
-    );
-    const code = '482910';
-    if (user) {
-      resetCodes.set(user.email.toLowerCase(), {
-        code,
-        expiresAt: Date.now() + 15 * 60 * 1000,
+    const user = db.users.find((u) => {
+      if (!u.active) return false;
+      if (u.email.trim().toLowerCase() !== emailLower) return false;
+      const candidatePhones: string[] = [];
+      if (u.phone) candidatePhones.push(normalizeGhanaPhone(u.phone));
+      const linkedEmp = db.employees.find(
+        (e) =>
+          (e.userId && e.userId === u.id) ||
+          (e.email && e.email.trim().toLowerCase() === emailLower)
+      );
+      if (linkedEmp?.phone) candidatePhones.push(normalizeGhanaPhone(linkedEmp.phone));
+      const validStored = candidatePhones.filter((p) => p.length >= 9);
+      return validStored.length > 0 && validStored.includes(phoneNorm);
+    });
+
+    // Find a configured SMS gateway from the user's businesses (or any configured business)
+    const smsBiz =
+      (user
+        ? db.businesses.find(
+            (b) =>
+              (user.businessId === b.id || user.role === 'ceo') &&
+              Boolean(b.smsSettings?.apiKey?.trim())
+          )
+        : undefined) ||
+      db.businesses.find((b) => Boolean(b.smsSettings?.apiKey?.trim()));
+
+    const smsConfigured = Boolean(smsBiz?.smsSettings?.apiKey?.trim());
+    const emailConfigured = getEmailProviderStatus().configured;
+    const windowStart =
+      existing && now - existing.windowStart < RESET_WINDOW_MS ? existing.windowStart : now;
+    const requestCount =
+      existing && now - existing.windowStart < RESET_WINDOW_MS ? existing.requestCount + 1 : 1;
+
+    if (user && (smsConfigured || emailConfigured)) {
+      const otp = String(crypto.randomInt(100000, 1000000));
+      const salt = crypto.randomBytes(16).toString('hex');
+      const codeHash = hashResetOtp(emailLower, otp, salt);
+
+      let smsDelivered = false;
+      let emailDelivered = false;
+      let lastError = '';
+
+      if (smsConfigured && smsBiz) {
+        const smsRes = await sendSmsViaGateway(
+          smsBiz,
+          phoneNorm,
+          `Your G'GAP password reset code is ${otp}. It expires in 10 minutes. Do not share this code.`
+        );
+        smsDelivered = smsRes.ok;
+        if (!smsRes.ok) lastError = smsRes.detail;
+      }
+
+      if (emailConfigured) {
+        const orgName = db.settings.groupName || "G'GAP Group";
+        const resetParagraphs = [
+          `Hello ${user.fullName},`,
+          `We received a request to reset your ${orgName} password. Use the 6-digit verification code below to set a new password.`,
+          `This code expires in 10 minutes. If you did not request a password reset, you can safely ignore this email.`,
+        ];
+        const emailLog = await sendTransactionalEmail(db, {
+          businessId: user.businessId || db.businesses[0]?.id || '',
+          to: user.email,
+          recipientName: user.fullName,
+          scope: 'auth',
+          stage: 'password_reset_otp',
+          subject: `Your ${orgName} password reset code`,
+          text: `${resetParagraphs.join('\n\n')}\n\nVerification code: ${otp}`,
+          html: renderBrandedEmailHtml({
+            orgName,
+            heading: 'Password reset verification code',
+            paragraphs: resetParagraphs,
+            details: [
+              { label: 'Verification Code', value: otp },
+              { label: 'Expires In', value: '10 minutes' },
+            ],
+            footerNote: `For your security, never share this code with anyone.`,
+          }),
+          sensitive: true,
+          redactedPreview: 'Password reset verification code issued (code redacted).',
+        });
+        saveDb(db);
+        emailDelivered = emailLog?.status === 'sent';
+        if (!emailDelivered && emailLog?.detail) lastError = emailLog.detail;
+      }
+
+      if (smsDelivered || emailDelivered) {
+        resetCodes.set(emailLower, {
+          codeHash,
+          salt,
+          expiresAt: now + RESET_OTP_TTL_MS,
+          attempts: 0,
+          lastSentAt: now,
+          requestCount,
+          windowStart,
+        });
+      } else {
+        res.status(502).json({
+          error: `Unable to send verification code right now (${lastError || 'delivery error'}). Please try again or contact your administrator.`,
+        });
+        return;
+      }
+    } else if (user && !smsConfigured && !emailConfigured) {
+      // Record unconfigured attempt cleanly without exposing OTP
+      const orgName = db.settings.groupName || "G'GAP Group";
+      await sendTransactionalEmail(db, {
+        businessId: user.businessId || db.businesses[0]?.id || '',
+        to: user.email,
+        recipientName: user.fullName,
+        scope: 'auth',
+        stage: 'password_reset_otp',
+        subject: `Your ${orgName} password reset code`,
+        text: 'Password reset requested while Resend email provider was unconfigured.',
+        html: '',
+        sensitive: true,
+        redactedPreview: 'Password reset requested (no delivery provider configured).',
+      });
+      saveDb(db);
+      resetCodes.set(emailLower, {
+        codeHash: crypto.randomBytes(32).toString('hex'),
+        salt: crypto.randomBytes(16).toString('hex'),
+        expiresAt: 0,
+        attempts: RESET_MAX_VERIFY_ATTEMPTS,
+        lastSentAt: now,
+        requestCount,
+        windowStart,
+      });
+    } else if (existing) {
+      // Track rate-limit state without exposing whether the account matched
+      resetCodes.set(emailLower, {
+        ...existing,
+        lastSentAt: now,
+        requestCount,
+        windowStart,
+      });
+    } else {
+      resetCodes.set(emailLower, {
+        codeHash: crypto.randomBytes(32).toString('hex'),
+        salt: crypto.randomBytes(16).toString('hex'),
+        expiresAt: 0,
+        attempts: RESET_MAX_VERIFY_ATTEMPTS,
+        lastSentAt: now,
+        requestCount,
+        windowStart,
       });
     }
+
+    if (!smsConfigured && !emailConfigured) {
+      res.json({
+        sent: false,
+        smsConfigured: false,
+        emailConfigured: false,
+        delivery: 'not_configured',
+        resendAfterSeconds: Math.ceil(RESET_COOLDOWN_MS / 1000),
+        message:
+          'Neither Resend email nor SMS gateway is configured yet. Please contact your Administrator / CEO to configure RESEND_API_KEY / SMS Settings or reset your password in People & Access.',
+      });
+      return;
+    }
+
+    const delivery =
+      smsConfigured && emailConfigured ? 'sms_and_email' : emailConfigured ? 'email' : 'sms';
+    const channelLabel =
+      delivery === 'sms_and_email' ? 'SMS and email' : delivery === 'email' ? 'email' : 'SMS';
+
     res.json({
       sent: true,
-      // Provide simulated SMS preview hint for local demo testing
-      demoHint: user ? `SMS code sent: ${code}` : 'If email & phone match, a 6-digit code was sent.',
+      smsConfigured,
+      emailConfigured,
+      delivery,
+      resendAfterSeconds: Math.ceil(RESET_COOLDOWN_MS / 1000),
+      message: `If your email and phone number match an active account, a 6-digit verification code has been sent via ${channelLabel}. It expires in 10 minutes.`,
     });
   });
 
@@ -1533,25 +3321,64 @@ async function startServer() {
       code?: string;
       password?: string;
     };
-    if (!email || !code || !password || password.length < 8) {
-      res.status(400).json({ error: 'Valid email, 6-digit code, and 8+ character password required.' });
+    const emailLower = String(email || '').trim().toLowerCase();
+    const codeClean = String(code || '').replace(/\D/g, '');
+    const newPassword = String(password || '');
+
+    if (!emailLower || !/^\d{6}$/.test(codeClean)) {
+      res.status(400).json({ error: 'Enter your email and the 6-digit SMS verification code.' });
       return;
     }
-    const entry = resetCodes.get(email.trim().toLowerCase());
-    if (!entry || entry.code !== code.trim() || entry.expiresAt < Date.now()) {
+    if (newPassword.length < 8) {
+      res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+      return;
+    }
+
+    const entry = resetCodes.get(emailLower);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      res.status(400).json({ error: 'Invalid or expired SMS verification code. Request a new code.' });
+      return;
+    }
+    if (entry.attempts >= RESET_MAX_VERIFY_ATTEMPTS) {
+      resetCodes.delete(emailLower);
+      res.status(429).json({
+        error: 'Too many incorrect code attempts. Please request a new verification code.',
+      });
+      return;
+    }
+
+    if (!verifyResetOtpHash(emailLower, codeClean, entry)) {
+      entry.attempts += 1;
+      const remaining = Math.max(0, RESET_MAX_VERIFY_ATTEMPTS - entry.attempts);
+      if (remaining === 0) {
+        resetCodes.delete(emailLower);
+        res.status(429).json({
+          error: 'Too many incorrect code attempts. Please request a new verification code.',
+        });
+        return;
+      }
+      resetCodes.set(emailLower, entry);
+      res.status(400).json({
+        error: `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+      });
+      return;
+    }
+
+    const db = getDb();
+    const user = db.users.find(
+      (u) => u.active && u.email.trim().toLowerCase() === emailLower
+    );
+    if (!user) {
+      resetCodes.delete(emailLower);
       res.status(400).json({ error: 'Invalid or expired SMS verification code.' });
       return;
     }
-    const db = getDb();
-    const user = db.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
-    if (!user) {
-      res.status(404).json({ error: 'Account not found.' });
-      return;
-    }
-    user.passwordHash = hashPassword(password);
+
+    user.passwordHash = hashPassword(newPassword);
+    appendAudit(db, user, 'reset password via SMS', user.email, 'Self-service recovery');
     saveDb(db);
-    resetCodes.delete(email.trim().toLowerCase());
-    res.json({ ok: true });
+    resetCodes.delete(emailLower);
+    res.json({ ok: true, message: 'Password changed successfully. You can now sign in.' });
   });
 
   app.post('/api/auth/logout', (req, res) => {
@@ -1608,6 +3435,15 @@ async function startServer() {
     const visibleProgrammes = byBiz(db.apprenticeshipProgrammes);
     const visibleProgIds = new Set(visibleProgrammes.map((p) => p.id));
 
+    const nowMs = Date.now();
+    if (Array.isArray(db.archivedJournalEntries)) {
+      db.archivedJournalEntries = db.archivedJournalEntries.filter(
+        (j) => !j.expiresAt || new Date(j.expiresAt).getTime() > nowMs
+      );
+    } else {
+      db.archivedJournalEntries = [];
+    }
+
     res.json({
       user: sanitizeUser(user),
       settings: db.settings,
@@ -1616,6 +3452,7 @@ async function startServer() {
       departments: byBiz(db.departments),
       customers: byBiz(db.customers),
       suppliers: byBiz(db.suppliers),
+      supplierPayments: byBiz(db.supplierPayments || []),
       items: byBiz(db.items),
       quotations: byBiz(db.quotations),
       invoices: byBiz(db.invoices),
@@ -1623,14 +3460,48 @@ async function startServer() {
       payments: byBiz(db.payments),
       printJobs: byBiz(db.printJobs),
       stockItems: byBiz(db.stockItems),
+      stockCounts: byBiz(db.stockCounts || []),
+      dailyClosings:
+        user.role === 'ceo'
+          ? byBiz(db.dailyClosings || [])
+          : byBiz(db.dailyClosings || []).map((c) => ({
+              id: c.id,
+              businessId: c.businessId,
+              closingDate: c.closingDate,
+              expectedCash: 0,
+              actualCash: 0,
+              expectedMomo: 0,
+              actualMomo: 0,
+              expectedBank: 0,
+              actualBank: 0,
+              cashVariance: 0,
+              momoVariance: 0,
+              bankVariance: 0,
+              totalReceiptsToday: 0,
+              totalExpensesToday: 0,
+              notes: '',
+              closedBy: c.closedBy,
+              createdAt: c.createdAt,
+              locked: true,
+              redacted: true,
+            })),
       purchaseOrders: byBiz(db.purchaseOrders),
       moneyAccounts: byBiz(db.moneyAccounts),
       ledgerAccounts: byBiz(db.ledgerAccounts),
-      expenses: byBiz(db.expenses),
+      expenses:
+        user.role === 'ceo'
+          ? byBiz(db.expenses)
+          : byBiz(db.expenses).filter((e) => e.source !== 'daily_closing'),
       momoJournal: byBiz(db.momoJournal),
       journalEntries: byBiz(db.journalEntries),
+      archivedJournalEntries: byBiz(db.archivedJournalEntries || []),
       employees: byBiz(db.employees),
       payrollRuns: byBiz(db.payrollRuns),
+      payItems: byBiz(db.payItems || []),
+      staffLoans: byBiz(db.staffLoans || []),
+      savingsWithdrawals: byBiz(db.savingsWithdrawals || []),
+      savingsDeposits: byBiz(db.savingsDeposits || []),
+      savingsBankByBusiness: db.savingsBankByBusiness || {},
       attendanceRecords: byBiz(db.attendanceRecords),
       leaveRequests: byBiz(db.leaveRequests),
       hrLetters: byBiz(db.hrLetters),
@@ -1642,16 +3513,113 @@ async function startServer() {
       apprenticeshipApplications: db.apprenticeshipApplications.filter((a) =>
         visibleProgIds.has(a.programmeId)
       ),
+      apprenticeshipVouchers: (db.apprenticeshipVouchers || []).filter((v) =>
+        visibleProgIds.has(v.programmeId)
+      ),
       freeGrants: db.freeGrants.filter((g) => !g.programmeId || visibleProgIds.has(g.programmeId)),
+      letterTemplates: byBiz(db.letterTemplates || []),
+      customFormQuestions: byBiz(db.customFormQuestions || []),
+      applicationFormConfigs: (() => {
+        const existing = byBiz(db.applicationFormConfigs || []);
+        const result = [...existing];
+        for (const biz of visibleBusinesses) {
+          for (const scope of ['recruitment', 'apprenticeship'] as const) {
+            if (!result.some((c) => c.businessId === biz.id && c.scope === scope)) {
+              result.push({
+                id: `cfg-${scope === 'recruitment' ? 'rec' : 'app'}-${biz.id}`,
+                businessId: biz.id,
+                scope,
+                isCustomised: false,
+                sections: getStandardFormSections(scope),
+                updatedAt: new Date().toISOString(),
+              });
+            }
+          }
+        }
+        return result;
+      })(),
       inquiries: isGlobal ? db.inquiries : [],
       momoBalances: byBiz(db.momoBalances),
       businessLoans: byBiz(db.businessLoans),
       auditLogs: isAdmin
         ? db.auditLogs
         : db.auditLogs.filter((l) => l.userId === user.id || isGlobal),
+      emailNotifications: (isAdmin
+        ? (db.emailNotifications || []).slice(0, 150)
+        : byBiz(db.emailNotifications || []).slice(0, 50)
+      ).map(sanitizeEmailLog),
+      emailProviderConfigured: getEmailProviderStatus().configured,
+      emailProviderName: getEmailProviderStatus().provider,
+      rolePermissions: db.rolePermissions || getDefaultRolePermissions(),
       users: isAdmin ? db.users.map(sanitizeUser) : [sanitizeUser(user)],
       boardMembers: db.boardMembers,
     });
+  });
+
+  // CEO-only Control Access Dashboard
+  app.get('/api/workspace/access-control', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the Administrator / CEO can access the Control Access Dashboard.' });
+      return;
+    }
+    const db = getDb();
+    res.json({
+      rolePermissions: db.rolePermissions || getDefaultRolePermissions(),
+      users: db.users.map(sanitizeUser),
+      pendingSupplierReceipts: (db.supplierPayments || []).filter((p) => !p.inventoryReceived),
+      archivedJournalCount: (db.archivedJournalEntries || []).length,
+    });
+  });
+
+  app.put('/api/workspace/access-control', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the Administrator / CEO can modify role permissions.' });
+      return;
+    }
+    const db = getDb();
+    const incoming = req.body?.rolePermissions;
+    if (!incoming || typeof incoming !== 'object') {
+      res.status(400).json({ error: 'Invalid rolePermissions payload.' });
+      return;
+    }
+    const defaults = getDefaultRolePermissions();
+    const sanitized: RolePermissionConfig = { ...defaults };
+    const allowedRoles = Object.keys(defaults);
+    for (const roleKey of allowedRoles) {
+      if (roleKey === 'ceo') {
+        sanitized.ceo = defaults.ceo;
+        continue;
+      }
+      const rawRole = (incoming as Record<string, unknown>)[roleKey];
+      if (!rawRole || typeof rawRole !== 'object' || Array.isArray(rawRole)) continue;
+      const roleObj = rawRole as Record<string, unknown>;
+      const cleanEntry: NonNullable<RolePermissionConfig[string]> = { ...defaults[roleKey] };
+      for (const pk of VALID_ROLE_PERM_KEYS) {
+        if (typeof roleObj[pk] === 'boolean') {
+          cleanEntry[pk] = roleObj[pk] as boolean;
+        }
+      }
+      if (roleObj.items && typeof roleObj.items === 'object' && !Array.isArray(roleObj.items)) {
+        const cleanItems: Record<string, boolean> = {};
+        for (const [itemKey, itemVal] of Object.entries(roleObj.items as Record<string, unknown>)) {
+          if (
+            itemKey !== '__proto__' &&
+            itemKey !== 'constructor' &&
+            itemKey !== 'prototype' &&
+            VALID_PERMISSION_ITEMS.has(itemKey) &&
+            typeof itemVal === 'boolean'
+          ) {
+            cleanItems[itemKey] = itemVal;
+          }
+        }
+        cleanEntry.items = cleanItems;
+      }
+      sanitized[roleKey] = cleanEntry;
+    }
+    db.rolePermissions = sanitized;
+    appendAudit(db, req.authUser!, 'updated access control', 'Role Permission Matrix', 'Saved detailed module & item permissions');
+    saveDb(db);
+    res.json({ rolePermissions: db.rolePermissions });
   });
 
   app.patch('/api/workspace/profile', requireAuth, (req: AuthedRequest, res) => {
@@ -1669,6 +3637,18 @@ async function startServer() {
     if (body.bankName !== undefined) user.bankName = body.bankName;
     if (body.bankAccount !== undefined) user.bankAccount = body.bankAccount;
     if (body.bankAccountName !== undefined) user.bankAccountName = body.bankAccountName;
+    if (body.avatarUrl !== undefined) {
+      if (body.avatarUrl === '' || body.avatarUrl === null) {
+        user.avatarUrl = undefined;
+      } else {
+        const cleanedAvatar = sanitizeProfileAvatar(body.avatarUrl);
+        if (!cleanedAvatar) {
+          res.status(400).json({ error: 'Invalid profile picture. Upload a PNG, JPG, or WEBP image under 2 MB.' });
+          return;
+        }
+        user.avatarUrl = cleanedAvatar;
+      }
+    }
     if (body.newPassword && body.newPassword.length >= 6) {
       user.passwordHash = hashPassword(body.newPassword);
     }
@@ -1715,10 +3695,12 @@ async function startServer() {
             { name: 'Tax Reserve', percent: 3 },
           ]
         : [];
+    const cleanLogoUrl = sanitizeBusinessLogoDataUrl(b.logoUrl);
     const biz = {
       id: newBizId,
       name: cleanName,
       tradingName: String(b.tradingName || cleanName).trim(),
+      ...(cleanLogoUrl ? { logoUrl: cleanLogoUrl } : {}),
       industry: industry as typeof db.businesses[number]['industry'],
       registrationNumber: String(b.registrationNumber || '').trim(),
       taxId: String(b.taxId || '').trim(),
@@ -1798,6 +3780,14 @@ async function startServer() {
     const body = (req.body || {}) as Record<string, unknown>;
     if (body.name !== undefined && String(body.name).trim()) biz.name = String(body.name).trim();
     if (body.tradingName !== undefined) biz.tradingName = String(body.tradingName).trim();
+    if (body.logoUrl !== undefined) {
+      const cleanLogo = sanitizeBusinessLogoDataUrl(body.logoUrl);
+      if (cleanLogo === undefined) {
+        res.status(400).json({ error: 'Invalid business logo image. Please upload a PNG, JPG, or WebP file under 1.5MB.' });
+        return;
+      }
+      biz.logoUrl = cleanLogo || undefined;
+    }
     if (body.registrationNumber !== undefined) biz.registrationNumber = String(body.registrationNumber).trim();
     if (body.taxId !== undefined) biz.taxId = String(body.taxId).trim();
     if (body.phone !== undefined) biz.phone = String(body.phone).trim();
@@ -1845,6 +3835,12 @@ async function startServer() {
       const resolvedKey = sms.clearApiKey
         ? ''
         : submittedKey || biz.smsSettings?.apiKey || '';
+      const rawDailyTime = String(sms.dailyDebtorSmsTime ?? biz.smsSettings?.dailyDebtorSmsTime ?? '09:00').trim();
+      const dailyDebtorSmsTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawDailyTime) ? rawDailyTime : '09:00';
+      const autoDailyDebtorSms =
+        sms.autoDailyDebtorSms !== undefined
+          ? Boolean(sms.autoDailyDebtorSms)
+          : biz.smsSettings?.autoDailyDebtorSms !== false;
       biz.smsSettings = {
         enabled: Boolean(sms.enabled),
         provider,
@@ -1857,6 +3853,11 @@ async function startServer() {
         sendPaymentReceiptAlert: Boolean(sms.sendPaymentReceiptAlert),
         sendDebtorReminderAlert: Boolean(sms.sendDebtorReminderAlert),
         sendJobReadyAlert: Boolean(sms.sendJobReadyAlert),
+        autoDailyDebtorSms,
+        dailyDebtorSmsTime,
+        lastDailyDebtorSmsDate: biz.smsSettings?.lastDailyDebtorSmsDate,
+        lastDailyDebtorSmsAt: biz.smsSettings?.lastDailyDebtorSmsAt,
+        lastDailyDebtorSmsSummary: biz.smsSettings?.lastDailyDebtorSmsSummary,
       };
     }
     if (body.paymentSettings && typeof body.paymentSettings === 'object') {
@@ -2016,6 +4017,40 @@ async function startServer() {
       return;
     }
     res.json(result);
+  });
+
+  app.post('/api/workspace/businesses/:id/send-daily-debtor-sms', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    if (!isGlobalManager(user)) {
+      res.status(403).json({ error: 'Only the CEO / Administrator or Business Manager can trigger bulk daily debtor SMS.' });
+      return;
+    }
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    if (!biz.smsSettings?.enabled || !biz.smsSettings?.apiKey) {
+      res.status(400).json({
+        error: `SMS Center is not activated for ${biz.name}. Open Business → SMS settings to enter Sender ID and API key.`,
+      });
+      return;
+    }
+    const force = Boolean(req.body?.force);
+    const stats = await dispatchDailyDebtorSmsForBusiness(db, biz, { force, req });
+    appendAudit(
+      db,
+      user,
+      'sent daily debtor SMS batch',
+      biz.name,
+      stats.summary
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', { reason: 'daily_debtor_sms_sent' });
+    res.json({ ok: true, ...stats });
   });
 
   app.post('/api/workspace/businesses/:id/test-payment', requireAuth, async (req: AuthedRequest, res) => {
@@ -2329,6 +4364,9 @@ async function startServer() {
       name,
       contactPerson: String(req.body.contactPerson || '').trim(),
       phone: String(req.body.phone || '').trim(),
+      momoNumber: String(req.body.momoNumber || req.body.phone || '').trim(),
+      momoNetwork: String(req.body.momoNetwork || 'MTN MoMo').trim(),
+      paymentAccountName: String(req.body.paymentAccountName || name).trim(),
       email: String(req.body.email || '').trim(),
       address: String(req.body.address || '').trim(),
       category: String(req.body.category || 'Supplies').trim(),
@@ -2351,6 +4389,9 @@ async function startServer() {
     if (b.name !== undefined && String(b.name).trim()) sup.name = String(b.name).trim();
     if (b.contactPerson !== undefined) sup.contactPerson = String(b.contactPerson).trim();
     if (b.phone !== undefined) sup.phone = String(b.phone).trim();
+    if (b.momoNumber !== undefined) sup.momoNumber = String(b.momoNumber).trim();
+    if (b.momoNetwork !== undefined) sup.momoNetwork = String(b.momoNetwork).trim();
+    if (b.paymentAccountName !== undefined) sup.paymentAccountName = String(b.paymentAccountName).trim();
     if (b.email !== undefined) sup.email = String(b.email).trim();
     if (b.address !== undefined) sup.address = String(b.address).trim();
     if (b.category !== undefined) sup.category = String(b.category).trim();
@@ -2374,6 +4415,306 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Pay Supplier via *171*3*2*1*{phone}*{phone}# USSD flow -> auto-records Expense + 12-hour inventory receipt alert
+  app.post('/api/workspace/suppliers/:id/pay', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const sup = db.suppliers.find((s) => s.id === req.params.id);
+    if (!sup) {
+      res.status(404).json({ error: 'Supplier not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, sup.businessId, res)) return;
+    const amount = Math.round(Number(req.body.amount || 0) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Payment amount must be greater than zero.' });
+      return;
+    }
+    const cleanPhone = String(req.body.momoNumber || sup.momoNumber || sup.phone || '').replace(/[^\d]/g, '');
+    const paymentDate = String(req.body.paymentDate || new Date().toISOString().slice(0, 10));
+    const itemsExpected = String(req.body.itemsExpected || req.body.description || `${sup.category} purchase`).trim();
+    const reference = String(req.body.reference || `SUP-${Date.now().toString().slice(-6)}`).trim();
+    const ma =
+      db.moneyAccounts.find((m) => m.id === req.body.moneyAccountId && m.businessId === sup.businessId) ||
+      db.moneyAccounts.find((m) => m.businessId === sup.businessId && m.kind === 'momo') ||
+      db.moneyAccounts.find((m) => m.businessId === sup.businessId);
+    if (ma) {
+      ma.balance = Math.max(0, Math.round((ma.balance - amount) * 100) / 100);
+    }
+    const now = new Date();
+    const receiveAlertAt = new Date(now.getTime() + 12 * 60 * 60 * 1000).toISOString();
+    const expId = `exp-sup-${Date.now()}`;
+    const spId = `sp-${Date.now()}`;
+    const ussdCode = cleanPhone ? `*171*3*2*1*${cleanPhone}*${cleanPhone}#` : '*171*3*2*1#';
+
+    const expense = {
+      id: expId,
+      businessId: sup.businessId,
+      date: paymentDate,
+      category: String(req.body.category || 'Materials & consumables').trim(),
+      description: `Supplier payout to ${sup.name}: ${itemsExpected} (Ref: ${reference})`,
+      amount,
+      accountCode: '5000',
+      moneyAccountId: ma?.id || '',
+      vendor: sup.name,
+      source: 'supplier_payment' as const,
+      sourceId: spId,
+      reference,
+      createdAt: now.toISOString(),
+    };
+    db.expenses.unshift(expense);
+
+    const supplierPayment = {
+      id: spId,
+      businessId: sup.businessId,
+      supplierId: sup.id,
+      supplierName: sup.name,
+      momoNumber: cleanPhone || sup.phone,
+      paymentAccountName: String(req.body.paymentAccountName || sup.paymentAccountName || sup.name).trim(),
+      amount,
+      paymentDate,
+      paidAt: now.toISOString(),
+      reference,
+      itemsExpected,
+      expenseId: expId,
+      moneyAccountId: ma?.id || '',
+      ussdCode,
+      receiveAlertAt,
+      inventoryReceived: false,
+      recordedBy: req.authUser!.fullName,
+    };
+    if (!Array.isArray(db.supplierPayments)) db.supplierPayments = [];
+    db.supplierPayments.unshift(supplierPayment);
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'paid supplier',
+      sup.name,
+      `GHS ${amount.toFixed(2)} via *171# (${reference}) — Expense auto-recorded; inventory alert scheduled (+12h)`
+    );
+    saveDb(db);
+    res.status(201).json({ supplierPayment, expense });
+  });
+
+  app.post('/api/workspace/supplier-payments/:id/receive', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!Array.isArray(db.supplierPayments)) db.supplierPayments = [];
+    const sp = db.supplierPayments.find((p) => p.id === req.params.id);
+    if (!sp) {
+      res.status(404).json({ error: 'Supplier payment record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, sp.businessId, res)) return;
+    if (sp.inventoryReceived) {
+      res.status(400).json({ error: 'Materials for this supplier payment have already been received.' });
+      return;
+    }
+    const qty = Math.max(0, Number(req.body.quantity || 0));
+    let updatedStock = undefined;
+    if (req.body.stockItemId) {
+      const stk = db.stockItems.find((s) => s.id === req.body.stockItemId && s.businessId === sp.businessId);
+      if (stk && qty > 0) {
+        stk.quantityOnHand = Math.round((stk.quantityOnHand + qty) * 100) / 100;
+        if (req.body.unitCost && Number(req.body.unitCost) > 0) {
+          stk.unitCost = Number(req.body.unitCost);
+        }
+        updatedStock = stk;
+      }
+    } else if (String(req.body.newItemName || '').trim() && qty > 0) {
+      const newStk = {
+        id: `stk-${Date.now()}`,
+        businessId: sp.businessId,
+        sku: String(req.body.newItemSku || `SKU-${Date.now().toString().slice(-4)}`).trim(),
+        name: String(req.body.newItemName).trim(),
+        unit: String(req.body.newItemUnit || 'unit').trim(),
+        quantityOnHand: qty,
+        reorderLevel: Math.max(0, Number(req.body.reorderLevel || 2)),
+        unitCost: qty > 0 ? Math.round((Number(req.body.unitCost || sp.amount / qty)) * 100) / 100 : 0,
+      };
+      db.stockItems.unshift(newStk);
+      updatedStock = newStk;
+    }
+
+    sp.inventoryReceived = true;
+    sp.receivedAt = new Date().toISOString();
+    sp.receivedBy = req.authUser!.fullName;
+    sp.receivedNotes = String(req.body.notes || (updatedStock ? `Received ${qty} ${updatedStock.unit} of ${updatedStock.name}` : 'Confirmed received')).trim();
+
+    appendAudit(db, req.authUser!, 'received supplier inventory', sp.supplierName, sp.receivedNotes);
+    saveDb(db);
+    res.json({ supplierPayment: sp, stockItem: updatedStock });
+  });
+
+  const VALID_CATALOG_CATEGORIES = [
+    'Large Format Printing',
+    'General Printing',
+    'Customization',
+    'Frames',
+    'Publications',
+    'Others',
+  ] as const;
+  type ValidCatalogCat = (typeof VALID_CATALOG_CATEGORIES)[number];
+
+  function normalizeServerCatalogCategory(raw: unknown): ValidCatalogCat {
+    const val = String(raw || '').trim().toLowerCase();
+    if (!val) return 'Others';
+    const exact = VALID_CATALOG_CATEGORIES.find((c) => c.toLowerCase() === val);
+    if (exact) return exact;
+    if (val.includes('large') || val.includes('banner') || val.includes('flexy') || val.includes('sav') || val.includes('vinyl') || val.includes('wide')) {
+      return 'Large Format Printing';
+    }
+    if (val.includes('general') || val.includes('flyer') || val.includes('card') || val.includes('poster') || val.includes('offset') || val.includes('digital')) {
+      return 'General Printing';
+    }
+    if (val.includes('custom') || val.includes('mug') || val.includes('shirt') || val.includes('brand') || val.includes('gift') || val.includes('souvenir')) {
+      return 'Customization';
+    }
+    if (val.includes('frame') || val.includes('canvas') || val.includes('mount') || val.includes('plaque')) {
+      return 'Frames';
+    }
+    if (val.includes('pub') || val.includes('book') || val.includes('magazine') || val.includes('journal') || val.includes('brochure') || val.includes('funeral') || val.includes('programme')) {
+      return 'Publications';
+    }
+    return 'Others';
+  }
+
+  function autoEnsureCustomerForDoc(
+    db: DatabaseState,
+    authUser: UserAccount,
+    businessId: string,
+    body: Record<string, unknown>
+  ): { customerId: string; customerName: string; customer?: Customer } {
+    const rawCustomerId = String(body.customerId || 'walk-in').trim();
+    if (rawCustomerId && rawCustomerId !== 'walk-in' && rawCustomerId !== 'new-inline') {
+      const existing = db.customers.find((c) => c.id === rawCustomerId);
+      if (existing) {
+        return { customerId: existing.id, customerName: existing.name, customer: existing };
+      }
+    }
+    const nc = (body.newCustomer || {}) as Record<string, unknown>;
+    const candidateName = String(nc.name || body.customerName || '').trim();
+    const candidatePhone = String(nc.phone || '').trim();
+    const candidateEmail = String(nc.email || '').trim();
+    const candidateAddress = String(nc.address || '').trim();
+    const isGeneric =
+      !candidateName ||
+      candidateName.toLowerCase() === 'walk-in customer' ||
+      candidateName.toLowerCase() === 'walk-in';
+    if (isGeneric) {
+      return { customerId: 'walk-in', customerName: 'Walk-in customer' };
+    }
+    const cleanPhone = candidatePhone.replace(/[^\d]/g, '');
+    const matched = db.customers.find(
+      (c) =>
+        c.businessId === businessId &&
+        (c.name.trim().toLowerCase() === candidateName.toLowerCase() ||
+          (cleanPhone.length >= 9 && c.phone.replace(/[^\d]/g, '') === cleanPhone))
+    );
+    if (matched) {
+      return { customerId: matched.id, customerName: matched.name, customer: matched };
+    }
+    const biz = db.businesses.find((b) => b.id === businessId);
+    const created: Customer = {
+      id: `cus-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      businessId,
+      name: candidateName,
+      partyType: nc.partyType === 'organization' ? 'organization' : 'individual',
+      customerType: body.pricingTier === 'designer' ? 'Designer' : 'Standard',
+      contactPerson: '',
+      phone: candidatePhone,
+      email: candidateEmail,
+      address: candidateAddress,
+      debtLimit: biz?.debtLimit ?? 200,
+      balance: 0,
+      createdAt: new Date().toISOString(),
+    };
+    db.customers.unshift(created);
+    appendAudit(db, authUser, 'auto-added customer', created.name, created.phone || 'From invoice/quotation');
+    return { customerId: created.id, customerName: created.name, customer: created };
+  }
+
+  function autoEnsureCatalogItemsForLines(
+    db: DatabaseState,
+    authUser: UserAccount,
+    businessId: string,
+    normalizedLines: Array<{
+      itemId: string | null;
+      mode: 'free_text' | 'catalog';
+      description: string;
+      quantity: number;
+      unitPrice: number;
+      taxRate: number;
+      widthFt?: number;
+      heightFt?: number;
+    }>,
+    rawLines: any[],
+    pricingTier: 'standard' | 'designer'
+  ): void {
+    const biz = db.businesses.find((b) => b.id === businessId);
+    const costPct = (biz?.productionCostPercent ?? 74) / 100;
+    normalizedLines.forEach((line, idx) => {
+      if (line.itemId) return;
+      const desc = line.description.trim();
+      if (!desc || desc.toLowerCase() === 'service' || desc.toLowerCase() === 'item') return;
+      const raw = Array.isArray(rawLines) ? rawLines[idx] : undefined;
+      if (raw?.autoSaveToCatalog === false) return;
+
+      const existing = db.items.find(
+        (i) => i.businessId === businessId && i.name.trim().toLowerCase() === desc.toLowerCase()
+      );
+      if (existing) {
+        line.itemId = existing.id;
+        return;
+      }
+
+      const inferredCategory: ValidCatalogCat = raw?.category
+        ? normalizeServerCatalogCategory(raw.category)
+        : line.widthFt && line.heightFt
+          ? 'Large Format Printing'
+          : 'Others';
+      const isLF = inferredCategory === 'Large Format Printing';
+      const unit = String(raw?.unit || (isLF ? 'sq.ft' : 'piece')).trim();
+      const sellPrice = Math.max(0, Number(line.unitPrice || 0));
+      const area = isLF && line.widthFt && line.heightFt ? line.widthFt * line.heightFt : 0;
+      const basePerUnit =
+        isLF && area > 0 && unit.toLowerCase().includes('sq')
+          ? Math.round((sellPrice / area) * 100) / 100
+          : sellPrice;
+      const designerVal =
+        isLF && raw?.designerUnitPrice !== undefined && raw.designerUnitPrice !== ''
+          ? Math.max(0, Number(raw.designerUnitPrice))
+          : isLF && pricingTier === 'designer'
+            ? basePerUnit
+            : undefined;
+
+      const code = `PRT-${String(db.items.length + 52).padStart(4, '0')}`;
+      const newItem = {
+        id: `itm-${Date.now()}-${idx}-${Math.floor(10 + Math.random() * 90)}`,
+        businessId,
+        code,
+        name: desc,
+        category: inferredCategory,
+        kind: (raw?.kind === 'product' ? 'product' : 'service') as 'service' | 'product',
+        unit,
+        unitPrice: basePerUnit,
+        ...(isLF
+          ? {
+              pricePerSqft: basePerUnit,
+              ...(designerVal !== undefined
+                ? { designerUnitPrice: designerVal, designerPricePerSqft: designerVal }
+                : {}),
+            }
+          : {}),
+        costPrice: Math.round(basePerUnit * costPct * 100) / 100,
+        taxRate: Math.max(0, Number(line.taxRate || 0)),
+        status: 'active' as const,
+      };
+      db.items.unshift(newItem);
+      line.itemId = newItem.id;
+      appendAudit(db, authUser, 'auto-added item', newItem.name, `${newItem.category} · GHS ${newItem.unitPrice}`);
+    });
+  }
+
   app.post('/api/workspace/items', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
@@ -2382,7 +4723,19 @@ async function startServer() {
       res.status(400).json({ error: 'Item name is required.' });
       return;
     }
-    const code = String(req.body.code || `PRT-${String(db.items.length + 52).padStart(4, '0')}`).trim();
+    let code = String(req.body.code || '').trim();
+    if (!code) {
+      let seq = db.items.length + 52;
+      const existingCodes = new Set(
+        db.items
+          .filter((i) => i.businessId === req.body.businessId)
+          .map((i) => i.code.toLowerCase())
+      );
+      do {
+        code = `PRT-${String(seq).padStart(4, '0')}`;
+        seq += 1;
+      } while (existingCodes.has(code.toLowerCase()));
+    }
     const dup = db.items.find(
       (i) =>
         i.businessId === req.body.businessId &&
@@ -2392,25 +4745,242 @@ async function startServer() {
       res.status(409).json({ error: `Item "${dup.name}" (${dup.code}) already exists.` });
       return;
     }
+    const category = normalizeServerCatalogCategory(req.body.category);
+    const isLF = category === 'Large Format Printing';
     const unitPrice = Math.max(0, Number(req.body.unitPrice || 0));
+    const rawDesigner = req.body.designerUnitPrice ?? req.body.designerPricePerSqft;
+    const designerUnitPrice =
+      isLF && rawDesigner !== undefined && rawDesigner !== '' && rawDesigner !== null
+        ? Math.max(0, Number(rawDesigner))
+        : undefined;
     const biz = db.businesses.find((b) => b.id === req.body.businessId);
     const costPct = (biz?.productionCostPercent ?? 74) / 100;
+    const rawMat = String(req.body.material || '').trim().toLowerCase();
+    const lfMaterial: 'banner' | 'sav' | undefined = isLF
+      ? rawMat === 'sav' || rawMat.includes('sticker') || rawMat.includes('vinyl')
+        ? 'sav'
+        : 'banner'
+      : undefined;
+    const lfLength =
+      isLF && req.body.length !== undefined && req.body.length !== '' && Number(req.body.length) > 0
+        ? Number(req.body.length)
+        : undefined;
+    const lfBreadth =
+      isLF && req.body.breadth !== undefined && req.body.breadth !== '' && Number(req.body.breadth) > 0
+        ? Number(req.body.breadth)
+        : undefined;
+    const rawDimUnit = String(req.body.dimensionUnit || '').trim().toLowerCase();
+    const lfDimUnit: 'ft' | 'inches' | undefined =
+      isLF && lfLength && lfBreadth
+        ? rawDimUnit === 'inches' || rawDimUnit === 'in' || rawDimUnit.includes('inch')
+          ? 'inches'
+          : 'ft'
+        : undefined;
+    const lfPricePerSqft =
+      isLF && req.body.pricePerSqft !== undefined && req.body.pricePerSqft !== ''
+        ? Math.max(0, Number(req.body.pricePerSqft))
+        : isLF && !lfLength && !lfBreadth
+          ? unitPrice
+          : undefined;
+    const lfDesignerPerSqft =
+      isLF && req.body.designerPricePerSqft !== undefined && req.body.designerPricePerSqft !== ''
+        ? Math.max(0, Number(req.body.designerPricePerSqft))
+        : isLF && !lfLength && !lfBreadth
+          ? designerUnitPrice
+          : undefined;
     const item = {
       id: `itm-${Date.now()}`,
       businessId: req.body.businessId,
       code,
       name,
+      category,
       kind: (req.body.kind === 'product' ? 'product' : 'service') as 'service' | 'product',
-      unit: String(req.body.unit || 'piece').trim(),
+      unit: String(req.body.unit || (lfDimUnit || (isLF ? 'sq.ft' : 'piece'))).trim(),
       unitPrice,
+      ...(isLF
+        ? {
+            ...(lfMaterial ? { material: lfMaterial } : {}),
+            ...(lfLength && lfBreadth ? { length: lfLength, breadth: lfBreadth, dimensionUnit: lfDimUnit } : {}),
+            ...(lfPricePerSqft !== undefined ? { pricePerSqft: lfPricePerSqft } : {}),
+            ...(designerUnitPrice !== undefined ? { designerUnitPrice } : {}),
+            ...(lfDesignerPerSqft !== undefined ? { designerPricePerSqft: lfDesignerPerSqft } : {}),
+          }
+        : {}),
       costPrice: Math.max(0, Number(req.body.costPrice ?? Math.round(unitPrice * costPct * 100) / 100)),
       taxRate: Math.max(0, Number(req.body.taxRate || 0)),
-      status: 'active' as const,
+      status: (req.body.status === 'inactive' ? 'inactive' : 'active') as 'active' | 'inactive',
     };
     db.items.unshift(item);
-    appendAudit(db, req.authUser!, 'created item', item.name, `GHS ${item.unitPrice}`);
+    appendAudit(db, req.authUser!, 'created item', item.name, `${category} · GHS ${item.unitPrice}`);
     saveDb(db);
     res.status(201).json(item);
+  });
+
+  app.post('/api/workspace/items/bulk', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body?.businessId || '').trim();
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (rawItems.length === 0) {
+      res.status(400).json({ error: 'Upload at least one valid product or service row.' });
+      return;
+    }
+    if (rawItems.length > 1000) {
+      res.status(400).json({ error: 'Maximum 1,000 rows per bulk upload. Split larger files into batches.' });
+      return;
+    }
+    const mode: 'skip' | 'update' = req.body?.mode === 'update' ? 'update' : 'skip';
+    const biz = db.businesses.find((b) => b.id === businessId);
+    const costPct = (biz?.productionCostPercent ?? 74) / 100;
+
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    const errors: string[] = [];
+
+    rawItems.forEach((raw: Record<string, unknown>, idx: number) => {
+      const name = String(raw?.name || '').trim();
+      if (!name) {
+        errors.push(`Row ${idx + 1}: Missing item name.`);
+        return;
+      }
+      const rawPrice = Number(raw?.unitPrice);
+      if (!Number.isFinite(rawPrice) || rawPrice < 0) {
+        errors.push(`Row ${idx + 1} ("${name}"): Invalid selling price.`);
+        return;
+      }
+      const category = normalizeServerCatalogCategory(raw?.category);
+      const isLF = category === 'Large Format Printing';
+      const unitPrice = Math.round(rawPrice * 100) / 100;
+      const rawDes = raw?.designerUnitPrice ?? raw?.designerPricePerSqft;
+      const designerVal =
+        isLF && rawDes !== undefined && rawDes !== '' && rawDes !== null && Number.isFinite(Number(rawDes))
+          ? Math.max(0, Math.round(Number(rawDes) * 100) / 100)
+          : undefined;
+      const rawCost = raw?.costPrice;
+      const costPrice =
+        rawCost !== undefined && rawCost !== '' && rawCost !== null && Number.isFinite(Number(rawCost))
+          ? Math.max(0, Math.round(Number(rawCost) * 100) / 100)
+          : Math.round(unitPrice * costPct * 100) / 100;
+      const kind: 'service' | 'product' = raw?.kind === 'product' ? 'product' : 'service';
+      const rawMat = String(raw?.material || '').trim().toLowerCase();
+      const lfMaterial: 'banner' | 'sav' | undefined = isLF
+        ? rawMat === 'sav' || rawMat.includes('sticker') || rawMat.includes('vinyl')
+          ? 'sav'
+          : 'banner'
+        : undefined;
+      const lfLength =
+        isLF && raw?.length !== undefined && raw?.length !== '' && Number(raw.length) > 0
+          ? Number(raw.length)
+          : undefined;
+      const lfBreadth =
+        isLF && raw?.breadth !== undefined && raw?.breadth !== '' && Number(raw.breadth) > 0
+          ? Number(raw.breadth)
+          : undefined;
+      const rawDimUnit = String(raw?.dimensionUnit || raw?.unit || '').trim().toLowerCase();
+      const lfDimUnit: 'ft' | 'inches' | undefined =
+        isLF && lfLength && lfBreadth
+          ? rawDimUnit === 'inches' || rawDimUnit === 'in' || rawDimUnit.includes('inch')
+            ? 'inches'
+            : 'ft'
+          : undefined;
+      const lfPricePerSqft =
+        isLF && raw?.pricePerSqft !== undefined && raw?.pricePerSqft !== '' && Number.isFinite(Number(raw.pricePerSqft))
+          ? Math.max(0, Number(raw.pricePerSqft))
+          : isLF && !lfLength && !lfBreadth
+            ? unitPrice
+            : undefined;
+      const lfDesignerPerSqft =
+        isLF &&
+        raw?.designerPricePerSqft !== undefined &&
+        raw?.designerPricePerSqft !== '' &&
+        Number.isFinite(Number(raw.designerPricePerSqft))
+          ? Math.max(0, Number(raw.designerPricePerSqft))
+          : isLF && !lfLength && !lfBreadth
+            ? designerVal
+            : undefined;
+      const unit = String(raw?.unit || lfDimUnit || (isLF ? 'sq.ft' : 'piece')).trim();
+      const taxRate = Math.max(0, Number(raw?.taxRate || 0) || 0);
+      const status: 'active' | 'inactive' = raw?.status === 'inactive' ? 'inactive' : 'active';
+      const incomingCode = String(raw?.code || '').trim();
+
+      const existing = db.items.find(
+        (i) =>
+          i.businessId === businessId &&
+          ((incomingCode && i.code.toLowerCase() === incomingCode.toLowerCase()) ||
+            i.name.trim().toLowerCase() === name.toLowerCase())
+      );
+
+      if (existing) {
+        if (mode === 'skip') {
+          skipped += 1;
+          return;
+        }
+        existing.name = name;
+        if (incomingCode) existing.code = incomingCode;
+        existing.category = category;
+        existing.kind = kind;
+        existing.unit = unit;
+        existing.unitPrice = unitPrice;
+        existing.costPrice = costPrice;
+        existing.taxRate = taxRate;
+        existing.status = status;
+        if (isLF) {
+          existing.material = lfMaterial;
+          existing.length = lfLength;
+          existing.breadth = lfBreadth;
+          existing.dimensionUnit = lfDimUnit;
+          existing.pricePerSqft = lfPricePerSqft;
+          existing.designerUnitPrice = designerVal;
+          existing.designerPricePerSqft = lfDesignerPerSqft;
+        } else {
+          existing.material = undefined;
+          existing.length = undefined;
+          existing.breadth = undefined;
+          existing.dimensionUnit = undefined;
+          existing.pricePerSqft = undefined;
+          existing.designerUnitPrice = undefined;
+          existing.designerPricePerSqft = undefined;
+        }
+        updated += 1;
+        return;
+      }
+
+      const code = incomingCode || `PRT-${String(db.items.length + 52).padStart(4, '0')}`;
+      db.items.unshift({
+        id: `itm-${Date.now()}-${idx}-${Math.floor(10 + Math.random() * 90)}`,
+        businessId,
+        code,
+        name,
+        category,
+        kind,
+        unit,
+        unitPrice,
+        ...(isLF
+          ? {
+              ...(lfMaterial ? { material: lfMaterial } : {}),
+              ...(lfLength && lfBreadth ? { length: lfLength, breadth: lfBreadth, dimensionUnit: lfDimUnit } : {}),
+              ...(lfPricePerSqft !== undefined ? { pricePerSqft: lfPricePerSqft } : {}),
+              ...(designerVal !== undefined ? { designerUnitPrice: designerVal } : {}),
+              ...(lfDesignerPerSqft !== undefined ? { designerPricePerSqft: lfDesignerPerSqft } : {}),
+            }
+          : {}),
+        costPrice,
+        taxRate,
+        status,
+      });
+      created += 1;
+    });
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'bulk imported items',
+      `${created} added, ${updated} updated, ${skipped} skipped`,
+      biz?.name || businessId
+    );
+    saveDb(db);
+    res.status(201).json({ created, updated, skipped, errors });
   });
 
   app.patch('/api/workspace/items/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -2424,12 +4994,66 @@ async function startServer() {
     const b = (req.body || {}) as Record<string, unknown>;
     if (b.name !== undefined && String(b.name).trim()) item.name = String(b.name).trim();
     if (b.code !== undefined && String(b.code).trim()) item.code = String(b.code).trim();
+    if (b.category !== undefined) item.category = normalizeServerCatalogCategory(b.category);
     if (b.kind === 'service' || b.kind === 'product') item.kind = b.kind;
     if (b.unit !== undefined) item.unit = String(b.unit).trim();
     if (b.unitPrice !== undefined) item.unitPrice = Math.max(0, Number(b.unitPrice));
     if (b.costPrice !== undefined) item.costPrice = Math.max(0, Number(b.costPrice));
+    if (b.taxRate !== undefined) item.taxRate = Math.max(0, Number(b.taxRate));
     if (b.status === 'active' || b.status === 'inactive') item.status = b.status;
-    appendAudit(db, req.authUser!, 'updated item', item.name, `GHS ${item.unitPrice}`);
+
+    const isLF = item.category === 'Large Format Printing';
+    if (isLF) {
+      if (b.material !== undefined) {
+        const rm = String(b.material || '').trim().toLowerCase();
+        item.material = rm === 'sav' || rm.includes('sticker') || rm.includes('vinyl') ? 'sav' : 'banner';
+      }
+      if (b.length !== undefined) {
+        item.length = b.length === '' || b.length === null || Number(b.length) <= 0 ? undefined : Number(b.length);
+      }
+      if (b.breadth !== undefined) {
+        item.breadth = b.breadth === '' || b.breadth === null || Number(b.breadth) <= 0 ? undefined : Number(b.breadth);
+      }
+      if (b.dimensionUnit !== undefined) {
+        const rdu = String(b.dimensionUnit || '').trim().toLowerCase();
+        item.dimensionUnit =
+          item.length && item.breadth
+            ? rdu === 'inches' || rdu === 'in' || rdu.includes('inch')
+              ? 'inches'
+              : 'ft'
+            : undefined;
+      }
+      if (b.pricePerSqft !== undefined) {
+        item.pricePerSqft =
+          b.pricePerSqft === '' || b.pricePerSqft === null ? undefined : Math.max(0, Number(b.pricePerSqft));
+      } else if (!item.length && !item.breadth) {
+        item.pricePerSqft = item.unitPrice;
+      }
+      const rawDes = b.designerUnitPrice !== undefined ? b.designerUnitPrice : b.designerPricePerSqft;
+      if (rawDes !== undefined) {
+        if (rawDes === '' || rawDes === null) {
+          item.designerUnitPrice = undefined;
+          item.designerPricePerSqft = undefined;
+        } else {
+          const val = Math.max(0, Number(rawDes));
+          item.designerUnitPrice = val;
+          if (!item.length && !item.breadth) item.designerPricePerSqft = val;
+        }
+      }
+      if (b.designerPricePerSqft !== undefined && b.designerPricePerSqft !== '' && b.designerPricePerSqft !== null) {
+        item.designerPricePerSqft = Math.max(0, Number(b.designerPricePerSqft));
+      }
+    } else {
+      item.material = undefined;
+      item.length = undefined;
+      item.breadth = undefined;
+      item.dimensionUnit = undefined;
+      item.pricePerSqft = undefined;
+      item.designerUnitPrice = undefined;
+      item.designerPricePerSqft = undefined;
+    }
+
+    appendAudit(db, req.authUser!, 'updated item', item.name, `${item.category || 'Others'} · GHS ${item.unitPrice}`);
     saveDb(db);
     res.json(item);
   });
@@ -2490,23 +5114,33 @@ async function startServer() {
   app.post('/api/workspace/quotations', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
-    const isWalkIn = !req.body.customerId || req.body.customerId === 'walk-in';
-    const cust = isWalkIn ? undefined : db.customers.find((c) => c.id === req.body.customerId);
-    const branch = req.body.branchId
-      ? db.branches.find((b) => b.id === req.body.branchId && b.businessId === req.body.businessId)
-      : undefined;
     const normalized = normalizeDocumentLines(req.body.lines || [], Number(req.body.taxRate || 0));
     if (normalized.lines.length === 0) {
       res.status(400).json({ error: 'Add at least one line item.' });
       return;
     }
+    const pricingTier = (req.body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
+    const ensuredCustomer = autoEnsureCustomerForDoc(db, req.authUser!, req.body.businessId, req.body || {});
+    if (req.body.autoSaveToCatalog !== false) {
+      autoEnsureCatalogItemsForLines(
+        db,
+        req.authUser!,
+        req.body.businessId,
+        normalized.lines,
+        req.body.lines || [],
+        pricingTier
+      );
+    }
+    const branch = req.body.branchId
+      ? db.branches.find((b) => b.id === req.body.branchId && b.businessId === req.body.businessId)
+      : undefined;
     const status = req.body.status === 'draft' || req.body.status === 'accepted' ? req.body.status : 'sent';
     const qt = {
       id: `qt-${Date.now()}`,
       businessId: req.body.businessId,
-      customerId: isWalkIn ? 'walk-in' : cust?.id || String(req.body.customerId || 'walk-in'),
-      customerName: cust?.name || String(req.body.customerName || 'Walk-in customer').trim(),
-      pricingTier: (req.body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer',
+      customerId: ensuredCustomer.customerId,
+      customerName: ensuredCustomer.customerName,
+      pricingTier,
       branchId: branch?.id || undefined,
       branchName: branch?.name || String(req.body.branchName || '').trim() || undefined,
       subject: String(req.body.subject || '').trim() || undefined,
@@ -2627,21 +5261,21 @@ async function startServer() {
   app.post('/api/workspace/invoices', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
-    const isWalkIn = !req.body.customerId || req.body.customerId === 'walk-in';
-    const cust = isWalkIn ? undefined : db.customers.find((c) => c.id === req.body.customerId);
-    const branch = req.body.branchId
-      ? db.branches.find((b) => b.id === req.body.branchId && b.businessId === req.body.businessId)
-      : undefined;
     const normalized = normalizeDocumentLines(req.body.lines || [], Number(req.body.taxRate || 0));
     if (normalized.lines.length === 0) {
       res.status(400).json({ error: 'Add at least one line item.' });
       return;
     }
+    const pricingTier = (req.body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
     const { lines, subtotal, discountTotal, taxAmount, total } = normalized;
     const netRevenue = Math.max(0, Math.round((subtotal - discountTotal) * 100) / 100);
     const isDraft = req.body.status === 'draft';
     const biz = db.businesses.find((b) => b.id === req.body.businessId);
-    const limit = cust?.debtLimit || biz?.debtLimit || 200;
+    const existingCust =
+      req.body.customerId && req.body.customerId !== 'walk-in' && req.body.customerId !== 'new-inline'
+        ? db.customers.find((c) => c.id === req.body.customerId)
+        : undefined;
+    const limit = existingCust?.debtLimit || biz?.debtLimit || 200;
     const initialPayReq = req.body.initialPayment as
       | { amount?: number; method?: string; moneyAccountId?: string; reference?: string }
       | undefined;
@@ -2650,12 +5284,27 @@ async function startServer() {
         ? Math.min(total, Math.round(Number(initialPayReq.amount) * 100) / 100)
         : 0;
     const netOwedNow = Math.max(0, total - initPayAmt);
-    if (!isDraft && cust && !req.body.overrideDebtLimit && cust.balance + netOwedNow > limit) {
+    if (!isDraft && existingCust && !req.body.overrideDebtLimit && existingCust.balance + netOwedNow > limit) {
       res.status(409).json({
-        error: `Customer debt limit (GHS ${limit.toFixed(2)}) would be exceeded. Current owed: GHS ${cust.balance.toFixed(2)}. Enable manager override to proceed.`,
+        error: `Customer debt limit (GHS ${limit.toFixed(2)}) would be exceeded. Current owed: GHS ${existingCust.balance.toFixed(2)}. Enable manager override to proceed.`,
       });
       return;
     }
+    const ensuredCustomer = autoEnsureCustomerForDoc(db, req.authUser!, req.body.businessId, req.body || {});
+    const cust = ensuredCustomer.customer;
+    if (req.body.autoSaveToCatalog !== false) {
+      autoEnsureCatalogItemsForLines(
+        db,
+        req.authUser!,
+        req.body.businessId,
+        lines,
+        req.body.lines || [],
+        pricingTier
+      );
+    }
+    const branch = req.body.branchId
+      ? db.branches.find((b) => b.id === req.body.branchId && b.businessId === req.body.businessId)
+      : undefined;
     const invNum = `INV-2026-${String(db.invoices.length + 30).padStart(4, '0')}`;
     const issueDate = req.body.issueDate || new Date().toISOString().slice(0, 10);
     const defaultDue = new Date(new Date(issueDate).getTime() + 5 * 86400000).toISOString().slice(0, 10);
@@ -2670,9 +5319,9 @@ async function startServer() {
     const inv = {
       id: `inv-${Date.now()}`,
       businessId: req.body.businessId,
-      customerId: isWalkIn ? 'walk-in' : cust?.id || String(req.body.customerId || 'walk-in'),
-      customerName: cust?.name || String(req.body.customerName || 'Walk-in customer').trim(),
-      pricingTier: (req.body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer',
+      customerId: ensuredCustomer.customerId,
+      customerName: ensuredCustomer.customerName,
+      pricingTier,
       branchId: branch?.id || undefined,
       branchName: branch?.name || String(req.body.branchName || '').trim() || undefined,
       subject: String(req.body.subject || '').trim() || undefined,
@@ -2962,6 +5611,32 @@ async function startServer() {
       const smsBody = `[${bizForSms.smsSettings!.senderId || 'GGAP'}] Receipt ${payment.receiptNumber} CONFIRMED (${bizForSms.currency} ${amount.toFixed(2)} for ${inv.invoiceNumber}, ${statusText}). Download receipt: ${receiptDownloadUrl} | Rate our service: ${reviewUrl}`;
       void sendSmsViaGateway(bizForSms, cust.phone, smsBody);
     }
+    if (cust?.email) {
+      const mail = buildPaymentReceiptEmail({
+        orgName: bizForSms?.name || db.settings.groupName || "G'GAP Group",
+        currency: bizForSms?.currency || 'GHS',
+        customerName: payment.customerName,
+        receiptNumber: payment.receiptNumber,
+        invoiceNumber: inv.invoiceNumber,
+        amount,
+        remaining: Math.max(0, inv.total - inv.paidAmount),
+        status: inv.status,
+        method: payment.method,
+        receiptUrl,
+        reviewUrl,
+      });
+      void sendTransactionalEmail(db, {
+        businessId: inv.businessId,
+        to: cust.email,
+        recipientName: payment.customerName,
+        scope: 'payment',
+        applicationId: payment.id,
+        stage: inv.status === 'paid' ? 'payment_paid' : 'payment_partial',
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+      }).then(() => saveDb(db));
+    }
     saveDb(db);
     broadcastWorkspaceEvent(db, inv.businessId, 'payment:recorded', {
       paymentId: payment.id,
@@ -3047,13 +5722,15 @@ async function startServer() {
       quotedAmount: Math.max(0, Number(req.body.quotedAmount || 0)),
       dueDate: req.body.dueDate || new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
       assignedEmployeeId: emp?.id || null,
-      assignedEmployeeName: emp?.fullName || 'GODFRED EGYIR',
+      assignedEmployeeName: emp?.fullName || String(req.body.assignedEmployeeName || 'Unassigned'),
+      createdByName: req.authUser!.fullName,
+      stageUpdatedAt: new Date().toISOString(),
       status: 'new' as const,
       notes: req.body.notes || '',
       createdAt: new Date().toISOString(),
     };
     db.printJobs.unshift(job);
-    appendAudit(db, req.authUser!, 'created print job', job.jobNumber, job.title);
+    appendAudit(db, req.authUser!, 'created print job', job.jobNumber, `${job.title} (handler: ${job.assignedEmployeeName})`);
     saveDb(db);
     res.status(201).json(job);
   });
@@ -3069,8 +5746,9 @@ async function startServer() {
     const prevStatus = job.status;
     const b = (req.body || {}) as Record<string, unknown>;
     const allowedStatuses: PrintJobStatus[] = ['new', 'designing', 'printing', 'finishing', 'ready', 'delivered', 'cancelled'];
-    if (b.status && allowedStatuses.includes(b.status as PrintJobStatus)) {
+    if (b.status && allowedStatuses.includes(b.status as PrintJobStatus) && b.status !== job.status) {
       job.status = b.status as PrintJobStatus;
+      job.stageUpdatedAt = new Date().toISOString();
     }
     if (b.title !== undefined && String(b.title).trim()) job.title = String(b.title).trim();
     if (b.dueDate !== undefined) job.dueDate = String(b.dueDate);
@@ -3083,6 +5761,7 @@ async function startServer() {
         job.assignedEmployeeName = emp.fullName;
       }
     }
+    // STRICT SMS RULE: Customer ONLY receives SMS when job transitions to 'ready' for pick up.
     if (prevStatus !== 'ready' && job.status === 'ready') {
       const biz = db.businesses.find((item) => item.id === job.businessId);
       const cust = job.customerId ? db.customers.find((c) => c.id === job.customerId) : undefined;
@@ -3092,11 +5771,12 @@ async function startServer() {
         biz.smsSettings.apiKey &&
         cust?.phone
       ) {
-        const msg = `[${biz.smsSettings.senderId || 'GGAP'}] Hello ${cust.name}, your print job ${job.jobNumber} (${job.title}) is READY for pickup at ${biz.name}.`;
+        const msg = `[${biz.smsSettings.senderId || 'GGAP'}] Hello ${cust.name}, your print job ${job.jobNumber} (${job.title}) is DONE and READY for pickup at ${biz.name}.`;
+        job.pickupSmsSentAt = new Date().toISOString();
         void sendSmsViaGateway(biz, cust.phone, msg);
       }
     }
-    appendAudit(db, req.authUser!, 'updated print job', job.jobNumber, `Status: ${job.status}`);
+    appendAudit(db, req.authUser!, 'updated print job', job.jobNumber, `Stage: ${job.status} · Handler: ${job.assignedEmployeeName}`);
     saveDb(db);
     res.json(job);
   });
@@ -3263,21 +5943,891 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // End-of-Day Physical Stock Count (sets actual closing inventory quantities)
+  app.post('/api/workspace/stock/eod-count', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const rawLines = Array.isArray(req.body.lines) ? req.body.lines : [];
+    const lines: StockCountItemLine[] = [];
+    let totalVarianceValue = 0;
+
+    for (const rl of rawLines) {
+      const stk = db.stockItems.find((s) => s.id === rl.stockItemId && s.businessId === businessId);
+      if (!stk) continue;
+      const openingQty = stk.quantityOnHand;
+      const countedQty = Math.max(0, Math.round(Number(rl.countedQty ?? openingQty) * 100) / 100);
+      const variance = Math.round((countedQty - openingQty) * 100) / 100;
+      stk.quantityOnHand = countedQty;
+      totalVarianceValue += variance * stk.unitCost;
+      lines.push({
+        stockItemId: stk.id,
+        sku: stk.sku,
+        name: stk.name,
+        unit: stk.unit,
+        openingQty,
+        countedQty,
+        variance,
+        unitCost: stk.unitCost,
+      });
+    }
+
+    const count = {
+      id: `sc-${Date.now()}`,
+      businessId,
+      countDate: String(req.body.countDate || new Date().toISOString().slice(0, 10)),
+      recordedBy: req.authUser!.fullName,
+      notes: String(req.body.notes || '').trim(),
+      lines,
+      totalVarianceValue: Math.round(totalVarianceValue * 100) / 100,
+      createdAt: new Date().toISOString(),
+    };
+    if (!Array.isArray(db.stockCounts)) db.stockCounts = [];
+    db.stockCounts.unshift(count);
+    appendAudit(db, req.authUser!, 'submitted EOD stock count', count.countDate, `${lines.length} materials counted`);
+    saveDb(db);
+    res.status(201).json({ count, stockItems: db.stockItems.filter((s) => s.businessId === businessId) });
+  });
+
+  // Helper: sanitize and compute daily closing entries + bank reconciliations
+  function parseDailyClosingEntries(
+    rawEntries: unknown[],
+    bizAccounts: DatabaseState['moneyAccounts']
+  ): {
+    entries: DailyClosingEntry[];
+    offSystemCashSales: number;
+    offSystemMomoSales: number;
+    offSystemBankSales: number;
+    officeExpensesTotal: number;
+    personalExpensesTotal: number;
+    bankDrawingsPersonal: number;
+    bankDrawingsToCash: number;
+    cashDepositsToBank: number;
+    momoDepositsToBank: number;
+    momoWithdrawalsToCash: number;
+    cashDepositsToMomo: number;
+    susuContributionsTotal: number;
+    totalBankInflows: number;
+    totalBankOutflows: number;
+    cashDelta: number;
+    momoDelta: number;
+    bankDelta: number;
+  } {
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const allowedTypes = new Set<DailyClosingEntryType>([
+      'off_system_sale',
+      'office_expense',
+      'personal_expense',
+      'bank_drawing',
+      'cash_deposit',
+      'momo_to_bank',
+      'momo_withdrawal',
+      'cash_to_momo',
+      'susu',
+    ]);
+    const allowedChannels = new Set<DailyClosingChannel>(['cash', 'momo', 'bank']);
+    const entries: DailyClosingEntry[] = [];
+
+    for (let idx = 0; idx < rawEntries.length; idx += 1) {
+      const re = rawEntries[idx] as Record<string, unknown>;
+      if (!re || typeof re !== 'object') continue;
+      const type = String(re.type || '') as DailyClosingEntryType;
+      if (!allowedTypes.has(type)) continue;
+      const amount = round2(Number(re.amount || 0));
+      if (!Number.isFinite(amount) || amount <= 0) continue;
+
+      let channel = String(re.channel || 'cash') as DailyClosingChannel;
+      if (!allowedChannels.has(channel)) channel = 'cash';
+      if (type === 'bank_drawing') channel = 'bank';
+      if (type === 'cash_deposit' || type === 'cash_to_momo') channel = 'cash';
+      if (type === 'momo_to_bank' || type === 'momo_withdrawal') channel = 'momo';
+      if (type === 'susu' && channel === 'bank') channel = 'cash';
+
+      const drawingPurpose =
+        type === 'bank_drawing'
+          ? re.drawingPurpose === 'to_cash'
+            ? 'to_cash'
+            : 'personal'
+          : undefined;
+
+      const defaultDescMap: Record<DailyClosingEntryType, string> = {
+        off_system_sale: 'Walk-in / Off-system sale',
+        office_expense: 'Business expense',
+        personal_expense: 'Personal expense',
+        bank_drawing: drawingPurpose === 'to_cash' ? 'Bank withdrawal to shop cash' : 'Bank drawing (personal)',
+        cash_deposit: 'Cash deposited to bank',
+        momo_to_bank: 'MoMo deposited to bank',
+        momo_withdrawal: 'MoMo withdrawal to shop cash',
+        cash_to_momo: 'Cash deposited to MoMo',
+        susu: 'Daily susu contribution',
+      };
+      const description = String(re.description || '').trim() || defaultDescMap[type];
+      const category = String(re.category || '').trim() || undefined;
+      const reference = String(re.reference || '').trim() || undefined;
+      const moneyAccountId =
+        re.moneyAccountId && bizAccounts.some((a) => a.id === String(re.moneyAccountId))
+          ? String(re.moneyAccountId)
+          : undefined;
+      const targetAccountId =
+        re.targetAccountId && bizAccounts.some((a) => a.id === String(re.targetAccountId))
+          ? String(re.targetAccountId)
+          : undefined;
+
+      entries.push({
+        id: String(re.id || `dce-${Date.now()}-${idx}`),
+        type,
+        channel,
+        drawingPurpose,
+        moneyAccountId,
+        targetAccountId,
+        category,
+        description,
+        reference,
+        amount,
+      });
+    }
+
+    let offSystemCashSales = 0;
+    let offSystemMomoSales = 0;
+    let offSystemBankSales = 0;
+    let officeExpensesTotal = 0;
+    let personalExpensesTotal = 0;
+    let bankDrawingsPersonal = 0;
+    let bankDrawingsToCash = 0;
+    let cashDepositsToBank = 0;
+    let momoDepositsToBank = 0;
+    let momoWithdrawalsToCash = 0;
+    let cashDepositsToMomo = 0;
+    let susuContributionsTotal = 0;
+    let totalBankInflows = 0;
+    let totalBankOutflows = 0;
+
+    let cashDelta = 0;
+    let momoDelta = 0;
+    let bankDelta = 0;
+
+    for (const entry of entries) {
+      const amt = entry.amount;
+      switch (entry.type) {
+        case 'off_system_sale':
+          if (entry.channel === 'cash') {
+            offSystemCashSales += amt;
+            cashDelta += amt;
+          } else if (entry.channel === 'momo') {
+            offSystemMomoSales += amt;
+            momoDelta += amt;
+          } else {
+            offSystemBankSales += amt;
+            bankDelta += amt;
+            totalBankInflows += amt;
+          }
+          break;
+        case 'office_expense':
+          officeExpensesTotal += amt;
+          if (entry.channel === 'cash') cashDelta -= amt;
+          else if (entry.channel === 'momo') momoDelta -= amt;
+          else {
+            bankDelta -= amt;
+            totalBankOutflows += amt;
+          }
+          break;
+        case 'personal_expense':
+          personalExpensesTotal += amt;
+          if (entry.channel === 'cash') cashDelta -= amt;
+          else if (entry.channel === 'momo') momoDelta -= amt;
+          else {
+            bankDelta -= amt;
+            totalBankOutflows += amt;
+          }
+          break;
+        case 'bank_drawing':
+          totalBankOutflows += amt;
+          if (entry.drawingPurpose === 'to_cash') {
+            bankDrawingsToCash += amt;
+            bankDelta -= amt;
+            cashDelta += amt;
+          } else {
+            bankDrawingsPersonal += amt;
+            bankDelta -= amt;
+          }
+          break;
+        case 'cash_deposit':
+          cashDepositsToBank += amt;
+          totalBankInflows += amt;
+          cashDelta -= amt;
+          bankDelta += amt;
+          break;
+        case 'momo_to_bank':
+          momoDepositsToBank += amt;
+          totalBankInflows += amt;
+          momoDelta -= amt;
+          bankDelta += amt;
+          break;
+        case 'momo_withdrawal':
+          momoWithdrawalsToCash += amt;
+          momoDelta -= amt;
+          cashDelta += amt;
+          break;
+        case 'cash_to_momo':
+          cashDepositsToMomo += amt;
+          cashDelta -= amt;
+          momoDelta += amt;
+          break;
+        case 'susu':
+          susuContributionsTotal += amt;
+          if (entry.channel === 'momo') momoDelta -= amt;
+          else cashDelta -= amt;
+          break;
+      }
+    }
+
+    return {
+      entries,
+      offSystemCashSales: round2(offSystemCashSales),
+      offSystemMomoSales: round2(offSystemMomoSales),
+      offSystemBankSales: round2(offSystemBankSales),
+      officeExpensesTotal: round2(officeExpensesTotal),
+      personalExpensesTotal: round2(personalExpensesTotal),
+      bankDrawingsPersonal: round2(bankDrawingsPersonal),
+      bankDrawingsToCash: round2(bankDrawingsToCash),
+      cashDepositsToBank: round2(cashDepositsToBank),
+      momoDepositsToBank: round2(momoDepositsToBank),
+      momoWithdrawalsToCash: round2(momoWithdrawalsToCash),
+      cashDepositsToMomo: round2(cashDepositsToMomo),
+      susuContributionsTotal: round2(susuContributionsTotal),
+      totalBankInflows: round2(totalBankInflows),
+      totalBankOutflows: round2(totalBankOutflows),
+      cashDelta: round2(cashDelta),
+      momoDelta: round2(momoDelta),
+      bankDelta: round2(bankDelta),
+    };
+  }
+
+  function applyClosingEntriesToAccounts(
+    db: DatabaseState,
+    businessId: string,
+    closingId: string,
+    closingDate: string,
+    entries: DailyClosingEntry[],
+    direction: 1 | -1
+  ) {
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const bizAccounts = db.moneyAccounts.filter((a) => a.businessId === businessId);
+    const findAccount = (kind: DailyClosingChannel, preferredId?: string) =>
+      (preferredId ? bizAccounts.find((a) => a.id === preferredId && a.kind === kind) : undefined) ||
+      bizAccounts.find((a) => a.kind === kind);
+    const adjustAccount = (kind: DailyClosingChannel, delta: number, preferredId?: string) => {
+      const acc = findAccount(kind, preferredId);
+      if (acc) acc.balance = round2(acc.balance + delta * direction);
+    };
+
+    const cashLedger = db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '1000');
+    const revLedger =
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '4000') ||
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.type === 'income');
+    const expLedger =
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '6000') ||
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.type === 'expense');
+
+    if (direction === -1) {
+      db.expenses = db.expenses.filter(
+        (e) => !(e.source === 'daily_closing' && e.sourceId === closingId)
+      );
+    }
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (entry.type === 'off_system_sale') {
+        adjustAccount(entry.channel, entry.amount, entry.moneyAccountId);
+        if (cashLedger) cashLedger.balance = round2(cashLedger.balance + entry.amount * direction);
+        if (revLedger) revLedger.balance = round2(revLedger.balance + entry.amount * direction);
+      } else if (entry.type === 'office_expense') {
+        const paidAcc = findAccount(entry.channel, entry.moneyAccountId);
+        if (paidAcc) paidAcc.balance = round2(paidAcc.balance - entry.amount * direction);
+        if (cashLedger) cashLedger.balance = round2(cashLedger.balance - entry.amount * direction);
+        if (expLedger) expLedger.balance = round2(expLedger.balance + entry.amount * direction);
+        if (direction === 1) {
+          db.expenses.unshift({
+            id: `exp-dc-${Date.now()}-${i}`,
+            businessId,
+            date: closingDate,
+            category: entry.category || 'Office Expense (Daily Closing)',
+            description: entry.description,
+            amount: entry.amount,
+            accountCode: expLedger?.code || '6000',
+            moneyAccountId: paidAcc?.id || bizAccounts[0]?.id || 'acc-cash',
+            vendor: entry.reference || 'Daily Closing',
+            source: 'daily_closing',
+            sourceId: closingId,
+            reference: entry.reference,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      } else if (entry.type === 'personal_expense') {
+        adjustAccount(entry.channel, -entry.amount, entry.moneyAccountId);
+        if (cashLedger) cashLedger.balance = round2(cashLedger.balance - entry.amount * direction);
+      } else if (entry.type === 'bank_drawing') {
+        if (entry.drawingPurpose === 'to_cash') {
+          adjustAccount('bank', -entry.amount, entry.moneyAccountId);
+          adjustAccount('cash', entry.amount);
+        } else {
+          adjustAccount('bank', -entry.amount, entry.moneyAccountId);
+          if (cashLedger) cashLedger.balance = round2(cashLedger.balance - entry.amount * direction);
+        }
+      } else if (entry.type === 'cash_deposit') {
+        adjustAccount('cash', -entry.amount);
+        adjustAccount('bank', entry.amount, entry.targetAccountId || entry.moneyAccountId);
+      } else if (entry.type === 'momo_to_bank') {
+        adjustAccount('momo', -entry.amount, entry.moneyAccountId);
+        adjustAccount('bank', entry.amount, entry.targetAccountId || entry.moneyAccountId);
+      } else if (entry.type === 'momo_withdrawal') {
+        adjustAccount('momo', -entry.amount, entry.moneyAccountId);
+        adjustAccount('cash', entry.amount);
+      } else if (entry.type === 'cash_to_momo') {
+        adjustAccount('cash', -entry.amount);
+        adjustAccount('momo', entry.amount, entry.targetAccountId || entry.moneyAccountId);
+      } else if (entry.type === 'susu') {
+        adjustAccount(entry.channel, -entry.amount, entry.moneyAccountId);
+        if (cashLedger) cashLedger.balance = round2(cashLedger.balance - entry.amount * direction);
+      }
+    }
+  }
+
+  function buildBankReconciliations(
+    bankAccounts: DatabaseState['moneyAccounts'],
+    entries: DailyClosingEntry[],
+    rawBankActuals: unknown
+  ): DailyClosingBankReconciliation[] {
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const actualMap = new Map<string, number>();
+    if (Array.isArray(rawBankActuals)) {
+      for (const item of rawBankActuals) {
+        if (!item || typeof item !== 'object') continue;
+        const r = item as Record<string, unknown>;
+        const id = String(r.moneyAccountId || '');
+        const act = Number(r.actualClosing);
+        if (id && Number.isFinite(act)) actualMap.set(id, round2(act));
+      }
+    }
+    const defaultBankId = bankAccounts[0]?.id;
+    return bankAccounts.map((ba) => {
+      let cashIn = 0;
+      let cashOut = 0;
+      for (const e of entries) {
+        if (e.type === 'cash_deposit') {
+          const targetId = e.targetAccountId || e.moneyAccountId || defaultBankId;
+          if (targetId === ba.id) cashIn += e.amount;
+        } else if (e.type === 'momo_to_bank') {
+          const targetId = e.targetAccountId || defaultBankId;
+          if (targetId === ba.id) cashIn += e.amount;
+        } else if (e.type === 'off_system_sale' && e.channel === 'bank') {
+          const targetId = e.moneyAccountId || defaultBankId;
+          if (targetId === ba.id) cashIn += e.amount;
+        } else if (e.type === 'bank_drawing') {
+          const targetId = e.moneyAccountId || defaultBankId;
+          if (targetId === ba.id) cashOut += e.amount;
+        } else if ((e.type === 'office_expense' || e.type === 'personal_expense') && e.channel === 'bank') {
+          const targetId = e.moneyAccountId || defaultBankId;
+          if (targetId === ba.id) cashOut += e.amount;
+        }
+      }
+      const openingBalance = round2(Number(ba.balance || 0));
+      const inR = round2(cashIn);
+      const outR = round2(cashOut);
+      const expectedClosing = round2(openingBalance + inR - outR);
+      const actualClosing = actualMap.has(ba.id) ? actualMap.get(ba.id)! : expectedClosing;
+      const variance = round2(actualClosing - expectedClosing);
+      return {
+        moneyAccountId: ba.id,
+        accountName: ba.name,
+        openingBalance,
+        cashIn: inR,
+        cashOut: outR,
+        expectedClosing,
+        actualClosing,
+        variance,
+        reconciled: Math.abs(variance) < 0.01,
+      };
+    });
+  }
+
+  function redactClosingForStaff(c: DailyClosingRecord): DailyClosingRecord {
+    return {
+      id: c.id,
+      businessId: c.businessId,
+      closingDate: c.closingDate,
+      expectedCash: 0,
+      actualCash: 0,
+      expectedMomo: 0,
+      actualMomo: 0,
+      expectedBank: 0,
+      actualBank: 0,
+      cashVariance: 0,
+      momoVariance: 0,
+      bankVariance: 0,
+      totalReceiptsToday: 0,
+      totalExpensesToday: 0,
+      notes: '',
+      closedBy: c.closedBy,
+      createdAt: c.createdAt,
+      locked: true,
+      redacted: true,
+    };
+  }
+
+  // Daily Closing (Cash/MoMo/Bank reconciliation + off-system movements + optional EOD stock count)
+  // Enforces once-per-day submission per business. Once submitted, locked for all non-CEO users.
+  app.post('/api/workspace/daily-closings', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const closingDate = String(req.body.closingDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(closingDate)) {
+      res.status(400).json({ error: 'Invalid closing date format. Expected YYYY-MM-DD.' });
+      return;
+    }
+
+    // Enforce once-per-day submission lock per businessId + closingDate
+    const existingForDate = (db.dailyClosings || []).find(
+      (c) => c.businessId === businessId && c.closingDate === closingDate
+    );
+    if (existingForDate) {
+      res.status(409).json({
+        error:
+          req.authUser!.role === 'ceo'
+            ? `Daily closing for ${closingDate} has already been submitted. Use Edit Closing to modify it.`
+            : `Daily closing for ${closingDate} has already been submitted and locked. Only the CEO / Administrator can view or edit it.`,
+      });
+      return;
+    }
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
+    // Authoritative system balances BEFORE applying this closing's off-system entries
+    const bizAccounts = db.moneyAccounts.filter((a) => a.businessId === businessId);
+    const bizBankAccounts = bizAccounts.filter((a) => a.kind === 'bank');
+    const systemExpectedCash = round2(
+      bizAccounts.filter((a) => a.kind === 'cash').reduce((s, a) => s + Number(a.balance || 0), 0)
+    );
+    const systemExpectedMomo = round2(
+      bizAccounts.filter((a) => a.kind === 'momo').reduce((s, a) => s + Number(a.balance || 0), 0)
+    );
+    const systemExpectedBank = round2(
+      bizBankAccounts.reduce((s, a) => s + Number(a.balance || 0), 0)
+    );
+
+    const rawEntries = Array.isArray(req.body.entries) ? req.body.entries : [];
+    const parsed = parseDailyClosingEntries(rawEntries, bizAccounts);
+
+    const expectedCash = round2(systemExpectedCash + parsed.cashDelta);
+    const expectedMomo = round2(systemExpectedMomo + parsed.momoDelta);
+    const expectedBank = round2(systemExpectedBank + parsed.bankDelta);
+
+    const bankReconciliations = buildBankReconciliations(
+      bizBankAccounts,
+      parsed.entries,
+      req.body.bankReconciliations
+    );
+
+    const actualCash = round2(Number(req.body.actualCash ?? expectedCash));
+    const actualMomo = round2(Number(req.body.actualMomo ?? expectedMomo));
+    const actualBank =
+      Array.isArray(req.body.bankReconciliations) && bankReconciliations.length > 0
+        ? round2(bankReconciliations.reduce((s, br) => s + br.actualClosing, 0))
+        : round2(Number(req.body.actualBank ?? expectedBank));
+
+    if (!Number.isFinite(actualCash) || !Number.isFinite(actualMomo) || !Number.isFinite(actualBank)) {
+      res.status(400).json({ error: 'Actual counted balances must be valid numbers.' });
+      return;
+    }
+
+    const bankVariance = round2(actualBank - expectedBank);
+    const bankReconciled =
+      Math.abs(bankVariance) < 0.01 && bankReconciliations.every((br) => br.reconciled);
+    const notes = String(req.body.notes || '').trim();
+
+    if (!bankReconciled && !notes) {
+      res.status(400).json({
+        error:
+          'Bank balance does not reconcile with recorded cash movements. Please reconcile the bank balance or enter an explanation in Closing Notes.',
+      });
+      return;
+    }
+
+    const closingId = `dc-${Date.now()}`;
+    const applyToAccounts = req.body.applyToAccounts !== false && parsed.entries.length > 0;
+
+    // System receipts & expenses already recorded for closingDate BEFORE adding this closing's expenses
+    const systemReceiptsToday = db.payments
+      .filter((p) => p.businessId === businessId && (p.paymentDate || '').startsWith(closingDate))
+      .reduce((s, p) => s + Number(p.amount || 0), 0);
+    const systemExpensesToday = db.expenses
+      .filter((e) => e.businessId === businessId && (e.date || '').startsWith(closingDate))
+      .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+    if (applyToAccounts) {
+      applyClosingEntriesToAccounts(db, businessId, closingId, closingDate, parsed.entries, 1);
+    }
+
+    let createdStockCount = undefined;
+    const rawStockLines = Array.isArray(req.body.stockLines) ? req.body.stockLines : [];
+    if (rawStockLines.length > 0) {
+      const lines: StockCountItemLine[] = [];
+      let totalVarianceValue = 0;
+      for (const rl of rawStockLines) {
+        const stk = db.stockItems.find((s) => s.id === rl.stockItemId && s.businessId === businessId);
+        if (!stk) continue;
+        const openingQty = stk.quantityOnHand;
+        const usedQty = Math.max(0, round2(Number(rl.usedQty || 0)));
+        const restockedQty = Math.max(0, round2(Number(rl.restockedQty || 0)));
+        const damagedQty = Math.max(0, round2(Number(rl.damagedQty || 0)));
+        const expectedQty = Math.max(0, round2(openingQty + restockedQty - usedQty - damagedQty));
+        const countedQty = Math.max(0, round2(Number(rl.countedQty ?? expectedQty)));
+        const variance = round2(countedQty - expectedQty);
+        const note = String(rl.note || '').trim() || undefined;
+        stk.quantityOnHand = countedQty;
+        totalVarianceValue += variance * stk.unitCost;
+        lines.push({
+          stockItemId: stk.id,
+          sku: stk.sku,
+          name: stk.name,
+          unit: stk.unit,
+          openingQty,
+          usedQty,
+          restockedQty,
+          damagedQty,
+          expectedQty,
+          countedQty,
+          variance,
+          unitCost: stk.unitCost,
+          note,
+        });
+      }
+      if (lines.length > 0) {
+        const varianceItems = lines.filter((l) => Math.abs(l.variance) >= 0.01).length;
+        createdStockCount = {
+          id: `sc-${Date.now()}`,
+          businessId,
+          countDate: closingDate,
+          recordedBy: req.authUser!.fullName,
+          notes: `Daily inventory closing (${closingDate})${varianceItems > 0 ? ` · ${varianceItems} variance(s)` : ' · All balanced'}`,
+          lines,
+          totalVarianceValue: round2(totalVarianceValue),
+          createdAt: new Date().toISOString(),
+        };
+        if (!Array.isArray(db.stockCounts)) db.stockCounts = [];
+        db.stockCounts.unshift(createdStockCount);
+      }
+    }
+
+    const offSystemTotalSales = round2(
+      parsed.offSystemCashSales + parsed.offSystemMomoSales + parsed.offSystemBankSales
+    );
+    const totalReceiptsToday = round2(systemReceiptsToday + offSystemTotalSales);
+    const totalExpensesToday = round2(systemExpensesToday + parsed.officeExpensesTotal);
+    const rawReported = Number(req.body.totalMoneyReceivedReported);
+    const totalMoneyReceivedReported =
+      req.body.totalMoneyReceivedReported !== undefined &&
+      req.body.totalMoneyReceivedReported !== '' &&
+      Number.isFinite(rawReported) &&
+      rawReported >= 0
+        ? round2(rawReported)
+        : totalReceiptsToday;
+
+    const closing: DailyClosingRecord = {
+      id: closingId,
+      businessId,
+      closingDate,
+      totalMoneyReceivedReported,
+      systemExpectedCash,
+      systemExpectedMomo,
+      systemExpectedBank,
+      expectedCash,
+      actualCash,
+      expectedMomo,
+      actualMomo,
+      expectedBank,
+      actualBank,
+      cashVariance: round2(actualCash - expectedCash),
+      momoVariance: round2(actualMomo - expectedMomo),
+      bankVariance,
+      totalReceiptsToday,
+      totalExpensesToday,
+      offSystemCashSales: parsed.offSystemCashSales,
+      offSystemMomoSales: parsed.offSystemMomoSales,
+      offSystemBankSales: parsed.offSystemBankSales,
+      offSystemTotalSales,
+      officeExpensesTotal: parsed.officeExpensesTotal,
+      personalExpensesTotal: parsed.personalExpensesTotal,
+      bankDrawingsPersonal: parsed.bankDrawingsPersonal,
+      bankDrawingsToCash: parsed.bankDrawingsToCash,
+      cashDepositsToBank: parsed.cashDepositsToBank,
+      momoDepositsToBank: parsed.momoDepositsToBank,
+      momoWithdrawalsToCash: parsed.momoWithdrawalsToCash,
+      cashDepositsToMomo: parsed.cashDepositsToMomo,
+      totalBankInflows: parsed.totalBankInflows,
+      totalBankOutflows: parsed.totalBankOutflows,
+      bankReconciled,
+      bankReconciliations,
+      susuContributionsTotal: parsed.susuContributionsTotal,
+      entries: parsed.entries,
+      postedToAccounts: applyToAccounts,
+      stockCountId: createdStockCount?.id,
+      stockCountSummary: createdStockCount
+        ? `${createdStockCount.lines.length} items counted`
+        : undefined,
+      notes,
+      closedBy: req.authUser!.fullName,
+      createdAt: new Date().toISOString(),
+      locked: true,
+    };
+    if (!Array.isArray(db.dailyClosings)) db.dailyClosings = [];
+    db.dailyClosings.unshift(closing);
+    appendAudit(
+      db,
+      req.authUser!,
+      'closed day',
+      closingDate,
+      `Receipts GHS ${closing.totalReceiptsToday.toFixed(2)} (off-system GHS ${offSystemTotalSales.toFixed(2)}) · Office Exp GHS ${parsed.officeExpensesTotal.toFixed(2)} · Personal GHS ${parsed.personalExpensesTotal.toFixed(2)} · Bank In GHS ${parsed.totalBankInflows.toFixed(2)} · Bank Out GHS ${parsed.totalBankOutflows.toFixed(2)} · Bank Var GHS ${bankVariance.toFixed(2)} · Susu GHS ${parsed.susuContributionsTotal.toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { reason: 'daily_closing_created' });
+    res.status(201).json({
+      closing: req.authUser!.role === 'ceo' ? closing : redactClosingForStaff(closing),
+      stockCount: createdStockCount,
+    });
+  });
+
+  // CEO-only edit of a submitted daily closing (safely reverses prior account postings before re-applying)
+  app.patch('/api/workspace/daily-closings/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Access denied: only the CEO / Administrator can view or edit submitted daily closings.',
+      });
+      return;
+    }
+    const db = getDb();
+    const id = String(req.params.id || '');
+    const existing = (db.dailyClosings || []).find((c) => c.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'Daily closing record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, existing.businessId, res)) return;
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const businessId = existing.businessId;
+    const closingDate = existing.closingDate;
+    const bizAccounts = db.moneyAccounts.filter((a) => a.businessId === businessId);
+    const bizBankAccounts = bizAccounts.filter((a) => a.kind === 'bank');
+
+    // Reverse old postings first so editing never double-counts balances or expenses
+    const wasPosted = Boolean(existing.postedToAccounts && existing.entries && existing.entries.length > 0);
+    if (wasPosted && existing.entries) {
+      applyClosingEntriesToAccounts(db, businessId, existing.id, closingDate, existing.entries, -1);
+    }
+
+    const rawEntries = Array.isArray(req.body.entries) ? req.body.entries : existing.entries || [];
+    const parsed = parseDailyClosingEntries(rawEntries, bizAccounts);
+
+    const systemExpectedCash =
+      existing.systemExpectedCash !== undefined
+        ? round2(existing.systemExpectedCash)
+        : round2(bizAccounts.filter((a) => a.kind === 'cash').reduce((s, a) => s + Number(a.balance || 0), 0));
+    const systemExpectedMomo =
+      existing.systemExpectedMomo !== undefined
+        ? round2(existing.systemExpectedMomo)
+        : round2(bizAccounts.filter((a) => a.kind === 'momo').reduce((s, a) => s + Number(a.balance || 0), 0));
+    const systemExpectedBank =
+      existing.systemExpectedBank !== undefined
+        ? round2(existing.systemExpectedBank)
+        : round2(bizBankAccounts.reduce((s, a) => s + Number(a.balance || 0), 0));
+
+    const expectedCash = round2(systemExpectedCash + parsed.cashDelta);
+    const expectedMomo = round2(systemExpectedMomo + parsed.momoDelta);
+    const expectedBank = round2(systemExpectedBank + parsed.bankDelta);
+
+    const bankReconciliations = buildBankReconciliations(
+      bizBankAccounts.map((ba) => {
+        const priorRec = existing.bankReconciliations?.find((r) => r.moneyAccountId === ba.id);
+        return priorRec ? { ...ba, balance: priorRec.openingBalance } : ba;
+      }),
+      parsed.entries,
+      req.body.bankReconciliations ?? existing.bankReconciliations
+    );
+
+    const actualCash = round2(Number(req.body.actualCash ?? existing.actualCash));
+    const actualMomo = round2(Number(req.body.actualMomo ?? existing.actualMomo));
+    const actualBank =
+      Array.isArray(req.body.bankReconciliations) && bankReconciliations.length > 0
+        ? round2(bankReconciliations.reduce((s, br) => s + br.actualClosing, 0))
+        : round2(Number(req.body.actualBank ?? existing.actualBank));
+
+    if (!Number.isFinite(actualCash) || !Number.isFinite(actualMomo) || !Number.isFinite(actualBank)) {
+      // Restore prior postings before returning validation error
+      if (wasPosted && existing.entries) {
+        applyClosingEntriesToAccounts(db, businessId, existing.id, closingDate, existing.entries, 1);
+      }
+      res.status(400).json({ error: 'Actual counted balances must be valid numbers.' });
+      return;
+    }
+
+    const shouldPost =
+      req.body.applyToAccounts !== undefined
+        ? Boolean(req.body.applyToAccounts) && parsed.entries.length > 0
+        : wasPosted && parsed.entries.length > 0;
+
+    if (shouldPost) {
+      applyClosingEntriesToAccounts(db, businessId, existing.id, closingDate, parsed.entries, 1);
+    }
+
+    const systemReceiptsToday = db.payments
+      .filter((p) => p.businessId === businessId && (p.paymentDate || '').startsWith(closingDate))
+      .reduce((s, p) => s + Number(p.amount || 0), 0);
+    const systemExpensesToday = db.expenses
+      .filter(
+        (e) =>
+          e.businessId === businessId &&
+          (e.date || '').startsWith(closingDate) &&
+          !(e.source === 'daily_closing' && e.sourceId === existing.id)
+      )
+      .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+    const offSystemTotalSales = round2(
+      parsed.offSystemCashSales + parsed.offSystemMomoSales + parsed.offSystemBankSales
+    );
+    const bankVariance = round2(actualBank - expectedBank);
+    const bankReconciled =
+      Math.abs(bankVariance) < 0.01 && bankReconciliations.every((br) => br.reconciled);
+    const editReason = String(req.body.editReason || '').trim() || undefined;
+
+    existing.systemExpectedCash = systemExpectedCash;
+    existing.systemExpectedMomo = systemExpectedMomo;
+    existing.systemExpectedBank = systemExpectedBank;
+    existing.expectedCash = expectedCash;
+    existing.actualCash = actualCash;
+    existing.expectedMomo = expectedMomo;
+    existing.actualMomo = actualMomo;
+    existing.expectedBank = expectedBank;
+    existing.actualBank = actualBank;
+    existing.cashVariance = round2(actualCash - expectedCash);
+    existing.momoVariance = round2(actualMomo - expectedMomo);
+    existing.bankVariance = bankVariance;
+    existing.totalReceiptsToday = round2(systemReceiptsToday + offSystemTotalSales);
+    if (req.body.totalMoneyReceivedReported !== undefined) {
+      const rep = Number(req.body.totalMoneyReceivedReported);
+      existing.totalMoneyReceivedReported =
+        Number.isFinite(rep) && rep >= 0 ? round2(rep) : undefined;
+    }
+    existing.totalExpensesToday = round2(systemExpensesToday + parsed.officeExpensesTotal);
+    existing.offSystemCashSales = parsed.offSystemCashSales;
+    existing.offSystemMomoSales = parsed.offSystemMomoSales;
+    existing.offSystemBankSales = parsed.offSystemBankSales;
+    existing.offSystemTotalSales = offSystemTotalSales;
+    existing.officeExpensesTotal = parsed.officeExpensesTotal;
+    existing.personalExpensesTotal = parsed.personalExpensesTotal;
+    existing.bankDrawingsPersonal = parsed.bankDrawingsPersonal;
+    existing.bankDrawingsToCash = parsed.bankDrawingsToCash;
+    existing.cashDepositsToBank = parsed.cashDepositsToBank;
+    existing.momoDepositsToBank = parsed.momoDepositsToBank;
+    existing.momoWithdrawalsToCash = parsed.momoWithdrawalsToCash;
+    existing.cashDepositsToMomo = parsed.cashDepositsToMomo;
+    existing.totalBankInflows = parsed.totalBankInflows;
+    existing.totalBankOutflows = parsed.totalBankOutflows;
+    existing.bankReconciled = bankReconciled;
+    existing.bankReconciliations = bankReconciliations;
+    existing.susuContributionsTotal = parsed.susuContributionsTotal;
+    existing.entries = parsed.entries;
+    existing.postedToAccounts = shouldPost;
+    existing.notes = req.body.notes !== undefined ? String(req.body.notes || '').trim() : existing.notes;
+    existing.locked = true;
+    existing.lastEditedBy = req.authUser!.fullName;
+    existing.lastEditedAt = new Date().toISOString();
+    existing.editReason = editReason;
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'edited daily closing',
+      closingDate,
+      `${editReason ? `Reason: ${editReason} · ` : ''}Off-system GHS ${offSystemTotalSales.toFixed(2)} · Bank In GHS ${parsed.totalBankInflows.toFixed(2)} · Bank Out GHS ${parsed.totalBankOutflows.toFixed(2)} · Bank Var GHS ${bankVariance.toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { reason: 'daily_closing_updated' });
+    res.json({ closing: existing });
+  });
+
+  // Purchase Orders (one-off / walk-in / unknown suppliers — auto-records as Expense)
   app.post('/api/workspace/purchase-orders', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
+    const totalAmount = Math.round(Math.max(0, Number(req.body.totalAmount || 0)) * 100) / 100;
+    const supplierName = String(req.body.supplierName || 'Walk-in / One-off Supplier').trim();
+    const itemsSummary = String(req.body.itemsSummary || '').trim();
+    const orderDate = String(req.body.orderDate || new Date().toISOString().slice(0, 10));
+    const paymentMethod = (['cash', 'mobile_money', 'bank_transfer'].includes(req.body.paymentMethod)
+      ? req.body.paymentMethod
+      : 'cash') as 'cash' | 'mobile_money' | 'bank_transfer';
+    const ma =
+      db.moneyAccounts.find((m) => m.id === req.body.moneyAccountId && m.businessId === req.body.businessId) ||
+      db.moneyAccounts.find(
+        (m) =>
+          m.businessId === req.body.businessId &&
+          ((paymentMethod === 'cash' && m.kind === 'cash') ||
+            (paymentMethod === 'mobile_money' && m.kind === 'momo') ||
+            (paymentMethod === 'bank_transfer' && m.kind === 'bank'))
+      ) ||
+      db.moneyAccounts.find((m) => m.businessId === req.body.businessId);
+
+    const poId = `po-${Date.now()}`;
+    const poNumber = `PO-2026-${String(db.purchaseOrders.length + 1).padStart(4, '0')}`;
+    let expenseId: string | undefined;
+
+    if (totalAmount > 0 && req.body.recordExpense !== false) {
+      expenseId = `exp-po-${Date.now()}`;
+      if (ma) {
+        ma.balance = Math.max(0, Math.round((ma.balance - totalAmount) * 100) / 100);
+      }
+      db.expenses.unshift({
+        id: expenseId,
+        businessId: req.body.businessId,
+        date: orderDate,
+        category: String(req.body.category || 'Materials & consumables').trim(),
+        description: `Purchase Order ${poNumber} (${supplierName}): ${itemsSummary || 'Materials purchased'}`,
+        amount: totalAmount,
+        accountCode: '5000',
+        moneyAccountId: ma?.id || '',
+        vendor: supplierName,
+        source: 'purchase_order',
+        sourceId: poId,
+        reference: poNumber,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
     const po = {
-      id: `po-${Date.now()}`,
+      id: poId,
       businessId: req.body.businessId,
-      poNumber: `PO-2026-${String(db.purchaseOrders.length + 1).padStart(4, '0')}`,
-      supplierName: String(req.body.supplierName || '').trim(),
-      orderDate: req.body.orderDate || new Date().toISOString().slice(0, 10),
-      itemsSummary: String(req.body.itemsSummary || '').trim(),
-      totalAmount: Math.max(0, Number(req.body.totalAmount || 0)),
-      status: 'ordered' as const,
+      poNumber,
+      supplierName,
+      supplierPhone: String(req.body.supplierPhone || '').trim(),
+      isUnknownSupplier: req.body.isUnknownSupplier !== false,
+      orderDate,
+      itemsSummary,
+      totalAmount,
+      paymentMethod,
+      moneyAccountId: ma?.id || '',
+      expenseId,
+      status: (req.body.markReceived ? 'received' : 'ordered') as 'ordered' | 'received',
     };
     db.purchaseOrders.unshift(po);
-    appendAudit(db, req.authUser!, 'created purchase order', po.poNumber, po.supplierName);
+    appendAudit(
+      db,
+      req.authUser!,
+      'created purchase order',
+      po.poNumber,
+      `${po.supplierName} — GHS ${totalAmount.toFixed(2)}${expenseId ? ' (Expense auto-recorded)' : ''}`
+    );
     saveDb(db);
     res.status(201).json(po);
   });
@@ -3395,16 +6945,55 @@ async function startServer() {
     if (b.phone !== undefined) emp.phone = String(b.phone).trim();
     if (b.email !== undefined) emp.email = String(b.email).trim();
     if (b.jobTitle !== undefined) emp.jobTitle = String(b.jobTitle).trim();
-    if (b.basicSalary !== undefined) emp.basicSalary = Math.max(0, Number(b.basicSalary));
-    if (b.allowances !== undefined) emp.allowances = Math.max(0, Number(b.allowances));
+    if (b.employmentType === 'full_time' || b.employmentType === 'part_time' || b.employmentType === 'apprentice') {
+      emp.employmentType = b.employmentType;
+    }
+    if (b.hireDate !== undefined) emp.hireDate = String(b.hireDate).trim();
+    if (b.basicSalary !== undefined) emp.basicSalary = Math.max(0, Number(b.basicSalary) || 0);
+    if (b.allowances !== undefined) emp.allowances = Math.max(0, Number(b.allowances) || 0);
+    if (b.savingsDeduction !== undefined) emp.savingsDeduction = Math.max(0, Number(b.savingsDeduction) || 0);
+    if (b.savingsBalance !== undefined) emp.savingsBalance = Math.max(0, Number(b.savingsBalance) || 0);
     if (b.ssnitMember !== undefined) emp.ssnitMember = Boolean(b.ssnitMember);
     if (b.payoutMethod === 'momo' || b.payoutMethod === 'bank') emp.payoutMethod = b.payoutMethod;
     if (b.momoNetwork !== undefined) emp.momoNetwork = String(b.momoNetwork).trim();
     if (b.momoNumber !== undefined) emp.momoNumber = String(b.momoNumber).trim();
+    if (b.bankName !== undefined) emp.bankName = String(b.bankName).trim();
+    if (b.bankAccount !== undefined) emp.bankAccount = String(b.bankAccount).trim();
     if (b.status === 'active' || b.status === 'on_leave' || b.status === 'inactive') emp.status = b.status;
     appendAudit(db, req.authUser!, 'updated employee', emp.fullName, emp.jobTitle);
     saveDb(db);
     res.json(emp);
+  });
+
+  app.post('/api/workspace/employees/:id/toggle-login', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const emp = db.employees.find((e) => e.id === req.params.id);
+    if (!emp) {
+      res.status(404).json({ error: 'Employee not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, emp.businessId, res)) return;
+    if (!['ceo', 'business_manager', 'hr_manager'].includes(req.authUser!.role)) {
+      res.status(403).json({ error: 'Only administrators or HR managers can lock or unlock staff logins.' });
+      return;
+    }
+    const linked =
+      (emp.userId ? db.users.find((u) => u.id === emp.userId) : undefined) ||
+      (emp.email ? db.users.find((u) => u.email.toLowerCase() === emp.email.toLowerCase()) : undefined);
+    if (!linked) {
+      res.status(404).json({ error: 'This employee does not have a linked system login yet.' });
+      return;
+    }
+    if (linked.id === req.authUser!.id) {
+      res.status(400).json({ error: 'You cannot lock your own active login.' });
+      return;
+    }
+    emp.userId = linked.id;
+    const nextActive = typeof req.body?.active === 'boolean' ? req.body.active : !linked.active;
+    linked.active = nextActive;
+    appendAudit(db, req.authUser!, nextActive ? 'unlocked staff login' : 'locked staff login', emp.fullName, linked.email);
+    saveDb(db);
+    res.json({ employeeId: emp.id, userId: linked.id, active: linked.active, email: linked.email });
   });
 
   app.delete('/api/workspace/employees/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -3449,13 +7038,33 @@ async function startServer() {
       res.status(400).json({ error: 'No active employees found for this business.' });
       return;
     }
+    const activePayItems = (db.payItems || []).filter(
+      (pi) => pi.businessId === businessId && pi.status === 'active'
+    );
+    const activeLoans = (db.staffLoans || []).filter(
+      (ln) => ln.businessId === businessId && ln.status === 'approved' && ln.balanceRemaining > 0
+    );
     const items = staff.map((e) => {
+      const extraAllowances = activePayItems
+        .filter((pi) => pi.kind === 'allowance' && (pi.appliesTo === 'all' || pi.appliesTo === e.id))
+        .reduce((s, pi) => s + (pi.basis === 'percent_basic' ? (e.basicSalary * pi.value) / 100 : pi.value), 0);
+      const extraDeductions = activePayItems
+        .filter((pi) => pi.kind === 'deduction' && (pi.appliesTo === 'all' || pi.appliesTo === e.id))
+        .reduce((s, pi) => s + (pi.basis === 'percent_basic' ? (e.basicSalary * pi.value) / 100 : pi.value), 0);
+      const loanDeduction = activeLoans
+        .filter((ln) => ln.employeeId === e.id)
+        .reduce((s, ln) => s + Math.min(ln.monthlyDeduction, ln.balanceRemaining), 0);
+      const employeeSavings = Math.max(0, Math.round((e.savingsDeduction || 0) * 100) / 100);
+      const otherDeductions = Math.round((extraDeductions + loanDeduction) * 100) / 100;
       const ssnitEmployee = e.ssnitMember ? Math.round(e.basicSalary * 0.055 * 100) / 100 : 0;
       const ssnitEmployer = e.ssnitMember ? Math.round(e.basicSalary * 0.13 * 100) / 100 : 0;
-      const gross = e.basicSalary + e.allowances;
+      const gross = Math.round((e.basicSalary + e.allowances + extraAllowances) * 100) / 100;
       const taxable = Math.max(0, gross - ssnitEmployee);
       const paye = computeGraPaye(taxable);
-      const netPay = Math.round((gross - ssnitEmployee - paye) * 100) / 100;
+      const netPay = Math.max(
+        0,
+        Math.round((gross - ssnitEmployee - paye - employeeSavings - otherDeductions) * 100) / 100
+      );
       return {
         employeeId: e.id,
         fullName: e.fullName,
@@ -3464,6 +7073,8 @@ async function startServer() {
         ssnitEmployee,
         ssnitEmployer,
         paye,
+        employeeSavings,
+        otherDeductions,
         netPay,
       };
     });
@@ -3478,6 +7089,7 @@ async function startServer() {
       totalSsnitEmployer: items.reduce((s, i) => s + i.ssnitEmployer, 0),
       totalPaye: items.reduce((s, i) => s + i.paye, 0),
       totalNet: items.reduce((s, i) => s + i.netPay, 0),
+      savingsCredited: false,
       status: 'approved',
       items,
     };
@@ -3497,13 +7109,419 @@ async function startServer() {
     if (!assertBusinessAccess(db, req.authUser!, run.businessId, res)) return;
     if (req.body.status === 'draft' || req.body.status === 'approved' || req.body.status === 'paid') {
       run.status = req.body.status;
+      if (run.status === 'paid' && !run.savingsCredited) {
+        for (const item of run.items) {
+          const sav = Number(item.employeeSavings || 0);
+          if (sav > 0) {
+            const emp = db.employees.find((e) => e.id === item.employeeId);
+            if (emp) emp.savingsBalance = Math.round(((emp.savingsBalance || 0) + sav) * 100) / 100;
+          }
+        }
+        run.savingsCredited = true;
+      }
     }
     appendAudit(db, req.authUser!, 'updated payroll run', run.monthLabel, `Status: ${run.status}`);
     saveDb(db);
     res.json(run);
   });
 
+  // ── Allowances & Deductions (Pay Items) ────────────────────────────────
+  app.post('/api/workspace/pay-items', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const name = String(req.body.name || '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Pay item name is required.' });
+      return;
+    }
+    const kind = req.body.kind === 'deduction' ? 'deduction' : 'allowance';
+    const basis = req.body.basis === 'percent_basic' ? 'percent_basic' : 'fixed';
+    const value = Math.max(0, Number(req.body.value || 0));
+    const appliesTo = String(req.body.appliesTo || 'all').trim() || 'all';
+    const targetEmp = appliesTo === 'all' ? undefined : db.employees.find((e) => e.id === appliesTo);
+    const item = {
+      id: `pi-${Date.now()}`,
+      businessId,
+      name,
+      kind: kind as 'allowance' | 'deduction',
+      basis: basis as 'fixed' | 'percent_basic',
+      value,
+      appliesTo: targetEmp ? targetEmp.id : 'all',
+      appliesToLabel: targetEmp ? targetEmp.fullName : 'All staff',
+      status: (req.body.status === 'inactive' ? 'inactive' : 'active') as 'active' | 'inactive',
+      createdAt: new Date().toISOString(),
+    };
+    if (!db.payItems) db.payItems = [];
+    db.payItems.unshift(item);
+    appendAudit(db, req.authUser!, 'created pay item', item.name, `${item.kind} · ${item.value}`);
+    saveDb(db);
+    res.status(201).json(item);
+  });
+
+  app.patch('/api/workspace/pay-items/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const item = (db.payItems || []).find((p) => p.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Pay item not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, item.businessId, res)) return;
+    if (req.body.name !== undefined && String(req.body.name).trim()) item.name = String(req.body.name).trim();
+    if (req.body.kind === 'allowance' || req.body.kind === 'deduction') item.kind = req.body.kind;
+    if (req.body.basis === 'fixed' || req.body.basis === 'percent_basic') item.basis = req.body.basis;
+    if (req.body.value !== undefined) item.value = Math.max(0, Number(req.body.value) || 0);
+    if (req.body.appliesTo !== undefined) {
+      const a = String(req.body.appliesTo || 'all').trim() || 'all';
+      const targetEmp = a === 'all' ? undefined : db.employees.find((e) => e.id === a);
+      item.appliesTo = targetEmp ? targetEmp.id : 'all';
+      item.appliesToLabel = targetEmp ? targetEmp.fullName : 'All staff';
+    }
+    if (req.body.status === 'active' || req.body.status === 'inactive') item.status = req.body.status;
+    saveDb(db);
+    res.json(item);
+  });
+
+  app.delete('/api/workspace/pay-items/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!db.payItems) db.payItems = [];
+    const idx = db.payItems.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Pay item not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, db.payItems[idx].businessId, res)) return;
+    db.payItems.splice(idx, 1);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // ── Employee Savings Bank, Deposits & Withdrawals ──────────────────────
+  app.put('/api/workspace/savings/bank', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    const moneyAccountId = String(req.body.moneyAccountId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    if (!db.savingsBankByBusiness) db.savingsBankByBusiness = {};
+    db.savingsBankByBusiness[businessId] = moneyAccountId;
+    appendAudit(db, req.authUser!, 'assigned savings holding bank', businessId, moneyAccountId);
+    saveDb(db);
+    res.json({ businessId, moneyAccountId });
+  });
+
+  app.post('/api/workspace/savings/withdrawals', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const emp =
+      db.employees.find((e) => e.id === req.body.employeeId && e.businessId === businessId) ||
+      db.employees.find((e) => e.userId === req.authUser!.id && e.businessId === businessId);
+    if (!emp) {
+      res.status(404).json({ error: 'Employee record not found.' });
+      return;
+    }
+    const amount = Math.round(Number(req.body.amount || 0) * 100) / 100;
+    if (amount <= 0) {
+      res.status(400).json({ error: 'Enter a withdrawal amount greater than 0.' });
+      return;
+    }
+    const pendingSum = (db.savingsWithdrawals || [])
+      .filter((w) => w.employeeId === emp.id && (w.status === 'pending' || w.status === 'approved'))
+      .reduce((s, w) => s + w.amount, 0);
+    const available = Math.max(0, (emp.savingsBalance || 0) - pendingSum);
+    if (amount > available + 0.001) {
+      res.status(400).json({
+        error: `Requested amount exceeds available savings (GH₵${available.toFixed(2)}).`,
+      });
+      return;
+    }
+    const rec = {
+      id: `sw-${Date.now()}`,
+      businessId,
+      employeeId: emp.id,
+      employeeName: emp.fullName,
+      amount,
+      reason: String(req.body.reason || '').trim(),
+      status: 'pending' as const,
+      createdAt: new Date().toISOString(),
+    };
+    if (!db.savingsWithdrawals) db.savingsWithdrawals = [];
+    db.savingsWithdrawals.unshift(rec);
+    appendAudit(db, req.authUser!, 'requested savings withdrawal', emp.fullName, `GH₵${amount.toFixed(2)}`);
+    saveDb(db);
+    res.status(201).json(rec);
+  });
+
+  app.patch('/api/workspace/savings/withdrawals/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const rec = (db.savingsWithdrawals || []).find((w) => w.id === req.params.id);
+    if (!rec) {
+      res.status(404).json({ error: 'Withdrawal request not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, rec.businessId, res)) return;
+    const nextStatus = req.body.status;
+    if (nextStatus !== 'approved' && nextStatus !== 'paid' && nextStatus !== 'declined') {
+      res.status(400).json({ error: 'Invalid status.' });
+      return;
+    }
+    const wasPaid = rec.status === 'paid';
+    rec.status = nextStatus;
+    if (nextStatus === 'paid' && !wasPaid) {
+      const emp = db.employees.find((e) => e.id === rec.employeeId);
+      if (emp) {
+        emp.savingsBalance = Math.max(0, Math.round(((emp.savingsBalance || 0) - rec.amount) * 100) / 100);
+      }
+    }
+    appendAudit(db, req.authUser!, `savings withdrawal ${nextStatus}`, rec.employeeName, `GH₵${rec.amount.toFixed(2)}`);
+    saveDb(db);
+    res.json(rec);
+  });
+
+  app.post('/api/workspace/savings/deposits', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const emp = db.employees.find((e) => e.id === req.body.employeeId && e.businessId === businessId);
+    if (!emp) {
+      res.status(404).json({ error: 'Select a valid employee.' });
+      return;
+    }
+    const amount = Math.round(Number(req.body.amount || 0) * 100) / 100;
+    if (amount <= 0) {
+      res.status(400).json({ error: 'Deposit amount must be greater than 0.' });
+      return;
+    }
+    const rec = {
+      id: `sd-${Date.now()}`,
+      businessId,
+      employeeId: emp.id,
+      employeeName: emp.fullName,
+      amount,
+      date: String(req.body.date || new Date().toISOString().slice(0, 10)),
+      bankAccountId: String(
+        req.body.bankAccountId || db.savingsBankByBusiness?.[businessId] || ''
+      ),
+      reference: String(req.body.reference || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    if (!db.savingsDeposits) db.savingsDeposits = [];
+    db.savingsDeposits.unshift(rec);
+    emp.savingsBalance = Math.round(((emp.savingsBalance || 0) + amount) * 100) / 100;
+    appendAudit(db, req.authUser!, 'recorded savings deposit', emp.fullName, `GH₵${amount.toFixed(2)}`);
+    saveDb(db);
+    res.status(201).json(rec);
+  });
+
+  // ── Interest-Free Staff Loans ──────────────────────────────────────────
+  app.post('/api/workspace/staff-loans', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const amount = Math.round(Number(req.body.amount || 0) * 100) / 100;
+    const months = Math.max(1, Math.min(60, Math.round(Number(req.body.months || 6))));
+    if (amount <= 0) {
+      res.status(400).json({ error: 'Loan amount must be greater than 0.' });
+      return;
+    }
+    const emp =
+      (req.body.employeeId
+        ? db.employees.find((e) => e.id === req.body.employeeId && e.businessId === businessId)
+        : undefined) ||
+      db.employees.find(
+        (e) =>
+          e.businessId === businessId &&
+          (e.userId === req.authUser!.id ||
+            (e.email && e.email.toLowerCase() === req.authUser!.email.toLowerCase()))
+      );
+    const monthlyDeduction = Math.round((amount / months) * 100) / 100;
+    const loan = {
+      id: `sl-${Date.now()}`,
+      businessId,
+      employeeId: emp?.id || '',
+      userId: req.authUser!.id,
+      employeeName: emp?.fullName || req.authUser!.fullName,
+      amount,
+      months,
+      monthlyDeduction,
+      amountRepaid: 0,
+      balanceRemaining: amount,
+      reason: String(req.body.reason || '').trim(),
+      status: 'pending' as const,
+      createdAt: new Date().toISOString(),
+    };
+    if (!db.staffLoans) db.staffLoans = [];
+    db.staffLoans.unshift(loan);
+    appendAudit(db, req.authUser!, 'applied for staff loan', loan.employeeName, `GH₵${amount.toFixed(2)} / ${months} mo`);
+    saveDb(db);
+    res.status(201).json(loan);
+  });
+
+  app.patch('/api/workspace/staff-loans/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const loan = (db.staffLoans || []).find((l) => l.id === req.params.id);
+    if (!loan) {
+      res.status(404).json({ error: 'Staff loan not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, loan.businessId, res)) return;
+    const emp = db.employees.find((e) => e.id === loan.employeeId);
+    if (req.body.repayAmount !== undefined) {
+      const pay = Math.max(0, Math.round(Number(req.body.repayAmount || 0) * 100) / 100);
+      if (pay > 0 && loan.status === 'approved') {
+        const applied = Math.min(pay, loan.balanceRemaining);
+        loan.amountRepaid = Math.round((loan.amountRepaid + applied) * 100) / 100;
+        loan.balanceRemaining = Math.max(0, Math.round((loan.balanceRemaining - applied) * 100) / 100);
+        if (emp) emp.loanBalance = Math.max(0, Math.round(((emp.loanBalance || 0) - applied) * 100) / 100);
+        if (loan.balanceRemaining <= 0) loan.status = 'repaid';
+        appendAudit(db, req.authUser!, 'recorded staff loan repayment', loan.employeeName, `GH₵${applied.toFixed(2)}`);
+      }
+    } else if (req.body.status === 'approved' || req.body.status === 'declined' || req.body.status === 'repaid') {
+      const prev = loan.status;
+      loan.status = req.body.status;
+      if (loan.status === 'approved' && prev === 'pending') {
+        loan.approvedAt = new Date().toISOString();
+        if (emp) emp.loanBalance = Math.round(((emp.loanBalance || 0) + loan.balanceRemaining) * 100) / 100;
+      } else if (loan.status === 'repaid' && prev === 'approved') {
+        if (emp) emp.loanBalance = Math.max(0, Math.round(((emp.loanBalance || 0) - loan.balanceRemaining) * 100) / 100);
+        loan.amountRepaid = loan.amount;
+        loan.balanceRemaining = 0;
+      }
+      appendAudit(db, req.authUser!, `staff loan ${loan.status}`, loan.employeeName, `GH₵${loan.amount.toFixed(2)}`);
+    }
+    saveDb(db);
+    res.json(loan);
+  });
+
   // Recruitment, Users, Settings, Reviews
+  app.post('/api/workspace/users', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can add team members.' });
+      return;
+    }
+    const b = (req.body || {}) as Record<string, unknown>;
+    const fullName = String(b.fullName || '').trim();
+    const email = String(b.email || '').trim().toLowerCase();
+    const phone = String(b.phone || '').trim();
+    const roleRaw = String(b.role || 'staff').trim() as UserRoleCode;
+    const allowedRoles: UserRoleCode[] = [
+      'ceo',
+      'business_manager',
+      'branch_manager',
+      'accountant',
+      'account_officer',
+      'hr_manager',
+      'sales_officer',
+      'cashier',
+      'supervisor',
+      'staff',
+    ];
+    if (!fullName) {
+      res.status(400).json({ error: 'Full name is required.' });
+      return;
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'A valid email address is required.' });
+      return;
+    }
+    if (db.users.some((u) => u.email.trim().toLowerCase() === email)) {
+      res.status(409).json({ error: 'A user account with this email already exists.' });
+      return;
+    }
+    const role: UserRoleCode = allowedRoles.includes(roleRaw) ? roleRaw : 'staff';
+    const businessId =
+      b.businessId && db.businesses.some((biz) => biz.id === String(b.businessId))
+        ? String(b.businessId)
+        : null;
+    const rawPassword = String(b.password || '').trim();
+    const generatedPassword =
+      rawPassword.length >= 8
+        ? undefined
+        : `GGAP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const finalPassword = rawPassword.length >= 8 ? rawPassword : generatedPassword!;
+
+    const newUser: UserAccount = {
+      id: `usr-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      email,
+      passwordHash: hashPassword(finalPassword),
+      fullName,
+      phone,
+      role,
+      businessId,
+      branchId: null,
+      departmentId: null,
+      active: true,
+      needsOnboarding: false,
+      payoutMethod: 'momo',
+      momoNetwork: 'MTN',
+      momoNumber: phone,
+      bankName: '',
+      bankAccount: '',
+      bankAccountName: fullName,
+      region: 'Central',
+      district: 'Ekumfi',
+      ghanaPostGps: '',
+      createdAt: new Date().toISOString(),
+    };
+    db.users.push(newUser);
+
+    if (b.linkEmployeeId) {
+      const emp = db.employees.find((e) => e.id === String(b.linkEmployeeId));
+      if (emp) {
+        emp.userId = newUser.id;
+        if (!emp.email) emp.email = email;
+      }
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'added team member',
+      newUser.fullName,
+      `Email: ${newUser.email}, Role: ${newUser.role}`
+    );
+    const inviteOrg =
+      (businessId ? db.businesses.find((bz) => bz.id === businessId)?.name : undefined) ||
+      db.settings.groupName ||
+      "G'GAP Group";
+    const loginUrl = `${getPaymentBaseUrl(undefined, req)}/auth`;
+    const inviteParagraphs = [
+      `Hello ${newUser.fullName},`,
+      `You have been invited to join ${inviteOrg} on the G'GAP Multi-Business Portal.`,
+      `Sign in at: ${loginUrl}`,
+      `For security, please change your temporary password immediately after signing in via your Profile page.`,
+    ];
+    void sendTransactionalEmail(db, {
+      businessId: businessId || db.businesses[0]?.id || '',
+      to: newUser.email,
+      recipientName: newUser.fullName,
+      scope: 'staff',
+      stage: 'staff_invitation',
+      subject: `You're invited to ${inviteOrg} — Staff Account Ready`,
+      text: `${inviteParagraphs.join('\n\n')}\n\nEmail: ${newUser.email}\nRole: ${role.replace(/_/g, ' ')}\nTemporary Password: ${finalPassword}`,
+      html: renderBrandedEmailHtml({
+        orgName: inviteOrg,
+        heading: 'Welcome to the team',
+        paragraphs: inviteParagraphs,
+        details: [
+          { label: 'Login Email', value: newUser.email },
+          { label: 'Assigned Role', value: role.replace(/_/g, ' ').toUpperCase() },
+          { label: 'Temporary Password', value: finalPassword },
+          { label: 'Portal Link', value: loginUrl },
+        ],
+        footerNote: `Keep your login credentials private. Invited by ${req.authUser!.fullName}.`,
+      }),
+      sensitive: true,
+      redactedPreview: `Staff invitation email issued for role ${role.replace(/_/g, ' ')} (password redacted).`,
+    }).then(() => saveDb(db));
+    saveDb(db);
+    res.status(201).json({
+      user: sanitizeUser(newUser),
+      ...(generatedPassword ? { temporaryPassword: generatedPassword } : {}),
+    });
+  });
+
   app.patch('/api/workspace/users/:id', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (req.authUser!.role !== 'ceo') {
@@ -3516,15 +7534,1068 @@ async function startServer() {
       return;
     }
     if (target.id === req.authUser!.id && req.body.active === false) {
-      res.status(400).json({ error: 'You cannot suspend your own active CEO account.' });
+      res.status(400).json({ error: 'You cannot deactivate your own active CEO account.' });
       return;
+    }
+    if (target.role === 'ceo' && req.body.role && req.body.role !== 'ceo') {
+      const activeCeos = db.users.filter((u) => u.role === 'ceo' && u.active);
+      if (activeCeos.length <= 1) {
+        res.status(400).json({ error: 'At least one active CEO / Administrator is required.' });
+        return;
+      }
     }
     if (req.body.role) target.role = req.body.role;
     if (req.body.active !== undefined) target.active = Boolean(req.body.active);
     if (req.body.businessId !== undefined) target.businessId = req.body.businessId || null;
+    if (req.body.phone !== undefined) target.phone = String(req.body.phone || '').trim();
+    if (req.body.fullName !== undefined && String(req.body.fullName).trim()) {
+      target.fullName = String(req.body.fullName).trim();
+    }
     appendAudit(db, req.authUser!, 'updated access', target.fullName, `Role: ${target.role}, Active: ${target.active}`);
     saveDb(db);
     res.json(sanitizeUser(target));
+  });
+
+  app.delete('/api/workspace/users/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can delete team members.' });
+      return;
+    }
+    const idx = db.users.findIndex((u) => u.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const target = db.users[idx];
+    if (target.id === req.authUser!.id) {
+      res.status(400).json({ error: 'You cannot delete your own active account.' });
+      return;
+    }
+    if (target.role === 'ceo') {
+      const otherActiveCeos = db.users.filter((u) => u.id !== target.id && u.role === 'ceo' && u.active);
+      if (otherActiveCeos.length === 0) {
+        res.status(400).json({ error: 'Cannot delete the only active CEO / Administrator.' });
+        return;
+      }
+    }
+    db.users.splice(idx, 1);
+    for (const emp of db.employees) {
+      if (emp.userId === target.id) emp.userId = null;
+    }
+    appendAudit(db, req.authUser!, 'deleted user account', target.fullName, target.email);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/workspace/users/:id/reset-password', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can issue temporary passwords.' });
+      return;
+    }
+    const target = db.users.find((u) => u.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const temporaryPassword = `GGAP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    target.passwordHash = hashPassword(temporaryPassword);
+    appendAudit(db, req.authUser!, 'issued temporary password', target.fullName, target.email);
+    const resetOrg = db.settings.groupName || "G'GAP Group";
+    const loginUrl = `${getPaymentBaseUrl(undefined, req)}/auth`;
+    const resetParagraphs = [
+      `Hello ${target.fullName},`,
+      `An administrator has issued a new temporary password for your ${resetOrg} account.`,
+      `Sign in at ${loginUrl} and update your password right away in your Profile settings.`,
+    ];
+    void sendTransactionalEmail(db, {
+      businessId: target.businessId || db.businesses[0]?.id || '',
+      to: target.email,
+      recipientName: target.fullName,
+      scope: 'staff',
+      stage: 'admin_password_reset',
+      subject: `Your ${resetOrg} password has been reset`,
+      text: `${resetParagraphs.join('\n\n')}\n\nTemporary Password: ${temporaryPassword}`,
+      html: renderBrandedEmailHtml({
+        orgName: resetOrg,
+        heading: 'Temporary password issued',
+        paragraphs: resetParagraphs,
+        details: [
+          { label: 'Login Email', value: target.email },
+          { label: 'Temporary Password', value: temporaryPassword },
+          { label: 'Portal Link', value: loginUrl },
+        ],
+        footerNote: `If you did not expect this reset, contact your administrator immediately.`,
+      }),
+      sensitive: true,
+      redactedPreview: 'Administrator temporary password reset email issued (password redacted).',
+    }).then(() => saveDb(db));
+    saveDb(db);
+    res.json({ ok: true, email: target.email, temporaryPassword });
+  });
+
+  const BACKUPS_DIR = path.resolve(process.cwd(), 'data', 'backups');
+  const SAFE_SNAPSHOT_NAME = /^snapshot-[0-9T-]+-[a-z0-9_-]{1,40}\.json$/i;
+
+  const ALLOWED_ARRAY_COLLECTIONS = [
+    'boardMembers',
+    'businesses',
+    'branches',
+    'departments',
+    'customers',
+    'suppliers',
+    'supplierPayments',
+    'items',
+    'quotations',
+    'invoices',
+    'invoiceRequests',
+    'payments',
+    'printJobs',
+    'stockItems',
+    'stockCounts',
+    'dailyClosings',
+    'purchaseOrders',
+    'moneyAccounts',
+    'ledgerAccounts',
+    'expenses',
+    'momoJournal',
+    'journalEntries',
+    'archivedJournalEntries',
+    'employees',
+    'payrollRuns',
+    'payItems',
+    'staffLoans',
+    'savingsWithdrawals',
+    'savingsDeposits',
+    'attendanceRecords',
+    'leaveRequests',
+    'hrLetters',
+    'resignations',
+    'serviceReviews',
+    'vacancies',
+    'jobApplications',
+    'apprenticeshipProgrammes',
+    'apprenticeshipApplications',
+    'freeGrants',
+    'letterTemplates',
+    'customFormQuestions',
+    'applicationFormConfigs',
+    'inquiries',
+    'momoBalances',
+    'businessLoans',
+    'auditLogs',
+    'emailNotifications',
+    'users',
+  ] as const;
+
+  const COLLECTION_ALIASES: Record<string, (typeof ALLOWED_ARRAY_COLLECTIONS)[number]> = {
+    customers: 'customers',
+    clients: 'customers',
+    customer: 'customers',
+    suppliers: 'suppliers',
+    vendors: 'suppliers',
+    supplier_payments: 'supplierPayments',
+    supplierpayments: 'supplierPayments',
+    items: 'items',
+    products: 'items',
+    services: 'items',
+    catalog: 'items',
+    catalog_items: 'items',
+    products_and_services: 'items',
+    quotations: 'quotations',
+    quotes: 'quotations',
+    estimates: 'quotations',
+    invoices: 'invoices',
+    invoice: 'invoices',
+    invoice_requests: 'invoiceRequests',
+    payments: 'payments',
+    receipts: 'payments',
+    print_jobs: 'printJobs',
+    printjobs: 'printJobs',
+    jobs: 'printJobs',
+    stock: 'stockItems',
+    inventory: 'stockItems',
+    stock_items: 'stockItems',
+    stockitems: 'stockItems',
+    stock_counts: 'stockCounts',
+    stockcounts: 'stockCounts',
+    daily_closings: 'dailyClosings',
+    dailyclosings: 'dailyClosings',
+    closings: 'dailyClosings',
+    purchase_orders: 'purchaseOrders',
+    purchaseorders: 'purchaseOrders',
+    purchases: 'purchaseOrders',
+    money_accounts: 'moneyAccounts',
+    moneyaccounts: 'moneyAccounts',
+    bank_accounts: 'moneyAccounts',
+    accounts: 'moneyAccounts',
+    ledger_accounts: 'ledgerAccounts',
+    ledgeraccounts: 'ledgerAccounts',
+    chart_of_accounts: 'ledgerAccounts',
+    expenses: 'expenses',
+    expense: 'expenses',
+    momo_journal: 'momoJournal',
+    momojournal: 'momoJournal',
+    momo_balances: 'momoBalances',
+    momobalances: 'momoBalances',
+    journal_entries: 'journalEntries',
+    journalentries: 'journalEntries',
+    journals: 'journalEntries',
+    archived_journal_entries: 'archivedJournalEntries',
+    employees: 'employees',
+    staff: 'employees',
+    workers: 'employees',
+    payroll_runs: 'payrollRuns',
+    payrollruns: 'payrollRuns',
+    payroll: 'payrollRuns',
+    pay_items: 'payItems',
+    payitems: 'payItems',
+    allowances: 'payItems',
+    staff_loans: 'staffLoans',
+    staffloans: 'staffLoans',
+    savings_withdrawals: 'savingsWithdrawals',
+    savings_deposits: 'savingsDeposits',
+    attendance: 'attendanceRecords',
+    attendance_records: 'attendanceRecords',
+    leave_requests: 'leaveRequests',
+    leaves: 'leaveRequests',
+    hr_letters: 'hrLetters',
+    resignations: 'resignations',
+    service_reviews: 'serviceReviews',
+    reviews: 'serviceReviews',
+    vacancies: 'vacancies',
+    job_vacancies: 'vacancies',
+    job_applications: 'jobApplications',
+    applicants: 'jobApplications',
+    apprenticeship_programmes: 'apprenticeshipProgrammes',
+    apprenticeship_applications: 'apprenticeshipApplications',
+    free_grants: 'freeGrants',
+    letter_templates: 'letterTemplates',
+    inquiries: 'inquiries',
+    messages: 'inquiries',
+    business_loans: 'businessLoans',
+    loans: 'businessLoans',
+    businesses: 'businesses',
+    branches: 'branches',
+    departments: 'departments',
+    board_members: 'boardMembers',
+    users: 'users',
+    audit_logs: 'auditLogs',
+    email_notifications: 'emailNotifications',
+  };
+
+  function stripUnsafeKeys<T>(val: T): T {
+    if (Array.isArray(val)) {
+      return val.map((item) => stripUnsafeKeys(item)) as unknown as T;
+    }
+    if (val && typeof val === 'object') {
+      const clean: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        clean[k] = stripUnsafeKeys(v);
+      }
+      return clean as T;
+    }
+    return val;
+  }
+
+  function snakeToCamelKey(key: string): string {
+    if (!key.includes('_')) return key;
+    return key.replace(/_([a-z0-9])/gi, (_, ch: string) => ch.toUpperCase());
+  }
+
+  function normalizeLegacyRecord(
+    raw: Record<string, unknown>,
+    collection: string,
+    targetBusinessId: string,
+    validBusinessIds: Set<string>,
+    index: number
+  ): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [rawKey, rawVal] of Object.entries(raw)) {
+      if (rawKey === '__proto__' || rawKey === 'constructor' || rawKey === 'prototype') continue;
+      const cleanVal = stripUnsafeKeys(rawVal);
+      const trimmedKey = rawKey.trim();
+      const camelKey = snakeToCamelKey(trimmedKey.replace(/\s+/g, '_').toLowerCase());
+      // Keep original key if it already looked camelCase and differs only in case
+      const isAlreadyCamel = /^[a-z][a-zA-Z0-9]*$/.test(trimmedKey);
+      const destKey = isAlreadyCamel ? trimmedKey : camelKey;
+      if (out[destKey] === undefined) {
+        out[destKey] = cleanVal;
+      }
+    }
+
+    // Ensure every record has a string id
+    if (!out.id || typeof out.id !== 'string') {
+      out.id = `imp-${collection}-${Date.now()}-${index}`;
+    }
+
+    // Remap businessId for business-scoped collections if missing or from old system
+    const nonBizScoped = new Set(['businesses', 'users', 'boardMembers', 'auditLogs']);
+    if (!nonBizScoped.has(collection) && targetBusinessId) {
+      const currentBiz = typeof out.businessId === 'string' ? out.businessId : '';
+      if (!currentBiz || !validBusinessIds.has(currentBiz)) {
+        out.businessId = targetBusinessId;
+      }
+    }
+
+    // Collection-specific friendly defaults for old-system / spreadsheet imports
+    if (collection === 'customers') {
+      if (!out.name && typeof out.fullName === 'string') out.name = out.fullName;
+      if (!out.name && typeof out.customerName === 'string') out.name = out.customerName;
+      out.name = String(out.name || `Customer ${index + 1}`).trim();
+      out.phone = String(out.phone || out.telephone || out.mobile || '').trim();
+      out.email = String(out.email || '').trim();
+      out.address = String(out.address || out.location || '').trim();
+      out.balance = Number.isFinite(Number(out.balance)) ? Number(out.balance) : 0;
+      if (!out.pricingTier) out.pricingTier = 'standard';
+      if (!out.createdAt) out.createdAt = new Date().toISOString();
+    } else if (collection === 'suppliers') {
+      if (!out.name && typeof out.supplierName === 'string') out.name = out.supplierName;
+      out.name = String(out.name || `Supplier ${index + 1}`).trim();
+      out.phone = String(out.phone || '').trim();
+      out.email = String(out.email || '').trim();
+      out.balance = Number.isFinite(Number(out.balance)) ? Number(out.balance) : 0;
+      if (!out.createdAt) out.createdAt = new Date().toISOString();
+    } else if (collection === 'items') {
+      if (!out.name && typeof out.itemName === 'string') out.name = out.itemName;
+      if (!out.name && typeof out.title === 'string') out.name = out.title;
+      out.name = String(out.name || `Item ${index + 1}`).trim();
+      if (!out.code && typeof out.sku === 'string') out.code = out.sku;
+      out.code = String(out.code || `IMP-${String(index + 1).padStart(4, '0')}`).trim();
+      out.category = normalizeServerCatalogCategory(out.category);
+      if (out.unitPrice === undefined && out.price !== undefined) out.unitPrice = Number(out.price) || 0;
+      if (out.unitPrice === undefined && out.sellingPrice !== undefined) out.unitPrice = Number(out.sellingPrice) || 0;
+      out.unitPrice = Math.max(0, Number(out.unitPrice || 0));
+      out.unit = String(out.unit || 'unit').trim();
+      out.kind = out.kind === 'product' ? 'product' : 'service';
+      out.status = out.status === 'inactive' ? 'inactive' : 'active';
+      out.taxRate = Math.max(0, Number(out.taxRate || 0));
+    } else if (collection === 'employees') {
+      if (!out.fullName && typeof out.name === 'string') out.fullName = out.name;
+      out.fullName = String(out.fullName || `Employee ${index + 1}`).trim();
+      out.staffNumber = String(out.staffNumber || out.staffNo || `STF-IMP-${String(index + 1).padStart(3, '0')}`).trim();
+      out.roleTitle = String(out.roleTitle || out.role || out.position || 'Staff').trim();
+      out.employmentType = String(out.employmentType || out.type || 'full_time');
+      out.basicSalary = Math.max(0, Number(out.basicSalary ?? out.salary ?? 0));
+      out.phone = String(out.phone || '').trim();
+      out.email = String(out.email || '').trim();
+      out.status = out.status === 'inactive' || out.status === 'resigned' ? out.status : 'active';
+      if (!out.startDate) out.startDate = new Date().toISOString().slice(0, 10);
+    } else if (collection === 'expenses') {
+      out.description = String(out.description || out.title || out.note || `Expense ${index + 1}`).trim();
+      out.category = String(out.category || 'Administrative overheads').trim();
+      out.amount = Math.max(0, Number(out.amount || 0));
+      out.date = String(out.date || out.expenseDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      out.accountCode = String(out.accountCode || '6000');
+      out.vendor = String(out.vendor || out.payee || '').trim();
+      if (!out.createdAt) out.createdAt = new Date().toISOString();
+    } else if (collection === 'stockItems') {
+      out.name = String(out.name || out.material || `Material ${index + 1}`).trim();
+      out.sku = String(out.sku || out.code || `STK-IMP-${String(index + 1).padStart(3, '0')}`).trim();
+      out.unit = String(out.unit || 'unit').trim();
+      out.quantityOnHand = Math.max(0, Number(out.quantityOnHand ?? out.quantity ?? out.qty ?? 0));
+      out.reorderLevel = Math.max(0, Number(out.reorderLevel ?? 5));
+      out.unitCost = Math.max(0, Number(out.unitCost ?? out.cost ?? 0));
+    } else if (collection === 'payments') {
+      out.amount = Math.max(0, Number(out.amount || 0));
+      out.paymentDate = String(out.paymentDate || out.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      out.receiptNumber = String(out.receiptNumber || `RCP-IMP-${String(index + 1).padStart(4, '0')}`);
+      out.customerName = String(out.customerName || 'Customer').trim();
+      if (!out.method) out.method = 'cash';
+    } else if (collection === 'invoices') {
+      out.invoiceNumber = String(out.invoiceNumber || `INV-IMP-${String(index + 1).padStart(4, '0')}`);
+      out.customerName = String(out.customerName || 'Customer').trim();
+      out.total = Math.max(0, Number(out.total ?? out.amount ?? 0));
+      out.subtotal = Math.max(0, Number(out.subtotal ?? out.total ?? 0));
+      out.taxTotal = Math.max(0, Number(out.taxTotal ?? 0));
+      out.paidAmount = Math.max(0, Number(out.paidAmount ?? out.paid ?? 0));
+      out.issueDate = String(out.issueDate || out.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      out.dueDate = String(out.dueDate || out.issueDate).slice(0, 10);
+      if (!Array.isArray(out.lines)) out.lines = [];
+      if (!out.status) out.status = Number(out.paidAmount) >= Number(out.total) && Number(out.total) > 0 ? 'paid' : 'sent';
+    }
+
+    return out;
+  }
+
+  function createSafetySnapshot(db: DatabaseState, reason: string): string {
+    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const safeReason = String(reason || 'manual')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32) || 'manual';
+    const filename = `snapshot-${stamp}-${safeReason}.json`;
+    const fullPath = path.resolve(BACKUPS_DIR, filename);
+    if (!fullPath.startsWith(BACKUPS_DIR + path.sep)) {
+      throw new Error('Invalid snapshot path');
+    }
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      reason: safeReason,
+      version: 1,
+      counts: {
+        businesses: db.businesses.length,
+        customers: db.customers.length,
+        items: db.items.length,
+        invoices: db.invoices.length,
+        payments: db.payments.length,
+        expenses: db.expenses.length,
+        employees: db.employees.length,
+        users: db.users.length,
+      },
+      state: db,
+    };
+    fs.writeFileSync(fullPath, JSON.stringify(payload, null, 2), 'utf8');
+
+    // Prune older snapshots (keep latest 10)
+    const files = fs
+      .readdirSync(BACKUPS_DIR)
+      .filter((f) => SAFE_SNAPSHOT_NAME.test(f))
+      .sort()
+      .reverse();
+    for (const oldFile of files.slice(10)) {
+      const oldPath = path.resolve(BACKUPS_DIR, oldFile);
+      if (oldPath.startsWith(BACKUPS_DIR + path.sep)) {
+        try {
+          fs.unlinkSync(oldPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+    return filename;
+  }
+
+  function resolveSnapshotFile(filename: string): string | null {
+    const trimmed = String(filename || '').trim();
+    if (!SAFE_SNAPSHOT_NAME.test(trimmed)) return null;
+    const resolved = path.resolve(BACKUPS_DIR, trimmed);
+    if (!resolved.startsWith(BACKUPS_DIR + path.sep)) return null;
+    if (!fs.existsSync(resolved)) return null;
+    return resolved;
+  }
+
+  function applyAllowlistedState(
+    db: DatabaseState,
+    incoming: Partial<DatabaseState>,
+    currentCeo?: UserAccount,
+    preserveCurrentAdmin = true
+  ) {
+    const clean = stripUnsafeKeys(incoming) as Record<string, unknown>;
+    if (clean.settings && typeof clean.settings === 'object' && !Array.isArray(clean.settings)) {
+      db.settings = { ...db.settings, ...(clean.settings as DatabaseState['settings']) };
+    }
+    if (clean.rolePermissions && typeof clean.rolePermissions === 'object' && !Array.isArray(clean.rolePermissions)) {
+      db.rolePermissions = clean.rolePermissions as DatabaseState['rolePermissions'];
+    }
+    if (
+      clean.savingsBankByBusiness &&
+      typeof clean.savingsBankByBusiness === 'object' &&
+      !Array.isArray(clean.savingsBankByBusiness)
+    ) {
+      db.savingsBankByBusiness = clean.savingsBankByBusiness as Record<string, string>;
+    }
+    for (const col of ALLOWED_ARRAY_COLLECTIONS) {
+      if (Array.isArray(clean[col])) {
+        (db as unknown as Record<string, unknown>)[col] = clean[col];
+      }
+    }
+    if (preserveCurrentAdmin && currentCeo) {
+      const exists = db.users.some(
+        (u) => u.id === currentCeo.id || u.email.toLowerCase() === currentCeo.email.toLowerCase()
+      );
+      if (!exists) {
+        db.users.unshift(currentCeo);
+      }
+    }
+  }
+
+  app.post('/api/workspace/system/reset', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can reset system data.' });
+      return;
+    }
+    const {
+      scope,
+      confirmPhrase,
+      password,
+      removeNonAdminUsers = true,
+      zeroAccountBalances = true,
+    } = (req.body || {}) as {
+      scope?: string;
+      confirmPhrase?: string;
+      password?: string;
+      removeNonAdminUsers?: boolean;
+      zeroAccountBalances?: boolean;
+    };
+
+    const isFullWipe = scope === 'wipe_all';
+    const expectedPhrase = isFullWipe ? 'DELETE ALL DATA' : 'RESET';
+    if (String(confirmPhrase || '').trim().toUpperCase() !== expectedPhrase) {
+      res.status(400).json({ error: `Type ${expectedPhrase} to confirm this action.` });
+      return;
+    }
+    const ceo = db.users.find((u) => u.id === req.authUser!.id);
+    if (!ceo || !password || !verifyPassword(password, ceo.passwordHash)) {
+      res.status(401).json({ error: 'Incorrect administrator password.' });
+      return;
+    }
+
+    // Always capture an automatic server-side safety snapshot before deleting anything
+    const snapshotFilename = createSafetySnapshot(db, `pre-reset-${scope || 'unknown'}`);
+
+    const cleared: string[] = [];
+    if (scope === 'sales' || scope === 'all_transactions' || isFullWipe) {
+      db.quotations = [];
+      db.invoices = [];
+      db.payments = [];
+      db.expenses = [];
+      db.invoiceRequests = [];
+      db.dailyClosings = [];
+      db.serviceReviews = [];
+      db.supplierPayments = [];
+      db.purchaseOrders = [];
+      db.printJobs = [];
+      db.stockCounts = [];
+      db.momoJournal = [];
+      db.momoBalances = [];
+      db.journalEntries = [];
+      db.archivedJournalEntries = [];
+      db.businessLoans = [];
+      cleared.push('Sales, Invoices, Payments, Expenses, Closings, Print Jobs, Journals & Loans');
+    }
+    if (scope === 'payroll' || scope === 'all_transactions' || isFullWipe) {
+      db.payrollRuns = [];
+      db.staffLoans = [];
+      db.savingsWithdrawals = [];
+      db.savingsDeposits = [];
+      db.attendanceRecords = [];
+      db.leaveRequests = [];
+      db.hrLetters = [];
+      db.resignations = [];
+      cleared.push('Payroll runs, Staff loans, Savings history, Attendance, Leave & HR letters');
+    }
+    if (scope === 'recruitment' || scope === 'all_transactions' || isFullWipe) {
+      db.jobApplications = [];
+      db.apprenticeshipApplications = [];
+      db.apprenticeshipVouchers = [];
+      db.freeGrants = [];
+      db.inquiries = [];
+      db.emailNotifications = [];
+      cleared.push('Job & Apprenticeship applications, Form vouchers, Grants, Inquiries & Email logs');
+    }
+    if (isFullWipe) {
+      db.customers = [];
+      db.suppliers = [];
+      db.items = [];
+      db.stockItems = [];
+      db.employees = [];
+      db.payItems = [];
+      db.vacancies = [];
+      db.apprenticeshipProgrammes = [];
+      db.boardMembers = [];
+      db.savingsBankByBusiness = {};
+      cleared.push('Customers, Suppliers, Products & Services, Stock Items, Employees, Pay Items & Vacancies');
+
+      if (zeroAccountBalances !== false) {
+        for (const ma of db.moneyAccounts) ma.balance = 0;
+        for (const la of db.ledgerAccounts) la.balance = 0;
+        cleared.push('Cash, MoMo, Bank & Ledger balances reset to 0.00');
+      }
+      if (removeNonAdminUsers !== false) {
+        const beforeCount = db.users.length;
+        db.users = db.users.filter((u) => u.id === ceo.id);
+        const removed = Math.max(0, beforeCount - db.users.length);
+        if (removed > 0) {
+          cleared.push(`Removed ${removed} non-admin user ${removed === 1 ? 'account' : 'accounts'} (your CEO login was preserved)`);
+        }
+      }
+      db.auditLogs = [];
+    }
+
+    if (cleared.length === 0) {
+      res.status(400).json({ error: 'Select a valid reset scope.' });
+      return;
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      isFullWipe ? 'performed full system reset' : 'reset system data',
+      scope || 'unknown',
+      `Backup: ${snapshotFilename} · ${cleared.join('; ')}`
+    );
+    saveDb(db);
+    res.json({ ok: true, cleared, snapshotFilename });
+  });
+
+  // Restore / Import Data from Old System (JSON backup, partial tables, or Excel/CSV rows)
+  app.post(
+    '/api/workspace/system/restore-legacy',
+    express.json({ limit: '25mb' }),
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const db = getDb();
+      if (req.authUser!.role !== 'ceo') {
+        res.status(403).json({ error: 'Only CEO / Administrator can restore system data.' });
+        return;
+      }
+      const {
+        collections,
+        settings,
+        rolePermissions,
+        mode = 'merge',
+        targetBusinessId,
+        preserveCurrentAdmin = true,
+        password,
+        confirmPhrase,
+      } = (req.body || {}) as {
+        collections?: Record<string, unknown>;
+        settings?: Record<string, unknown>;
+        rolePermissions?: Record<string, unknown>;
+        mode?: 'merge' | 'replace';
+        targetBusinessId?: string;
+        preserveCurrentAdmin?: boolean;
+        password?: string;
+        confirmPhrase?: string;
+      };
+
+      const ceo = db.users.find((u) => u.id === req.authUser!.id);
+      if (!ceo || !password || !verifyPassword(password, ceo.passwordHash)) {
+        res.status(401).json({ error: 'Incorrect administrator password.' });
+        return;
+      }
+      if (mode === 'replace' && String(confirmPhrase || '').trim().toUpperCase() !== 'RESTORE') {
+        res.status(400).json({ error: 'Type RESTORE to confirm replacing existing collections.' });
+        return;
+      }
+      if (!collections || typeof collections !== 'object' || Array.isArray(collections)) {
+        res.status(400).json({ error: 'No collections provided to restore.' });
+        return;
+      }
+
+      const snapshotFilename = createSafetySnapshot(db, `pre-restore-${mode}`);
+      const ceoBackup = { ...ceo };
+
+      const validBizIds = new Set(db.businesses.map((b) => b.id));
+      const fallbackBizId =
+        (targetBusinessId && validBizIds.has(targetBusinessId) ? targetBusinessId : '') ||
+        db.businesses[0]?.id ||
+        '';
+
+      // Process `businesses` first if included so validBizIds contains newly restored businesses
+      const rawKeys = Object.keys(collections).sort((a, b) =>
+        a.toLowerCase() === 'businesses' ? -1 : b.toLowerCase() === 'businesses' ? 1 : 0
+      );
+
+      const summary: Array<{ collection: string; added: number; skipped: number; total: number }> = [];
+
+      for (const rawKey of rawKeys) {
+        if (rawKey === '__proto__' || rawKey === 'constructor' || rawKey === 'prototype') continue;
+        const normKey = rawKey.trim().toLowerCase().replace(/[\s-]+/g, '_');
+        const targetCol =
+          (ALLOWED_ARRAY_COLLECTIONS as readonly string[]).includes(rawKey)
+            ? (rawKey as (typeof ALLOWED_ARRAY_COLLECTIONS)[number])
+            : COLLECTION_ALIASES[normKey];
+        if (!targetCol) continue;
+
+        const rawList = collections[rawKey];
+        if (!Array.isArray(rawList)) continue;
+
+        const normalizedRows = rawList
+          .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
+          .map((r, idx) =>
+            normalizeLegacyRecord(r, targetCol, fallbackBizId, validBizIds, idx)
+          );
+
+        if (targetCol === 'businesses') {
+          for (const b of normalizedRows) {
+            if (typeof b.id === 'string') validBizIds.add(b.id);
+          }
+        }
+
+        const existingArr = Array.isArray((db as unknown as Record<string, unknown>)[targetCol])
+          ? ([...((db as unknown as Record<string, unknown>)[targetCol] as Record<string, unknown>[])] )
+          : [];
+
+        if (mode === 'replace') {
+          (db as unknown as Record<string, unknown>)[targetCol] = normalizedRows;
+          summary.push({
+            collection: targetCol,
+            added: normalizedRows.length,
+            skipped: 0,
+            total: normalizedRows.length,
+          });
+        } else {
+          // Merge mode: deduplicate by id, plus natural key (email/code/invoiceNumber/receiptNumber/staffNumber)
+          const existingIds = new Set(existingArr.map((x) => String(x.id || '').toLowerCase()).filter(Boolean));
+          const existingNatural = new Set<string>();
+          for (const x of existingArr) {
+            if (targetCol === 'users' && x.email) existingNatural.add(String(x.email).toLowerCase());
+            if (targetCol === 'items' && x.code && x.businessId) {
+              existingNatural.add(`${x.businessId}::${String(x.code).toLowerCase()}`);
+            }
+            if (targetCol === 'invoices' && x.invoiceNumber) {
+              existingNatural.add(String(x.invoiceNumber).toLowerCase());
+            }
+            if (targetCol === 'payments' && x.receiptNumber) {
+              existingNatural.add(String(x.receiptNumber).toLowerCase());
+            }
+            if (targetCol === 'employees' && x.staffNumber && x.businessId) {
+              existingNatural.add(`${x.businessId}::${String(x.staffNumber).toLowerCase()}`);
+            }
+          }
+
+          let added = 0;
+          let skipped = 0;
+          for (const row of normalizedRows) {
+            const idKey = String(row.id || '').toLowerCase();
+            let natKey = '';
+            if (targetCol === 'users' && row.email) natKey = String(row.email).toLowerCase();
+            if (targetCol === 'items' && row.code && row.businessId) {
+              natKey = `${row.businessId}::${String(row.code).toLowerCase()}`;
+            }
+            if (targetCol === 'invoices' && row.invoiceNumber) {
+              natKey = String(row.invoiceNumber).toLowerCase();
+            }
+            if (targetCol === 'payments' && row.receiptNumber) {
+              natKey = String(row.receiptNumber).toLowerCase();
+            }
+            if (targetCol === 'employees' && row.staffNumber && row.businessId) {
+              natKey = `${row.businessId}::${String(row.staffNumber).toLowerCase()}`;
+            }
+
+            if ((idKey && existingIds.has(idKey)) || (natKey && existingNatural.has(natKey))) {
+              skipped += 1;
+              continue;
+            }
+            existingArr.push(row);
+            if (idKey) existingIds.add(idKey);
+            if (natKey) existingNatural.add(natKey);
+            added += 1;
+          }
+          (db as unknown as Record<string, unknown>)[targetCol] = existingArr;
+          summary.push({
+            collection: targetCol,
+            added,
+            skipped,
+            total: existingArr.length,
+          });
+        }
+      }
+
+      if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
+        const cleanSettings = stripUnsafeKeys(settings) as Partial<DatabaseState['settings']>;
+        db.settings = { ...db.settings, ...cleanSettings };
+      }
+      if (rolePermissions && typeof rolePermissions === 'object' && !Array.isArray(rolePermissions)) {
+        db.rolePermissions = stripUnsafeKeys(rolePermissions) as DatabaseState['rolePermissions'];
+      }
+
+      // Always protect current CEO account when preserveCurrentAdmin is enabled
+      if (preserveCurrentAdmin !== false) {
+        const hasCeo = db.users.some(
+          (u) => u.id === ceoBackup.id || u.email.toLowerCase() === ceoBackup.email.toLowerCase()
+        );
+        if (!hasCeo) {
+          db.users.unshift(ceoBackup);
+        }
+      }
+
+      if (summary.length === 0 && !settings) {
+        res.status(400).json({ error: 'No recognizable collections found in the uploaded file.' });
+        return;
+      }
+
+      const totalAdded = summary.reduce((s, r) => s + r.added, 0);
+      appendAudit(
+        db,
+        req.authUser!,
+        `restored data (${mode})`,
+        `${summary.length} collections`,
+        `${totalAdded} records restored · Backup: ${snapshotFilename}`
+      );
+      saveDb(db);
+      res.json({ ok: true, mode, totalAdded, summary, snapshotFilename });
+    }
+  );
+
+  // List automatic server-side safety snapshots (CEO only)
+  app.get('/api/workspace/system/snapshots', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can view system snapshots.' });
+      return;
+    }
+    if (!fs.existsSync(BACKUPS_DIR)) {
+      res.json({ snapshots: [] });
+      return;
+    }
+    const files = fs
+      .readdirSync(BACKUPS_DIR)
+      .filter((f) => SAFE_SNAPSHOT_NAME.test(f))
+      .sort()
+      .reverse();
+    const snapshots = files
+      .map((filename) => {
+        const resolved = resolveSnapshotFile(filename);
+        if (!resolved) return null;
+        try {
+          const stat = fs.statSync(resolved);
+          const parsed = JSON.parse(fs.readFileSync(resolved, 'utf8')) as {
+            exportedAt?: string;
+            reason?: string;
+            counts?: Record<string, number>;
+          };
+          return {
+            filename,
+            sizeBytes: stat.size,
+            exportedAt: parsed.exportedAt || stat.mtime.toISOString(),
+            reason: parsed.reason || 'snapshot',
+            counts: parsed.counts || {},
+          };
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    res.json({ snapshots });
+  });
+
+  // Download a safety snapshot JSON (CEO only)
+  app.get('/api/workspace/system/snapshots/:filename/download', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can download snapshots.' });
+      return;
+    }
+    const resolved = resolveSnapshotFile(String(req.params.filename || ''));
+    if (!resolved) {
+      res.status(404).json({ error: 'Snapshot not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(resolved)}"`);
+    res.sendFile(resolved);
+  });
+
+  // Roll back to a saved safety snapshot (CEO only, password + confirmation required)
+  app.post('/api/workspace/system/snapshots/:filename/rollback', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can roll back snapshots.' });
+      return;
+    }
+    const { password, confirmPhrase } = (req.body || {}) as {
+      password?: string;
+      confirmPhrase?: string;
+    };
+    if (String(confirmPhrase || '').trim().toUpperCase() !== 'ROLLBACK') {
+      res.status(400).json({ error: 'Type ROLLBACK to confirm restoring this snapshot.' });
+      return;
+    }
+    const ceo = db.users.find((u) => u.id === req.authUser!.id);
+    if (!ceo || !password || !verifyPassword(password, ceo.passwordHash)) {
+      res.status(401).json({ error: 'Incorrect administrator password.' });
+      return;
+    }
+    const resolved = resolveSnapshotFile(String(req.params.filename || ''));
+    if (!resolved) {
+      res.status(404).json({ error: 'Snapshot not found.' });
+      return;
+    }
+    const raw = JSON.parse(fs.readFileSync(resolved, 'utf8')) as { state?: Partial<DatabaseState> };
+    if (!raw?.state || !Array.isArray(raw.state.businesses)) {
+      res.status(400).json({ error: 'Snapshot file is corrupted or invalid.' });
+      return;
+    }
+    const preRollbackBackup = createSafetySnapshot(db, 'pre-rollback');
+    const ceoBackup = { ...ceo };
+    applyAllowlistedState(db, raw.state, ceoBackup, true);
+    appendAudit(
+      db,
+      req.authUser!,
+      'rolled back snapshot',
+      path.basename(resolved),
+      `Safety backup: ${preRollbackBackup}`
+    );
+    saveDb(db);
+    res.json({ ok: true, restoredFrom: path.basename(resolved), preRollbackBackup });
+  });
+
+  app.post('/api/workspace/applications/send-email', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const { scope, applicationId, subject, message } = (req.body || {}) as {
+      scope?: 'recruitment' | 'apprenticeship';
+      applicationId?: string;
+      subject?: string;
+      message?: string;
+    };
+    if (scope === 'recruitment') {
+      const appRec = db.jobApplications.find((a) => a.id === applicationId);
+      if (!appRec) {
+        res.status(404).json({ error: 'Job application not found.' });
+        return;
+      }
+      const vac = db.vacancies.find((v) => v.id === appRec.vacancyId);
+      const bizId = vac?.businessId || db.businesses[0]?.id || '';
+      if (bizId && !assertBusinessAccess(db, req.authUser!, bizId, res)) return;
+      if (!appRec.email) {
+        res.status(400).json({ error: 'Applicant does not have an email address on file.' });
+        return;
+      }
+      const orgName = db.businesses.find((b) => b.id === bizId)?.name || db.settings.groupName || "G'GAP";
+      const defaultMail = buildJobStageEmail(orgName, appRec);
+      const finalSubject = String(subject || '').trim() || defaultMail.subject;
+      const customText = String(message || '').trim();
+      const finalText = customText || defaultMail.text;
+      const finalHtml = customText
+        ? renderBrandedEmailHtml({
+            orgName,
+            heading: finalSubject,
+            paragraphs: customText.split(/\n{2,}/),
+          })
+        : defaultMail.html;
+      const log = await sendApplicantProgressEmail(db, {
+        businessId: bizId,
+        to: appRec.email,
+        applicantName: appRec.fullName,
+        scope: 'recruitment',
+        applicationId: appRec.id,
+        stage: appRec.status,
+        subject: finalSubject,
+        text: finalText,
+        html: finalHtml,
+      });
+      saveDb(db);
+      res.json(log);
+      return;
+    }
+    if (scope === 'apprenticeship') {
+      const rec = db.apprenticeshipApplications.find((a) => a.id === applicationId);
+      if (!rec) {
+        res.status(404).json({ error: 'Apprenticeship application not found.' });
+        return;
+      }
+      const prog = db.apprenticeshipProgrammes.find((p) => p.id === rec.programmeId);
+      const bizId = prog?.businessId || db.businesses[0]?.id || '';
+      if (bizId && !assertBusinessAccess(db, req.authUser!, bizId, res)) return;
+      if (!rec.email) {
+        res.status(400).json({ error: 'Applicant does not have an email address on file.' });
+        return;
+      }
+      const orgName = db.businesses.find((b) => b.id === bizId)?.name || db.settings.groupName || "G'GAP";
+      const defaultMail = buildApprenticeshipStageEmail(orgName, rec);
+      const finalSubject = String(subject || '').trim() || defaultMail.subject;
+      const customText = String(message || '').trim();
+      const finalText = customText || defaultMail.text;
+      const finalHtml = customText
+        ? renderBrandedEmailHtml({
+            orgName,
+            heading: finalSubject,
+            paragraphs: customText.split(/\n{2,}/),
+          })
+        : defaultMail.html;
+      const log = await sendApplicantProgressEmail(db, {
+        businessId: bizId,
+        to: rec.email,
+        applicantName: rec.fullName,
+        scope: 'apprenticeship',
+        applicationId: rec.id,
+        stage: rec.status,
+        subject: finalSubject,
+        text: finalText,
+        html: finalHtml,
+      });
+      saveDb(db);
+      res.json(log);
+      return;
+    }
+    res.status(400).json({ error: 'Invalid application scope.' });
+  });
+
+  app.post('/api/workspace/email-logs/test', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can send test emails.' });
+      return;
+    }
+    const db = getDb();
+    const to = String((req.body || {}).to || req.authUser!.email || '').trim();
+    if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      res.status(400).json({ error: 'Enter a valid recipient email address.' });
+      return;
+    }
+    const orgName = db.settings.groupName || "G'GAP Group";
+    const { from } = getEmailProviderStatus();
+    const paragraphs = [
+      `This is a test transactional email sent from ${orgName} via Resend.`,
+      `If you received this message, your RESEND_API_KEY and EMAIL_FROM configuration are working properly for production delivery.`,
+    ];
+    const log = await sendTransactionalEmail(db, {
+      businessId: db.businesses[0]?.id || '',
+      to,
+      recipientName: req.authUser!.fullName,
+      scope: 'system',
+      stage: 'test_email',
+      subject: `Resend Test Email — ${orgName}`,
+      text: paragraphs.join('\n\n'),
+      html: renderBrandedEmailHtml({
+        orgName,
+        heading: 'Resend email delivery verified',
+        paragraphs,
+        details: [
+          { label: 'Provider', value: 'Resend' },
+          { label: 'Sender (EMAIL_FROM)', value: from },
+          { label: 'Triggered By', value: req.authUser!.fullName },
+          { label: 'Timestamp', value: new Date().toISOString() },
+        ],
+      }),
+    });
+    saveDb(db);
+    res.json(log ? sanitizeEmailLog(log) : null);
+  });
+
+  app.post('/api/workspace/email-logs/:id/retry', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can retry email deliveries.' });
+      return;
+    }
+    const db = getDb();
+    const log = (db.emailNotifications || []).find((l) => l.id === req.params.id);
+    if (!log) {
+      res.status(404).json({ error: 'Email log entry not found.' });
+      return;
+    }
+    if (log.status === 'sent') {
+      res.status(400).json({ error: 'This email has already been delivered.' });
+      return;
+    }
+    if (!log.retryable || !log.textBody || !log.htmlBody) {
+      res.status(400).json({
+        error: 'Sensitive credential emails (OTPs / temporary passwords) cannot be replayed. Trigger a fresh reset instead.',
+      });
+      return;
+    }
+    const { from } = getEmailProviderStatus();
+    const result = await deliverViaResendWithRetry({
+      from,
+      to: log.to,
+      subject: log.subject,
+      text: log.textBody,
+      html: log.htmlBody,
+    });
+    log.status = result.status;
+    log.provider = 'resend';
+    log.messageId = result.messageId || log.messageId;
+    log.attempts = (log.attempts || 0) + result.attempts;
+    log.detail = result.detail;
+    log.retryable = result.status !== 'sent';
+    log.lastAttemptAt = new Date().toISOString();
+    saveDb(db);
+    res.json(sanitizeEmailLog(log));
   });
 
   app.patch('/api/workspace/settings', requireAuth, (req: AuthedRequest, res) => {
@@ -3565,7 +8636,45 @@ async function startServer() {
     res.json(inq);
   });
 
-  app.patch('/api/workspace/job-applications/:id', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/workspace/job-applications', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const fullName = String(b.fullName || '').trim();
+    if (!fullName) {
+      res.status(400).json({ error: 'Applicant full name is required.' });
+      return;
+    }
+    const vac = db.vacancies.find((v) => v.id === b.vacancyId);
+    const bizId = vac?.businessId || String(b.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, bizId, res)) return;
+    const allowed = ['submitted', 'shortlisted', 'interview', 'offer', 'hired', 'declined'] as const;
+    const status = allowed.includes(b.status as (typeof allowed)[number])
+      ? (b.status as (typeof allowed)[number])
+      : 'submitted';
+    const record = {
+      id: `ja-${Date.now()}`,
+      vacancyId: vac?.id || String(b.vacancyId || ''),
+      vacancyTitle: vac?.title || String(b.vacancyTitle || 'General Application').trim(),
+      fullName,
+      phone: String(b.phone || '').trim(),
+      email: String(b.email || '').trim(),
+      qualifications: String(b.qualifications || '').trim(),
+      coverNote: String(b.coverNote || '').trim(),
+      status,
+      reviewed: status !== 'submitted',
+      rating: b.rating ? Math.min(5, Math.max(1, Number(b.rating))) : undefined,
+      expectedSalary: b.expectedSalary ? Math.max(0, Number(b.expectedSalary)) : undefined,
+      source: String(b.source || 'Direct / Walk-in').trim(),
+      answers: typeof b.answers === 'object' && b.answers ? (b.answers as Record<string, string>) : undefined,
+      submittedAt: new Date().toISOString(),
+    };
+    db.jobApplications.unshift(record);
+    appendAudit(db, req.authUser!, 'added job applicant', record.fullName, record.vacancyTitle);
+    saveDb(db);
+    res.status(201).json(record);
+  });
+
+  app.patch('/api/workspace/job-applications/:id', requireAuth, async (req: AuthedRequest, res) => {
     const db = getDb();
     const appRec = db.jobApplications.find((a) => a.id === req.params.id);
     if (!appRec) {
@@ -3574,11 +8683,153 @@ async function startServer() {
     }
     const vac = db.vacancies.find((v) => v.id === appRec.vacancyId);
     if (vac && !assertBusinessAccess(db, req.authUser!, vac.businessId, res)) return;
-    const allowed = ['submitted', 'shortlisted', 'interview', 'hired', 'declined'] as const;
-    appRec.status = allowed.includes(req.body.status) ? req.body.status : 'shortlisted';
+    const prevStatus = appRec.status;
+    const b = (req.body || {}) as Record<string, unknown>;
+    const allowed = ['submitted', 'shortlisted', 'interview', 'offer', 'hired', 'declined'] as const;
+    if (b.status !== undefined && allowed.includes(b.status as (typeof allowed)[number])) {
+      appRec.status = b.status as (typeof allowed)[number];
+      if (appRec.status !== 'submitted') appRec.reviewed = true;
+    }
+    if (b.reviewed !== undefined) appRec.reviewed = Boolean(b.reviewed);
+    if (b.rating !== undefined) appRec.rating = Math.min(5, Math.max(0, Number(b.rating) || 0));
+    if (b.expectedSalary !== undefined) appRec.expectedSalary = Math.max(0, Number(b.expectedSalary) || 0);
+    if (b.offeredSalary !== undefined) appRec.offeredSalary = Math.max(0, Number(b.offeredSalary) || 0);
+    if (b.interviewDate !== undefined) appRec.interviewDate = String(b.interviewDate || '');
+    if (b.interviewTime !== undefined) appRec.interviewTime = String(b.interviewTime || '');
+    if (b.interviewLocation !== undefined) appRec.interviewLocation = String(b.interviewLocation || '');
+    if (b.interviewNotes !== undefined) appRec.interviewNotes = String(b.interviewNotes || '');
+    if (b.qualifications !== undefined) appRec.qualifications = String(b.qualifications || '');
+    if (b.coverNote !== undefined) appRec.coverNote = String(b.coverNote || '');
     appendAudit(db, req.authUser!, 'updated job applicant', appRec.fullName, appRec.status);
+
+    let emailNotification: EmailNotificationLog | null = null;
+    if (appRec.status !== prevStatus && appRec.email) {
+      const bizId = vac?.businessId || db.businesses[0]?.id || '';
+      const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
+      const mail = buildJobStageEmail(orgName, appRec);
+      emailNotification = await sendApplicantProgressEmail(db, {
+        businessId: bizId,
+        to: appRec.email,
+        applicantName: appRec.fullName,
+        scope: 'recruitment',
+        applicationId: appRec.id,
+        stage: appRec.status,
+        ...mail,
+      });
+    }
     saveDb(db);
-    res.json(appRec);
+    res.json({ ...appRec, emailNotification });
+  });
+
+  app.delete('/api/workspace/job-applications/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const idx = db.jobApplications.findIndex((a) => a.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Application not found.' });
+      return;
+    }
+    const appRec = db.jobApplications[idx];
+    const vac = db.vacancies.find((v) => v.id === appRec.vacancyId);
+    if (vac && !assertBusinessAccess(db, req.authUser!, vac.businessId, res)) return;
+    db.jobApplications.splice(idx, 1);
+    appendAudit(db, req.authUser!, 'deleted job applicant', appRec.fullName, appRec.vacancyTitle);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/workspace/job-applications/:id/hire', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const appRec = db.jobApplications.find((a) => a.id === req.params.id);
+    if (!appRec) {
+      res.status(404).json({ error: 'Application not found.' });
+      return;
+    }
+    const vac = db.vacancies.find((v) => v.id === appRec.vacancyId);
+    const b = (req.body || {}) as Record<string, unknown>;
+    const bizId = vac?.businessId || String(b.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, bizId, res)) return;
+
+    const existing = appRec.hiredEmployeeId
+      ? db.employees.find((e) => e.id === appRec.hiredEmployeeId)
+      : undefined;
+    if (existing) {
+      appRec.status = 'hired';
+      appRec.reviewed = true;
+      saveDb(db);
+      res.json({ application: appRec, employee: existing });
+      return;
+    }
+
+    const empCount = db.employees.filter((e) => e.businessId === bizId).length + 1;
+    const empType =
+      b.employmentType === 'part_time' || b.employmentType === 'apprentice'
+        ? b.employmentType
+        : 'full_time';
+    const staffNumber = String(b.staffNumber || `GG-${String(empCount).padStart(3, '0')}`).trim();
+    const { userId, defaultLogin } = provisionDefaultStaffLogin(db, {
+      fullName: appRec.fullName,
+      email: appRec.email,
+      phone: appRec.phone,
+      staffNumber,
+      businessId: bizId,
+      branchId: vac?.branchId || null,
+      avatarUrl: appRec.passportPhotoUrl,
+    });
+    const employee = {
+      id: `emp-${Date.now()}`,
+      businessId: bizId,
+      userId,
+      staffNumber,
+      fullName: appRec.fullName,
+      phone: appRec.phone,
+      email: appRec.email || defaultLogin.email,
+      jobTitle: String(b.jobTitle || appRec.vacancyTitle || 'Staff').trim(),
+      employmentType: empType as 'full_time' | 'part_time' | 'apprentice',
+      hireDate: String(b.hireDate || new Date().toISOString().slice(0, 10)),
+      basicSalary: Math.max(0, Number(b.basicSalary ?? appRec.offeredSalary ?? appRec.expectedSalary ?? 0)),
+      allowances: Math.max(0, Number(b.allowances ?? 0)),
+      ssnitMember: b.ssnitMember !== false,
+      payoutMethod: (b.payoutMethod === 'bank' ? 'bank' : 'momo') as 'momo' | 'bank',
+      momoNetwork: String(b.momoNetwork || 'MTN MoMo'),
+      momoNumber: String(b.momoNumber || appRec.phone || ''),
+      bankName: String(b.bankName || ''),
+      bankAccount: String(b.bankAccount || ''),
+      savingsBalance: 0,
+      loanBalance: 0,
+      status: 'active' as const,
+    };
+    db.employees.unshift(employee);
+    appRec.status = 'hired';
+    appRec.reviewed = true;
+    appRec.offeredSalary = employee.basicSalary;
+    appRec.hiredEmployeeId = employee.id;
+    appendAudit(
+      db,
+      req.authUser!,
+      'hired applicant onto payroll',
+      appRec.fullName,
+      `${employee.jobTitle} · GHS ${employee.basicSalary.toFixed(2)} · login ${defaultLogin.email}`
+    );
+    let emailNotification: EmailNotificationLog | null = null;
+    if (appRec.email) {
+      const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
+      const mail = buildJobStageEmail(
+        orgName,
+        { ...appRec, status: 'hired' },
+        { staffNumber: employee.staffNumber, loginEmail: defaultLogin.email }
+      );
+      emailNotification = await sendApplicantProgressEmail(db, {
+        businessId: bizId,
+        to: appRec.email,
+        applicantName: appRec.fullName,
+        scope: 'recruitment',
+        applicationId: appRec.id,
+        stage: 'hired',
+        ...mail,
+      });
+    }
+    saveDb(db);
+    res.status(201).json({ application: appRec, employee, defaultLogin, emailNotification });
   });
 
   app.post('/api/workspace/vacancies', requireAuth, (req: AuthedRequest, res) => {
@@ -3589,17 +8840,47 @@ async function startServer() {
       res.status(400).json({ error: 'Vacancy title is required.' });
       return;
     }
+    const rawStatus = String(req.body.status || '').toLowerCase();
+    const status: 'open' | 'draft' | 'closed' =
+      rawStatus === 'closed'
+        ? 'closed'
+        : rawStatus === 'draft'
+          ? 'draft'
+          : req.body.published === false
+            ? 'draft'
+            : 'open';
+    const cvRaw = String(req.body.cvRequirement || 'none');
+    const cvRequirement: 'none' | 'optional' | 'required' =
+      cvRaw === 'required' || cvRaw === 'optional' ? cvRaw : 'none';
+    const branchId = req.body.branchId ? String(req.body.branchId) : null;
+    const branchName = branchId
+      ? db.branches.find((br) => br.id === branchId)?.name || String(req.body.branchName || '')
+      : 'Any / head office';
     const v = {
       id: `vac-${Date.now()}`,
       businessId: bizId,
       title: String(req.body.title).trim(),
-      department: String(req.body.department || 'Operations').trim(),
-      location: String(req.body.location || 'Ekumfi Essarkyir').trim(),
-      employmentType: String(req.body.employmentType || 'Full-time').trim(),
-      summary: String(req.body.summary || '').trim(),
-      requirements: String(req.body.requirements || '').trim(),
-      closingDate: req.body.closingDate || '2027-02-28',
-      published: true,
+      branchId,
+      branchName,
+      department: String(req.body.department || 'None').trim(),
+      location: String(req.body.location || branchName || 'Head office').trim(),
+      employmentType: String(req.body.employmentType || 'Full time').trim(),
+      summary: sanitizeRichHtml(req.body.summary),
+      requirements: sanitizeRichHtml(req.body.requirements),
+      closingDate: normalizeExpiryDate(req.body.expiry_date ?? req.body.closingDate) || '2027-02-28',
+      expiry_date: normalizeExpiryDate(req.body.expiry_date ?? req.body.closingDate) || '2027-02-28',
+      proposedSalary:
+        req.body.proposedSalary !== undefined
+          ? Math.max(0, Number(req.body.proposedSalary) || 0)
+          : req.body.salaryMin
+            ? Math.max(0, Number(req.body.salaryMin) || 0)
+            : 0,
+      salaryMin: req.body.salaryMin ? Math.max(0, Number(req.body.salaryMin)) : undefined,
+      salaryMax: req.body.salaryMax ? Math.max(0, Number(req.body.salaryMax)) : undefined,
+      slots: req.body.slots ? Math.max(1, Number(req.body.slots)) : 1,
+      status,
+      cvRequirement,
+      published: status === 'open',
     };
     db.vacancies.unshift(v);
     appendAudit(db, req.authUser!, 'published vacancy', v.title, v.location);
@@ -3615,10 +8896,48 @@ async function startServer() {
       return;
     }
     if (!assertBusinessAccess(db, req.authUser!, v.businessId, res)) return;
-    if (req.body.published !== undefined) v.published = Boolean(req.body.published);
+    if (req.body.status !== undefined) {
+      const s = String(req.body.status).toLowerCase();
+      if (s === 'open' || s === 'draft' || s === 'closed') {
+        v.status = s;
+        v.published = s === 'open';
+      }
+    } else if (req.body.published !== undefined) {
+      v.published = Boolean(req.body.published);
+      v.status = v.published ? 'open' : 'draft';
+    }
     if (req.body.title !== undefined && String(req.body.title).trim()) v.title = String(req.body.title).trim();
-    if (req.body.closingDate !== undefined) v.closingDate = String(req.body.closingDate);
-    appendAudit(db, req.authUser!, 'updated vacancy', v.title, v.published ? 'Published' : 'Unpublished');
+    if (req.body.branchId !== undefined) {
+      v.branchId = req.body.branchId ? String(req.body.branchId) : null;
+      v.branchName = v.branchId
+        ? db.branches.find((br) => br.id === v.branchId)?.name || ''
+        : 'Any / head office';
+    }
+    if (req.body.department !== undefined) v.department = String(req.body.department).trim();
+    if (req.body.location !== undefined) v.location = String(req.body.location).trim();
+    if (req.body.employmentType !== undefined) v.employmentType = String(req.body.employmentType).trim();
+    if (req.body.summary !== undefined) v.summary = sanitizeRichHtml(req.body.summary);
+    if (req.body.requirements !== undefined) v.requirements = sanitizeRichHtml(req.body.requirements);
+    if (req.body.expiry_date !== undefined) {
+      const exp = normalizeExpiryDate(req.body.expiry_date);
+      v.expiry_date = exp;
+      if (exp) v.closingDate = exp;
+      else if (req.body.expiry_date === '') v.closingDate = '';
+    } else if (req.body.closingDate !== undefined) {
+      const exp = normalizeExpiryDate(req.body.closingDate);
+      v.closingDate = exp || String(req.body.closingDate);
+      v.expiry_date = exp;
+    }
+    if (req.body.proposedSalary !== undefined)
+      v.proposedSalary = Math.max(0, Number(req.body.proposedSalary) || 0);
+    if (req.body.salaryMin !== undefined) v.salaryMin = Math.max(0, Number(req.body.salaryMin) || 0);
+    if (req.body.salaryMax !== undefined) v.salaryMax = Math.max(0, Number(req.body.salaryMax) || 0);
+    if (req.body.slots !== undefined) v.slots = Math.max(1, Number(req.body.slots) || 1);
+    if (req.body.cvRequirement !== undefined) {
+      const cv = String(req.body.cvRequirement);
+      if (cv === 'none' || cv === 'optional' || cv === 'required') v.cvRequirement = cv;
+    }
+    appendAudit(db, req.authUser!, 'updated vacancy', v.title, v.status || (v.published ? 'open' : 'draft'));
     saveDb(db);
     res.json(v);
   });
@@ -3638,6 +8957,252 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Letter Templates (Recruitment & Apprenticeship)
+  app.post('/api/workspace/letter-templates', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const bizId = String(b.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, bizId, res)) return;
+    const name = String(b.name || '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Template name is required.' });
+      return;
+    }
+    const cats = ['offer', 'appointment', 'interview', 'rejection', 'admission'] as const;
+    const tpl = {
+      id: `tpl-${Date.now()}`,
+      businessId: bizId,
+      name,
+      category: cats.includes(b.category as (typeof cats)[number])
+        ? (b.category as (typeof cats)[number])
+        : 'offer',
+      subject: String(b.subject || name).trim(),
+      body: String(b.body || '').trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    if (!Array.isArray(db.letterTemplates)) db.letterTemplates = [];
+    db.letterTemplates.unshift(tpl);
+    saveDb(db);
+    res.status(201).json(tpl);
+  });
+
+  app.patch('/api/workspace/letter-templates/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const tpl = (db.letterTemplates || []).find((t) => t.id === req.params.id);
+    if (!tpl) {
+      res.status(404).json({ error: 'Template not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, tpl.businessId, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    if (b.name !== undefined && String(b.name).trim()) tpl.name = String(b.name).trim();
+    if (b.subject !== undefined) tpl.subject = String(b.subject).trim();
+    if (b.body !== undefined) tpl.body = String(b.body).trim();
+    const cats = ['offer', 'appointment', 'interview', 'rejection', 'admission'] as const;
+    if (b.category !== undefined && cats.includes(b.category as (typeof cats)[number])) {
+      tpl.category = b.category as (typeof cats)[number];
+    }
+    tpl.updatedAt = new Date().toISOString();
+    saveDb(db);
+    res.json(tpl);
+  });
+
+  app.delete('/api/workspace/letter-templates/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!Array.isArray(db.letterTemplates)) db.letterTemplates = [];
+    const idx = db.letterTemplates.findIndex((t) => t.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Template not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, db.letterTemplates[idx].businessId, res)) return;
+    db.letterTemplates.splice(idx, 1);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Custom Form Questions (Recruitment & Apprenticeship)
+  app.post('/api/workspace/form-questions', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const bizId = String(b.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, bizId, res)) return;
+    const prompt = String(b.prompt || '').trim();
+    if (!prompt) {
+      res.status(400).json({ error: 'Question prompt is required.' });
+      return;
+    }
+    const scope = b.scope === 'apprenticeship' ? 'apprenticeship' : 'recruitment';
+    const types = ['text', 'textarea', 'yes_no', 'select', 'number'] as const;
+    const fieldType = types.includes(b.fieldType as (typeof types)[number])
+      ? (b.fieldType as (typeof types)[number])
+      : 'text';
+    if (!Array.isArray(db.customFormQuestions)) db.customFormQuestions = [];
+    const q = {
+      id: `q-${Date.now()}`,
+      businessId: bizId,
+      scope: scope as 'recruitment' | 'apprenticeship',
+      targetId: b.targetId ? String(b.targetId) : null,
+      prompt,
+      fieldType,
+      options: Array.isArray(b.options)
+        ? b.options.map((o) => String(o).trim()).filter(Boolean)
+        : undefined,
+      required: Boolean(b.required),
+      active: b.active !== false,
+      order: db.customFormQuestions.filter((x) => x.businessId === bizId && x.scope === scope).length + 1,
+    };
+    db.customFormQuestions.push(q);
+    saveDb(db);
+    res.status(201).json(q);
+  });
+
+  app.patch('/api/workspace/form-questions/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const q = (db.customFormQuestions || []).find((x) => x.id === req.params.id);
+    if (!q) {
+      res.status(404).json({ error: 'Question not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, q.businessId, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    if (b.prompt !== undefined && String(b.prompt).trim()) q.prompt = String(b.prompt).trim();
+    if (b.required !== undefined) q.required = Boolean(b.required);
+    if (b.active !== undefined) q.active = Boolean(b.active);
+    if (b.targetId !== undefined) q.targetId = b.targetId ? String(b.targetId) : null;
+    if (Array.isArray(b.options)) q.options = b.options.map((o) => String(o).trim()).filter(Boolean);
+    saveDb(db);
+    res.json(q);
+  });
+
+  app.delete('/api/workspace/form-questions/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!Array.isArray(db.customFormQuestions)) db.customFormQuestions = [];
+    const idx = db.customFormQuestions.findIndex((x) => x.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Question not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, db.customFormQuestions[idx].businessId, res)) return;
+    db.customFormQuestions.splice(idx, 1);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Sectioned Application Form Config (Recruitment & Apprenticeship)
+  app.put('/api/workspace/form-config/:scope', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const scope = req.params.scope === 'apprenticeship' ? 'apprenticeship' : req.params.scope === 'recruitment' ? 'recruitment' : null;
+    if (!scope) {
+      res.status(400).json({ error: 'Invalid scope.' });
+      return;
+    }
+    const b = (req.body || {}) as Record<string, unknown>;
+    const bizId = String(b.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, bizId, res)) return;
+    if (!Array.isArray(b.sections)) {
+      res.status(400).json({ error: 'sections array is required.' });
+      return;
+    }
+    const validTypes: FormAnswerType[] = [
+      'text',
+      'textarea',
+      'date',
+      'number',
+      'yes_no',
+      'select',
+      'email',
+      'phone',
+      'file',
+    ];
+    const sections: FormQuestionSection[] = b.sections.slice(0, 30).map((secRaw, sIdx) => {
+      const s = (secRaw || {}) as Record<string, unknown>;
+      const qs = Array.isArray(s.questions) ? s.questions : [];
+      return {
+        id: String(s.id || `${scope}-sec-${Date.now()}-${sIdx}`),
+        heading: String(s.heading || `Section ${sIdx + 1}`).trim(),
+        note: s.note ? String(s.note).trim() : '',
+        questions: qs.slice(0, 60).map((qRaw, qIdx) => {
+          const q = (qRaw || {}) as Record<string, unknown>;
+          const answerType = validTypes.includes(q.answerType as FormAnswerType)
+            ? (q.answerType as FormAnswerType)
+            : 'text';
+          const options = Array.isArray(q.options)
+            ? q.options.map((o) => String(o).trim()).filter(Boolean)
+            : undefined;
+          return {
+            id: String(q.id || `${scope}-q-${Date.now()}-${sIdx}-${qIdx}`),
+            prompt: String(q.prompt || `Question ${qIdx + 1}`).trim(),
+            answerType,
+            required: Boolean(q.required),
+            ...(options && options.length > 0 ? { options } : {}),
+          };
+        }),
+      };
+    });
+    if (!Array.isArray(db.applicationFormConfigs)) db.applicationFormConfigs = [];
+    const now = new Date().toISOString();
+    let cfg = db.applicationFormConfigs.find((c) => c.businessId === bizId && c.scope === scope);
+    if (cfg) {
+      cfg.sections = sections;
+      cfg.isCustomised = true;
+      cfg.updatedAt = now;
+    } else {
+      cfg = {
+        id: `cfg-${scope === 'recruitment' ? 'rec' : 'app'}-${bizId}`,
+        businessId: bizId,
+        scope,
+        isCustomised: true,
+        sections,
+        updatedAt: now,
+      };
+      db.applicationFormConfigs.push(cfg);
+    }
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated application form questions',
+      scope,
+      `${sections.length} sections`
+    );
+    saveDb(db);
+    res.json(cfg);
+  });
+
+  app.post('/api/workspace/form-config/:scope/restore', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const scope = req.params.scope === 'apprenticeship' ? 'apprenticeship' : req.params.scope === 'recruitment' ? 'recruitment' : null;
+    if (!scope) {
+      res.status(400).json({ error: 'Invalid scope.' });
+      return;
+    }
+    const b = (req.body || {}) as Record<string, unknown>;
+    const bizId = String(b.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, bizId, res)) return;
+    if (!Array.isArray(db.applicationFormConfigs)) db.applicationFormConfigs = [];
+    const now = new Date().toISOString();
+    const standardSections = getStandardFormSections(scope);
+    let cfg = db.applicationFormConfigs.find((c) => c.businessId === bizId && c.scope === scope);
+    if (cfg) {
+      cfg.sections = standardSections;
+      cfg.isCustomised = false;
+      cfg.updatedAt = now;
+    } else {
+      cfg = {
+        id: `cfg-${scope === 'recruitment' ? 'rec' : 'app'}-${bizId}`,
+        businessId: bizId,
+        scope,
+        isCustomised: false,
+        sections: standardSections,
+        updatedAt: now,
+      };
+      db.applicationFormConfigs.push(cfg);
+    }
+    appendAudit(db, req.authUser!, 'restored standard form questions', scope, '');
+    saveDb(db);
+    res.json(cfg);
+  });
+
   app.post('/api/workspace/apprenticeships', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     const bizId = req.body.businessId || db.businesses[0]?.id;
@@ -3647,15 +9212,37 @@ async function startServer() {
       res.status(400).json({ error: 'Programme title is required.' });
       return;
     }
+    const rawStatus = String(req.body.status || '').toLowerCase();
+    const status: 'published' | 'draft' | 'closed' =
+      rawStatus === 'closed'
+        ? 'closed'
+        : rawStatus === 'draft'
+          ? 'draft'
+          : req.body.published === false
+            ? 'draft'
+            : 'published';
+    const docRaw = String(req.body.documentRequirement || 'optional');
+    const documentRequirement: 'none' | 'optional' | 'required' =
+      docRaw === 'none' || docRaw === 'required' ? docRaw : 'optional';
     const prog = {
       id: `app-${Date.now()}`,
       businessId: bizId,
       title,
-      description: String(req.body.description || '').trim(),
-      requirements: String(req.body.requirements || '').trim(),
+      branchId: req.body.branchId ? String(req.body.branchId) : null,
+      department: String(req.body.department || 'None').trim(),
+      description: sanitizeRichHtml(req.body.description),
+      whatYouWillAcquire: sanitizeRichHtml(req.body.whatYouWillAcquire),
+      requirements: sanitizeRichHtml(req.body.requirements),
+      durationLabel: String(req.body.durationLabel || '6 months').trim(),
+      tuitionFee: Math.max(0, Number(req.body.tuitionFee ?? 0)),
+      startDate: req.body.startDate ? String(req.body.startDate) : undefined,
+      expiry_date: normalizeExpiryDate(req.body.expiry_date),
       formPrice: Math.max(0, Number(req.body.formPrice ?? 50)),
-      freeSlots: Math.max(0, Number(req.body.freeSlots ?? 5)),
-      published: true,
+      freeSlots: Math.max(0, Number(req.body.freeSlots ?? 3)),
+      freeSlotsUsed: Math.max(0, Number(req.body.freeSlotsUsed ?? 0)),
+      status,
+      documentRequirement,
+      published: status === 'published',
     };
     db.apprenticeshipProgrammes.unshift(prog);
     appendAudit(db, req.authUser!, 'added apprenticeship programme', prog.title, `${prog.freeSlots} free slots`);
@@ -3672,13 +9259,315 @@ async function startServer() {
     }
     if (!assertBusinessAccess(db, req.authUser!, prog.businessId, res)) return;
     if (req.body.title !== undefined && String(req.body.title).trim()) prog.title = String(req.body.title).trim();
-    if (req.body.description !== undefined) prog.description = String(req.body.description).trim();
+    if (req.body.branchId !== undefined) prog.branchId = req.body.branchId ? String(req.body.branchId) : null;
+    if (req.body.department !== undefined) prog.department = String(req.body.department).trim();
+    if (req.body.description !== undefined) prog.description = sanitizeRichHtml(req.body.description);
+    if (req.body.whatYouWillAcquire !== undefined)
+      prog.whatYouWillAcquire = sanitizeRichHtml(req.body.whatYouWillAcquire);
+    if (req.body.requirements !== undefined) prog.requirements = sanitizeRichHtml(req.body.requirements);
+    if (req.body.durationLabel !== undefined) prog.durationLabel = String(req.body.durationLabel).trim();
+    if (req.body.tuitionFee !== undefined) prog.tuitionFee = Math.max(0, Number(req.body.tuitionFee));
+    if (req.body.startDate !== undefined) prog.startDate = String(req.body.startDate);
+    if (req.body.expiry_date !== undefined) prog.expiry_date = normalizeExpiryDate(req.body.expiry_date);
     if (req.body.freeSlots !== undefined) prog.freeSlots = Math.max(0, Number(req.body.freeSlots));
+    if (req.body.freeSlotsUsed !== undefined) prog.freeSlotsUsed = Math.max(0, Number(req.body.freeSlotsUsed));
     if (req.body.formPrice !== undefined) prog.formPrice = Math.max(0, Number(req.body.formPrice));
-    if (req.body.published !== undefined) prog.published = Boolean(req.body.published);
+    if (req.body.documentRequirement !== undefined) {
+      const d = String(req.body.documentRequirement);
+      if (d === 'none' || d === 'optional' || d === 'required') prog.documentRequirement = d;
+    }
+    if (req.body.status !== undefined) {
+      const s = String(req.body.status).toLowerCase();
+      if (s === 'published' || s === 'draft' || s === 'closed') {
+        prog.status = s;
+        prog.published = s === 'published';
+      }
+    } else if (req.body.published !== undefined) {
+      prog.published = Boolean(req.body.published);
+      prog.status = prog.published ? 'published' : 'draft';
+    }
     appendAudit(db, req.authUser!, 'updated apprenticeship', prog.title, `${prog.freeSlots} slots`);
     saveDb(db);
     res.json(prog);
+  });
+
+  app.delete('/api/workspace/apprenticeships/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const idx = db.apprenticeshipProgrammes.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Programme not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, db.apprenticeshipProgrammes[idx].businessId, res)) return;
+    const removed = db.apprenticeshipProgrammes.splice(idx, 1)[0];
+    appendAudit(db, req.authUser!, 'deleted apprenticeship programme', removed.title, '');
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/workspace/apprenticeships/:id/vouchers', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!db.apprenticeshipVouchers) db.apprenticeshipVouchers = [];
+    const prog = db.apprenticeshipProgrammes.find((p) => p.id === req.params.id);
+    if (!prog) {
+      res.status(404).json({ error: 'Training programme not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, prog.businessId, res)) return;
+    const buyerName = String(req.body?.buyerName || '').trim().slice(0, 140);
+    const buyerPhone = String(req.body?.buyerPhone || '').trim().slice(0, 40);
+    const buyerEmail = String(req.body?.buyerEmail || '').trim().toLowerCase().slice(0, 160);
+    if (!buyerName || !buyerPhone) {
+      res.status(400).json({ error: 'Buyer name and phone number are required.' });
+      return;
+    }
+    if (buyerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(buyerEmail)) {
+      res.status(400).json({ error: 'Please provide a valid email address or leave it blank.' });
+      return;
+    }
+    const biz = db.businesses.find((b) => b.id === prog.businessId);
+    const amount =
+      req.body?.amount !== undefined && req.body?.amount !== ''
+        ? Math.max(0, Number(req.body.amount) || 0)
+        : Math.max(0, Number(prog.formPrice || 0));
+    const voucher: ApprenticeshipFormVoucher = {
+      id: `vch-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      businessId: prog.businessId,
+      programmeId: prog.id,
+      programmeTitle: prog.title,
+      serialNumber: generateUniqueVoucherSerial(db),
+      pinCode: generateVoucherPin(),
+      buyerName,
+      buyerPhone,
+      buyerEmail,
+      amount,
+      currency: biz?.currency || 'GHS',
+      source: 'office',
+      paymentReference: String(req.body?.paymentReference || '').trim().slice(0, 80) || undefined,
+      issuedBy: req.authUser!.fullName,
+      status: 'unused',
+      createdAt: new Date().toISOString(),
+    };
+    db.apprenticeshipVouchers.unshift(voucher);
+    appendAudit(
+      db,
+      req.authUser!,
+      'issued form voucher',
+      `${voucher.serialNumber} (${prog.title})`,
+      `Buyer: ${buyerName} · ${voucher.currency} ${amount.toFixed(2)}`
+    );
+    let emailSent = false;
+    let smsResult = { sent: false, detail: 'Business SMS gateway is not enabled yet.' };
+    if (biz) {
+      const orgName = biz.name || db.settings.groupName || "G'GAP";
+      const baseUrl = getPaymentBaseUrl(biz, req);
+      const formUrl = `${baseUrl}/apprenticeship?programme=${encodeURIComponent(prog.id)}`;
+      const [mailOk, smsOk] = await Promise.all([
+        buyerEmail ? emailVoucherCredentials(db, orgName, voucher, formUrl) : Promise.resolve(false),
+        smsVoucherCredentials(biz, orgName, voucher),
+      ]);
+      emailSent = mailOk;
+      smsResult = smsOk;
+      voucher.smsSent = smsResult.sent;
+    }
+    saveDb(db);
+    res.status(201).json({ voucher, emailSent, smsSent: smsResult.sent, smsDetail: smsResult.detail });
+  });
+
+  app.post('/api/workspace/apprenticeship-applications', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const fullName = String(b.fullName || '').trim();
+    if (!fullName) {
+      res.status(400).json({ error: 'Candidate full name is required.' });
+      return;
+    }
+    const prog = db.apprenticeshipProgrammes.find((p) => p.id === b.programmeId);
+    const bizId = prog?.businessId || String(b.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, bizId, res)) return;
+    const code = `APP-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+    const paymentStatus =
+      b.paymentStatus === 'verified' || b.paymentStatus === 'voucher' ? b.paymentStatus : 'unpaid';
+    const rec = {
+      id: `aa-${Date.now()}`,
+      programmeId: prog?.id || String(b.programmeId || ''),
+      programmeTitle: prog?.title || String(b.programmeTitle || 'Apprenticeship').trim(),
+      accessCode: code,
+      fullName,
+      phone: String(b.phone || '').trim(),
+      email: String(b.email || '').trim(),
+      guardianPhone: String(b.guardianPhone || '').trim(),
+      address: String(b.address || '').trim(),
+      status: 'pending' as const,
+      paymentStatus: paymentStatus as 'unpaid' | 'verified' | 'voucher',
+      paymentAmount: paymentStatus === 'verified' ? Math.max(0, Number(b.paymentAmount ?? prog?.formPrice ?? 0)) : 0,
+      paymentRef: String(b.paymentRef || '').trim(),
+      paidAt: paymentStatus === 'verified' ? new Date().toISOString() : undefined,
+      trainingProgress: 0,
+      trainingModule: 'Orientation',
+      notes: String(b.notes || '').trim(),
+      submittedAt: new Date().toISOString(),
+    };
+    db.apprenticeshipApplications.unshift(rec);
+    appendAudit(db, req.authUser!, 'added apprentice applicant', rec.fullName, rec.programmeTitle);
+    saveDb(db);
+    res.status(201).json(rec);
+  });
+
+  app.patch('/api/workspace/apprenticeship-applications/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const rec = db.apprenticeshipApplications.find((a) => a.id === req.params.id);
+    if (!rec) {
+      res.status(404).json({ error: 'Apprenticeship application not found.' });
+      return;
+    }
+    const prog = db.apprenticeshipProgrammes.find((p) => p.id === rec.programmeId);
+    if (prog && !assertBusinessAccess(db, req.authUser!, prog.businessId, res)) return;
+    const prevStatus = rec.status;
+    const prevPayment = rec.paymentStatus;
+    const b = (req.body || {}) as Record<string, unknown>;
+    const allowed = ['pending', 'admitted', 'in_training', 'waitlisted', 'graduated', 'declined'] as const;
+    if (b.status !== undefined && allowed.includes(b.status as (typeof allowed)[number])) {
+      rec.status = b.status as (typeof allowed)[number];
+      if (rec.status === 'graduated') rec.trainingProgress = 100;
+    }
+    if (b.paymentStatus === 'unpaid' || b.paymentStatus === 'verified' || b.paymentStatus === 'voucher') {
+      rec.paymentStatus = b.paymentStatus;
+      if (b.paymentStatus === 'verified' && !rec.paidAt) rec.paidAt = new Date().toISOString();
+    }
+    if (b.paymentAmount !== undefined) rec.paymentAmount = Math.max(0, Number(b.paymentAmount) || 0);
+    if (b.paymentRef !== undefined) rec.paymentRef = String(b.paymentRef || '');
+    if (b.trainingProgress !== undefined) {
+      rec.trainingProgress = Math.min(100, Math.max(0, Number(b.trainingProgress) || 0));
+    }
+    if (b.trainingModule !== undefined) rec.trainingModule = String(b.trainingModule || '');
+    if (b.mentorName !== undefined) rec.mentorName = String(b.mentorName || '');
+    if (b.startDate !== undefined) rec.startDate = String(b.startDate || '');
+    if (b.graduationDate !== undefined) rec.graduationDate = String(b.graduationDate || '');
+    if (b.notes !== undefined) rec.notes = String(b.notes || '');
+    appendAudit(db, req.authUser!, 'updated apprentice application', rec.fullName, rec.status);
+
+    let emailNotification: EmailNotificationLog | null = null;
+    const statusChanged = rec.status !== prevStatus;
+    const paymentJustVerified = rec.paymentStatus === 'verified' && prevPayment !== 'verified';
+    if ((statusChanged || paymentJustVerified) && rec.email) {
+      const bizId = prog?.businessId || db.businesses[0]?.id || '';
+      const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
+      const mail = buildApprenticeshipStageEmail(
+        orgName,
+        rec,
+        !statusChanged && paymentJustVerified ? { reason: 'payment_verified' } : undefined
+      );
+      emailNotification = await sendApplicantProgressEmail(db, {
+        businessId: bizId,
+        to: rec.email,
+        applicantName: rec.fullName,
+        scope: 'apprenticeship',
+        applicationId: rec.id,
+        stage: statusChanged ? rec.status : 'payment_verified',
+        ...mail,
+      });
+    }
+    saveDb(db);
+    res.json({ ...rec, emailNotification });
+  });
+
+  app.delete('/api/workspace/apprenticeship-applications/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const idx = db.apprenticeshipApplications.findIndex((a) => a.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Apprenticeship application not found.' });
+      return;
+    }
+    const rec = db.apprenticeshipApplications[idx];
+    const prog = db.apprenticeshipProgrammes.find((p) => p.id === rec.programmeId);
+    if (prog && !assertBusinessAccess(db, req.authUser!, prog.businessId, res)) return;
+    db.apprenticeshipApplications.splice(idx, 1);
+    appendAudit(db, req.authUser!, 'deleted apprentice application', rec.fullName, rec.programmeTitle);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/workspace/apprenticeship-applications/:id/enroll-payroll', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const rec = db.apprenticeshipApplications.find((a) => a.id === req.params.id);
+    if (!rec) {
+      res.status(404).json({ error: 'Apprenticeship application not found.' });
+      return;
+    }
+    const prog = db.apprenticeshipProgrammes.find((p) => p.id === rec.programmeId);
+    const b = (req.body || {}) as Record<string, unknown>;
+    const bizId = prog?.businessId || String(b.businessId || db.businesses[0]?.id || '');
+    if (!assertBusinessAccess(db, req.authUser!, bizId, res)) return;
+
+    const existing = rec.employeeId ? db.employees.find((e) => e.id === rec.employeeId) : undefined;
+    if (existing) {
+      res.json({ application: rec, employee: existing });
+      return;
+    }
+    const empCount = db.employees.filter((e) => e.businessId === bizId).length + 1;
+    const staffNumber = String(b.staffNumber || `AP-${String(empCount).padStart(3, '0')}`).trim();
+    const { userId, defaultLogin } = provisionDefaultStaffLogin(db, {
+      fullName: rec.fullName,
+      email: rec.email,
+      phone: rec.phone,
+      staffNumber,
+      businessId: bizId,
+      branchId: prog?.branchId || null,
+      avatarUrl: rec.passportPhotoUrl,
+    });
+    const employee = {
+      id: `emp-${Date.now()}`,
+      businessId: bizId,
+      userId,
+      staffNumber,
+      fullName: rec.fullName,
+      phone: rec.phone,
+      email: rec.email || defaultLogin.email,
+      jobTitle: String(b.jobTitle || `Apprentice — ${rec.programmeTitle}`).trim(),
+      employmentType: 'apprentice' as const,
+      hireDate: String(b.startDate || b.hireDate || rec.startDate || new Date().toISOString().slice(0, 10)),
+      basicSalary: Math.max(0, Number(b.stipend ?? b.basicSalary ?? 0)),
+      allowances: Math.max(0, Number(b.allowances ?? 0)),
+      ssnitMember: false,
+      payoutMethod: (b.payoutMethod === 'bank' ? 'bank' : 'momo') as 'momo' | 'bank',
+      momoNetwork: 'MTN MoMo',
+      momoNumber: String(b.momoNumber || rec.phone || ''),
+      bankName: '',
+      bankAccount: '',
+      savingsBalance: 0,
+      loanBalance: 0,
+      status: 'active' as const,
+    };
+    db.employees.unshift(employee);
+    rec.employeeId = employee.id;
+    if (rec.status === 'pending' || rec.status === 'admitted') rec.status = 'in_training';
+    appendAudit(
+      db,
+      req.authUser!,
+      'enrolled apprentice on payroll',
+      rec.fullName,
+      `${employee.staffNumber} · login ${defaultLogin.email}`
+    );
+    let emailNotification: EmailNotificationLog | null = null;
+    if (rec.email) {
+      const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
+      const mail = buildApprenticeshipStageEmail(orgName, rec, {
+        staffNumber: employee.staffNumber,
+        loginEmail: defaultLogin.email,
+      });
+      emailNotification = await sendApplicantProgressEmail(db, {
+        businessId: bizId,
+        to: rec.email,
+        applicantName: rec.fullName,
+        scope: 'apprenticeship',
+        applicationId: rec.id,
+        stage: rec.status,
+        ...mail,
+      });
+    }
+    saveDb(db);
+    res.status(201).json({ application: rec, employee, defaultLogin, emailNotification });
   });
 
   app.post('/api/workspace/loans', requireAuth, (req: AuthedRequest, res) => {
@@ -3690,21 +9579,58 @@ async function startServer() {
       res.status(400).json({ error: 'Lender name and positive principal amount are required.' });
       return;
     }
+    const tenureMonths = Math.max(1, Number(req.body.tenureMonths || 12));
+    const interestRate = Math.max(0, Number(req.body.interestRate || 0));
+    const totalPayable = Math.round(principal * (1 + (interestRate / 100) * (tenureMonths / 12)) * 100) / 100;
+    const computedInstallment = Math.round((totalPayable / tenureMonths) * 100) / 100;
     const loan = {
       id: `loan-${Date.now()}`,
       businessId: req.body.businessId,
       lender,
+      loanType: (req.body.loanType || 'working_capital') as 'working_capital' | 'equipment' | 'expansion' | 'emergency' | 'overdraft' | 'other',
       principal,
-      interestRate: Math.max(0, Number(req.body.interestRate || 0)),
+      interestRate,
+      tenureMonths,
       balanceRemaining: principal,
-      monthlyInstallment: Math.max(0, Number(req.body.monthlyInstallment || 0)),
+      monthlyInstallment: Math.max(0, Number(req.body.monthlyInstallment || computedInstallment)),
       dueDate: String(req.body.dueDate || '2027-12-31'),
+      purpose: String(req.body.purpose || '').trim(),
+      collateral: String(req.body.collateral || '').trim(),
+      guarantorName: String(req.body.guarantorName || '').trim(),
+      guarantorPhone: String(req.body.guarantorPhone || '').trim(),
+      disbursementAccountId: String(req.body.disbursementAccountId || '').trim(),
+      approvalStatus: (req.authUser!.role === 'ceo' ? (req.body.approvalStatus || 'approved') : 'pending') as 'pending' | 'approved' | 'declined' | 'disbursed',
+      requestedBy: req.authUser!.fullName,
+      createdAt: new Date().toISOString(),
       status: 'active' as const,
     };
     db.businessLoans.unshift(loan);
-    appendAudit(db, req.authUser!, 'registered business loan', loan.lender, `GHS ${loan.principal}`);
+    appendAudit(db, req.authUser!, 'submitted loan request', loan.lender, `GHS ${loan.principal} · ${tenureMonths} months (${loan.approvalStatus})`);
     saveDb(db);
     res.status(201).json(loan);
+  });
+
+  app.patch('/api/workspace/loans/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const loan = db.businessLoans.find((l) => l.id === req.params.id);
+    if (!loan) {
+      res.status(404).json({ error: 'Loan facility not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, loan.businessId, res)) return;
+    if (req.body.approvalStatus && ['pending', 'approved', 'declined', 'disbursed'].includes(req.body.approvalStatus)) {
+      const prev = loan.approvalStatus;
+      loan.approvalStatus = req.body.approvalStatus;
+      if (prev !== 'disbursed' && loan.approvalStatus === 'disbursed' && loan.disbursementAccountId) {
+        const ma = db.moneyAccounts.find((m) => m.id === loan.disbursementAccountId && m.businessId === loan.businessId);
+        if (ma) ma.balance = Math.round((ma.balance + loan.principal) * 100) / 100;
+      }
+    }
+    if (req.body.purpose !== undefined) loan.purpose = String(req.body.purpose).trim();
+    if (req.body.collateral !== undefined) loan.collateral = String(req.body.collateral).trim();
+    appendAudit(db, req.authUser!, 'updated business loan', loan.lender, `Approval: ${loan.approvalStatus || 'active'}`);
+    saveDb(db);
+    res.json(loan);
   });
 
   app.post('/api/workspace/loans/:id/repay', requireAuth, (req: AuthedRequest, res) => {
@@ -3747,7 +9673,7 @@ async function startServer() {
     res.json({ exportedAt: new Date().toISOString(), version: 1, state: db });
   });
 
-  app.post('/api/workspace/restore', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/workspace/restore', express.json({ limit: '25mb' }), requireAuth, (req: AuthedRequest, res) => {
     if (req.authUser!.role !== 'ceo') {
       res.status(403).json({ error: 'Only CEO / Administrator can restore workspace backups.' });
       return;
@@ -3758,10 +9684,18 @@ async function startServer() {
       return;
     }
     const db = getDb();
-    Object.assign(db, incoming);
-    appendAudit(db, req.authUser!, 'restored workspace backup', `${db.businesses.length} businesses`, 'JSON Restore');
+    const ceo = db.users.find((u) => u.id === req.authUser!.id);
+    const snapshotFilename = createSafetySnapshot(db, 'pre-json-restore');
+    applyAllowlistedState(db, incoming, ceo ? { ...ceo } : undefined, true);
+    appendAudit(
+      db,
+      req.authUser!,
+      'restored workspace backup',
+      `${db.businesses.length} businesses`,
+      `JSON Restore · Backup: ${snapshotFilename}`
+    );
     saveDb(db);
-    res.json({ ok: true, businesses: db.businesses.length });
+    res.json({ ok: true, businesses: db.businesses.length, snapshotFilename });
   });
 
   app.post('/api/workspace/reviews', requireAuth, (req: AuthedRequest, res) => {
@@ -3819,7 +9753,7 @@ async function startServer() {
       res.status(400).json({ error: 'Journal amount must be greater than zero.' });
       return;
     }
-    const entry = {
+    const entry: JournalEntry = {
       id: `je-${Date.now()}`,
       businessId: req.body.businessId,
       entryNo: `JV-2026-${String(db.journalEntries.length + 1).padStart(4, '0')}`,
@@ -3828,6 +9762,7 @@ async function startServer() {
       creditAccount: req.body.creditAccount || '4000 Sales revenue',
       amount,
       memo: String(req.body.memo || '').trim(),
+      sourceType: 'manual',
       recordedBy: req.authUser!.fullName,
       createdAt: new Date().toISOString(),
     };
@@ -3835,6 +9770,468 @@ async function startServer() {
     appendAudit(db, req.authUser!, 'posted journal entry', entry.entryNo, `GHS ${amount}`);
     saveDb(db);
     res.status(201).json(entry);
+  });
+
+  // Soft-delete Journal Entry -> Archived for 30 days
+  app.delete('/api/workspace/journal-entries/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const idx = db.journalEntries.findIndex((j) => j.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Journal entry not found.' });
+      return;
+    }
+    const entry = db.journalEntries[idx];
+    if (!assertBusinessAccess(db, req.authUser!, entry.businessId, res)) return;
+    db.journalEntries.splice(idx, 1);
+    const now = new Date();
+    const archived: JournalEntry = {
+      ...entry,
+      archivedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      archivedBy: req.authUser!.fullName,
+    };
+    if (!Array.isArray(db.archivedJournalEntries)) db.archivedJournalEntries = [];
+    db.archivedJournalEntries.unshift(archived);
+    appendAudit(db, req.authUser!, 'archived journal entry', entry.entryNo, 'Moved to 30-day archive');
+    saveDb(db);
+    res.json({ ok: true, archived });
+  });
+
+  app.post('/api/workspace/journal-entries/:id/restore', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!Array.isArray(db.archivedJournalEntries)) db.archivedJournalEntries = [];
+    const idx = db.archivedJournalEntries.findIndex((j) => j.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Archived journal entry not found.' });
+      return;
+    }
+    const archived = db.archivedJournalEntries[idx];
+    if (!assertBusinessAccess(db, req.authUser!, archived.businessId, res)) return;
+    db.archivedJournalEntries.splice(idx, 1);
+    const { archivedAt: _a, expiresAt: _e, archivedBy: _b, ...restored } = archived;
+    db.journalEntries.unshift(restored);
+    appendAudit(db, req.authUser!, 'restored journal entry', restored.entryNo, 'Restored from archive');
+    saveDb(db);
+    res.json({ ok: true, entry: restored });
+  });
+
+  app.delete('/api/workspace/journal-entries/:id/permanent', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!Array.isArray(db.archivedJournalEntries)) db.archivedJournalEntries = [];
+    const idx = db.archivedJournalEntries.findIndex((j) => j.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Archived journal entry not found.' });
+      return;
+    }
+    const archived = db.archivedJournalEntries[idx];
+    if (!assertBusinessAccess(db, req.authUser!, archived.businessId, res)) return;
+    db.archivedJournalEntries.splice(idx, 1);
+    appendAudit(db, req.authUser!, 'permanently deleted journal', archived.entryNo, archived.memo);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Chart of Accounts: Add New Account & Seed Common Ghana Business Accounts
+  app.post('/api/workspace/ledger-accounts', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const code = String(req.body.code || '').trim();
+    const name = String(req.body.name || '').trim();
+    const type = req.body.type as LedgerAccount['type'];
+    if (!code || !name || !['asset', 'liability', 'equity', 'income', 'expense'].includes(type)) {
+      res.status(400).json({ error: 'Valid account code, name, and type are required.' });
+      return;
+    }
+    if (db.ledgerAccounts.some((a) => a.businessId === businessId && a.code === code)) {
+      res.status(409).json({ error: `Account code ${code} already exists for this business.` });
+      return;
+    }
+    const acc: LedgerAccount = {
+      id: `la-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      businessId,
+      code,
+      name,
+      type,
+      description: String(req.body.description || '').trim(),
+      balance: Math.round(Number(req.body.balance || 0) * 100) / 100,
+    };
+    db.ledgerAccounts.push(acc);
+    db.ledgerAccounts.sort((a, b) => a.code.localeCompare(b.code));
+    appendAudit(db, req.authUser!, 'added ledger account', `${acc.code} ${acc.name}`, acc.type);
+    saveDb(db);
+    res.status(201).json(acc);
+  });
+
+  app.post('/api/workspace/ledger-accounts/seed-common', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const common: Omit<LedgerAccount, 'id' | 'businessId' | 'balance'>[] = [
+      { code: '1000', name: 'Cash on hand', type: 'asset', description: 'Physical notes and coins kept in the front-desk cash drawer or safe.' },
+      { code: '1010', name: 'Petty cash fund', type: 'asset', description: 'Small cash float reserved for minor daily errands and supplies.' },
+      { code: '1020', name: 'Bank accounts', type: 'asset', description: 'Total cleared funds across registered business bank accounts.' },
+      { code: '1030', name: 'Mobile money wallets', type: 'asset', description: 'Merchant wallet balances held on MTN MoMo, Telecel Cash, or AT Money.' },
+      { code: '1100', name: 'Accounts receivable (debtors)', type: 'asset', description: 'Unpaid invoice balances owed by customers.' },
+      { code: '1200', name: 'Inventory & raw materials', type: 'asset', description: 'Value of stock, Flexy/SAV rolls, inks, paper, and resale items on hand.' },
+      { code: '1500', name: 'Machinery & equipment', type: 'asset', description: 'Long-term printing machines, computers, and operational equipment.' },
+      { code: '2000', name: 'Accounts payable (suppliers)', type: 'liability', description: 'Short-term amounts owed to vendors and material suppliers.' },
+      { code: '2100', name: 'Business loans payable', type: 'liability', description: 'Outstanding principal on bank or rural bank loan facilities.' },
+      { code: '2200', name: 'VAT / NHIL / GETFund payable', type: 'liability', description: 'GRA indirect taxes collected on taxable sales awaiting remittance.' },
+      { code: '2210', name: 'PAYE payable (GRA)', type: 'liability', description: 'Employee income taxes withheld from payroll due to GRA by the 15th.' },
+      { code: '2220', name: 'SSNIT payable', type: 'liability', description: 'Combined 18.5% Tier 1 & Tier 2 pension contributions due to SSNIT.' },
+      { code: '3000', name: "Owner's capital / stated capital", type: 'equity', description: 'Initial and additional capital invested into the business by the owner.' },
+      { code: '3100', name: 'Retained earnings', type: 'equity', description: 'Accumulated net profits kept in the business from prior periods.' },
+      { code: '4000', name: 'Sales revenue', type: 'income', description: 'Primary income earned from invoiced services and product sales.' },
+      { code: '4100', name: 'Other operating income', type: 'income', description: 'Secondary earnings such as commissions, design fees, or service charges.' },
+      { code: '5000', name: 'Cost of materials & supplies', type: 'expense', description: 'Direct purchases of stock, consumables, Flexy/SAV, inks, and supplier goods.' },
+      { code: '6000', name: 'Salaries & wages', type: 'expense', description: 'Gross monthly staff compensation and allowances.' },
+      { code: '6010', name: 'Employer SSNIT contribution', type: 'expense', description: 'Mandatory 13% employer pension contribution on staff basic salaries.' },
+      { code: '6100', name: 'Rent & premises', type: 'expense', description: 'Shop, press room, warehouse, or office lease expenses.' },
+      { code: '6200', name: 'Utilities (electricity & water)', type: 'expense', description: 'ECG prepaid power, generator fuel, water, and internet bills.' },
+      { code: '6300', name: 'Machine maintenance & repairs', type: 'expense', description: 'Servicing, spare parts, printhead care, and technical repairs.' },
+      { code: '6400', name: 'Transport & delivery', type: 'expense', description: 'Dispatch riders, courier charges, and material haulage costs.' },
+      { code: '6500', name: 'Administrative overheads', type: 'expense', description: 'Stationery, software, phone airtime, SMS credits, and bank fees.' },
+    ];
+    const existingCodes = new Set(db.ledgerAccounts.filter((a) => a.businessId === businessId).map((a) => a.code));
+    let addedCount = 0;
+    for (const tpl of common) {
+      if (!existingCodes.has(tpl.code)) {
+        db.ledgerAccounts.push({
+          id: `la-${Date.now()}-${tpl.code}`,
+          businessId,
+          ...tpl,
+          balance: 0,
+        });
+        addedCount++;
+      } else {
+        const match = db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === tpl.code);
+        if (match && !match.description) match.description = tpl.description;
+      }
+    }
+    db.ledgerAccounts.sort((a, b) => a.code.localeCompare(b.code));
+    appendAudit(db, req.authUser!, 'seeded common accounts', `${addedCount} added`, 'Ghana SME Chart of Accounts');
+    saveDb(db);
+    res.json({ addedCount, accounts: db.ledgerAccounts.filter((a) => a.businessId === businessId) });
+  });
+
+  // Build & Post double-entry journals from unposted invoices, payments, expenses, and payroll runs
+  app.post('/api/workspace/ledger/auto-post', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const postedKeys = new Set(
+      [...db.journalEntries, ...(db.archivedJournalEntries || [])]
+        .filter((j) => j.businessId === businessId && j.sourceType && j.sourceId)
+        .map((j) => `${j.sourceType}:${j.sourceId}`)
+    );
+
+    const created: JournalEntry[] = [];
+    let seq = db.journalEntries.length + 1;
+    const nextNo = () => `JV-2026-${String(seq++).padStart(4, '0')}`;
+    const nowIso = new Date().toISOString();
+
+    for (const inv of db.invoices.filter((i) => i.businessId === businessId && i.status !== 'draft' && i.total > 0)) {
+      if (postedKeys.has(`invoice:${inv.id}`)) continue;
+      created.push({
+        id: `je-inv-${inv.id}-${Date.now()}`,
+        businessId,
+        entryNo: nextNo(),
+        entryDate: inv.issueDate,
+        debitAccount: '1100 Accounts receivable (debtors)',
+        creditAccount: '4000 Sales revenue',
+        amount: Math.round(inv.total * 100) / 100,
+        memo: `Auto-posted invoice ${inv.invoiceNumber} — ${inv.customerName}`,
+        sourceType: 'invoice',
+        sourceId: inv.id,
+        recordedBy: req.authUser!.fullName,
+        createdAt: nowIso,
+      });
+    }
+
+    for (const pay of db.payments.filter((p) => p.businessId === businessId && p.amount > 0)) {
+      if (postedKeys.has(`payment:${pay.id}`)) continue;
+      const dr =
+        pay.method === 'cash'
+          ? '1000 Cash on hand'
+          : pay.method === 'bank_transfer'
+          ? '1020 Bank accounts'
+          : '1030 Mobile money wallets';
+      created.push({
+        id: `je-pay-${pay.id}-${Date.now()}`,
+        businessId,
+        entryNo: nextNo(),
+        entryDate: pay.paymentDate,
+        debitAccount: dr,
+        creditAccount: '1100 Accounts receivable (debtors)',
+        amount: Math.round(pay.amount * 100) / 100,
+        memo: `Auto-posted receipt ${pay.receiptNumber} (${pay.invoiceNumber}) — ${pay.customerName}`,
+        sourceType: 'payment',
+        sourceId: pay.id,
+        recordedBy: req.authUser!.fullName,
+        createdAt: nowIso,
+      });
+    }
+
+    for (const exp of db.expenses.filter((e) => e.businessId === businessId && e.amount > 0)) {
+      if (postedKeys.has(`expense:${exp.id}`)) continue;
+      const ma = db.moneyAccounts.find((m) => m.id === exp.moneyAccountId);
+      const cr =
+        ma?.kind === 'bank'
+          ? '1020 Bank accounts'
+          : ma?.kind === 'momo'
+          ? '1030 Mobile money wallets'
+          : '1000 Cash on hand';
+      const dr = exp.source === 'supplier_payment' || exp.source === 'purchase_order'
+        ? '5000 Cost of materials & supplies'
+        : `${exp.accountCode || '6500'} ${exp.category}`;
+      created.push({
+        id: `je-exp-${exp.id}-${Date.now()}`,
+        businessId,
+        entryNo: nextNo(),
+        entryDate: exp.date,
+        debitAccount: dr,
+        creditAccount: cr,
+        amount: Math.round(exp.amount * 100) / 100,
+        memo: `Auto-posted expense: ${exp.vendor} — ${exp.description}`,
+        sourceType: 'expense',
+        sourceId: exp.id,
+        recordedBy: req.authUser!.fullName,
+        createdAt: nowIso,
+      });
+    }
+
+    for (const pr of db.payrollRuns.filter((r) => r.businessId === businessId && r.status !== 'draft' && r.totalGross > 0)) {
+      if (postedKeys.has(`payroll:${pr.id}`)) continue;
+      created.push({
+        id: `je-pr-${pr.id}-${Date.now()}`,
+        businessId,
+        entryNo: nextNo(),
+        entryDate: pr.runDate,
+        debitAccount: '6000 Salaries & wages',
+        creditAccount: '1020 Bank accounts',
+        amount: Math.round(pr.totalNet * 100) / 100,
+        memo: `Auto-posted payroll ${pr.monthLabel} (${pr.staffCount} staff net pay)`,
+        sourceType: 'payroll',
+        sourceId: pr.id,
+        recordedBy: req.authUser!.fullName,
+        createdAt: nowIso,
+      });
+    }
+
+    if (created.length > 0) {
+      db.journalEntries.unshift(...created);
+      appendAudit(db, req.authUser!, 'auto-posted journals', `${created.length} entries`, 'Built double-entry journals from invoices, receipts, expenses & payroll');
+      saveDb(db);
+    }
+    res.json({ createdCount: created.length, entries: created });
+  });
+
+  // Full Accounting System Audit (decision-making report with proposed corrective solutions)
+  app.post('/api/workspace/audit/run', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const biz = db.businesses.find((b) => b.id === businessId);
+    const findings: AccountAuditFinding[] = [];
+    const now = Date.now();
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    const bizInvoices = db.invoices.filter((i) => i.businessId === businessId);
+    const bizPayments = db.payments.filter((p) => p.businessId === businessId);
+    const bizExpenses = db.expenses.filter((e) => e.businessId === businessId);
+    const bizAccounts = db.moneyAccounts.filter((m) => m.businessId === businessId);
+    const bizStock = db.stockItems.filter((s) => s.businessId === businessId);
+    const bizJournals = db.journalEntries.filter((j) => j.businessId === businessId);
+    const bizReviews = db.serviceReviews.filter((r) => r.businessId === businessId);
+    const bizSupPays = (db.supplierPayments || []).filter((p) => p.businessId === businessId);
+
+    // 1. Invoice vs Payments reconciliation
+    const invPaidSum = Math.round(bizInvoices.reduce((s, i) => s + i.paidAmount, 0) * 100) / 100;
+    const paySum = Math.round(bizPayments.reduce((s, p) => s + p.amount, 0) * 100) / 100;
+    const payDiff = Math.round(Math.abs(invPaidSum - paySum) * 100) / 100;
+    if (payDiff > 0.05) {
+      findings.push({
+        id: 'audit-inv-pay',
+        severity: 'critical',
+        category: 'Revenue Reconciliation',
+        title: 'Invoice paid totals differ from payment receipts register',
+        detail: `Sum of invoice paid amounts is GHS ${invPaidSum.toFixed(2)}, while payment receipts total GHS ${paySum.toFixed(2)} (variance: GHS ${payDiff.toFixed(2)}).`,
+        metric: `GHS ${payDiff.toFixed(2)} variance`,
+        solution: 'Review the Payments register for deleted or manual receipts without matching invoice links, and reconcile invoice paidAmount balances.',
+      });
+    } else {
+      findings.push({
+        id: 'audit-inv-pay-ok',
+        severity: 'pass',
+        category: 'Revenue Reconciliation',
+        title: 'Invoices and payment receipts are reconciled',
+        detail: `Invoice paid amounts (GHS ${invPaidSum.toFixed(2)}) match the receipts register (GHS ${paySum.toFixed(2)}).`,
+        metric: 'Balanced',
+        solution: 'No corrective action required.',
+      });
+    }
+
+    // 2. Trial Balance ledger check
+    const ledger = db.ledgerAccounts.filter((a) => a.businessId === businessId);
+    const drTotal = ledger.filter((a) => a.type === 'asset' || a.type === 'expense').reduce((s, a) => s + a.balance, 0);
+    const crTotal = ledger.filter((a) => a.type === 'liability' || a.type === 'equity' || a.type === 'income').reduce((s, a) => s + a.balance, 0);
+    const tbDiff = Math.round(Math.abs(drTotal - crTotal) * 100) / 100;
+    if (tbDiff > 1) {
+      findings.push({
+        id: 'audit-tb',
+        severity: 'warning',
+        category: 'General Ledger',
+        title: 'Chart of Accounts opening/running balances out of balance',
+        detail: `Debit-normal accounts total GHS ${drTotal.toFixed(2)} vs Credit-normal accounts GHS ${crTotal.toFixed(2)} (difference: GHS ${tbDiff.toFixed(2)}).`,
+        metric: `GHS ${tbDiff.toFixed(2)} diff`,
+        solution: 'Open Ledger & Trial Balance, click "Build & Post Journals", and post an adjusting entry to Owner’s Capital / Retained Earnings for opening balances.',
+      });
+    } else {
+      findings.push({
+        id: 'audit-tb-ok',
+        severity: 'pass',
+        category: 'General Ledger',
+        title: 'Trial Balance totals are balanced',
+        detail: `Debit and credit ledger totals agree within tolerance (GHS ${drTotal.toFixed(2)}).`,
+        metric: 'Balanced',
+        solution: 'Continue running Build & Post Journals at month end.',
+      });
+    }
+
+    // 3. Unposted source transactions
+    const postedKeys = new Set(bizJournals.filter((j) => j.sourceType && j.sourceId).map((j) => `${j.sourceType}:${j.sourceId}`));
+    const unpostedInv = bizInvoices.filter((i) => i.status !== 'draft' && i.total > 0 && !postedKeys.has(`invoice:${i.id}`)).length;
+    const unpostedPay = bizPayments.filter((p) => p.amount > 0 && !postedKeys.has(`payment:${p.id}`)).length;
+    const unpostedExp = bizExpenses.filter((e) => e.amount > 0 && !postedKeys.has(`expense:${e.id}`)).length;
+    const totalUnposted = unpostedInv + unpostedPay + unpostedExp;
+    if (totalUnposted > 0) {
+      findings.push({
+        id: 'audit-unposted',
+        severity: 'warning',
+        category: 'Journal Posting',
+        title: `${totalUnposted} operational record(s) not yet posted to double-entry journal`,
+        detail: `Unposted: ${unpostedInv} invoice(s), ${unpostedPay} payment receipt(s), and ${unpostedExp} expense(s).`,
+        metric: `${totalUnposted} unposted`,
+        solution: 'Go to Ledger & Trial Balance and click "Build & Post Journals" to automatically post balanced debit/credit entries.',
+      });
+    } else {
+      findings.push({
+        id: 'audit-unposted-ok',
+        severity: 'pass',
+        category: 'Journal Posting',
+        title: 'All operational records are posted to the journal',
+        detail: 'Every active invoice, receipt, and expense has a matching journal entry.',
+        metric: '100% posted',
+        solution: 'No action needed.',
+      });
+    }
+
+    // 4. Overdue Supplier Inventory Receipts (> 12 hours after payment)
+    const overdueSup = bizSupPays.filter((p) => !p.inventoryReceived && now >= new Date(p.receiveAlertAt).getTime());
+    if (overdueSup.length > 0) {
+      const val = overdueSup.reduce((s, p) => s + p.amount, 0);
+      findings.push({
+        id: 'audit-sup-12h',
+        severity: 'critical',
+        category: 'Inventory Control',
+        title: `${overdueSup.length} paid supplier order(s) not received after 12 hours`,
+        detail: `Payments totalling GHS ${val.toFixed(2)} were recorded more than 12 hours ago without inventory receipt confirmation.`,
+        metric: `${overdueSup.length} overdue`,
+        solution: 'Open Inventory / Stock Levels immediately, confirm delivery with the supplier, and record received quantities to update stock.',
+      });
+    }
+
+    // 5. Overdue customer invoices
+    const overdueInv = bizInvoices.filter((i) => i.status !== 'draft' && i.status !== 'paid' && i.total - i.paidAmount > 0 && i.dueDate < todayStr);
+    if (overdueInv.length > 0) {
+      const overdueAmt = overdueInv.reduce((s, i) => s + (i.total - i.paidAmount), 0);
+      findings.push({
+        id: 'audit-overdue-debtors',
+        severity: overdueAmt > 500 ? 'warning' : 'info',
+        category: 'Accounts Receivable',
+        title: `${overdueInv.length} overdue customer invoice(s)`,
+        detail: `Total overdue receivables stand at GHS ${overdueAmt.toFixed(2)}.`,
+        metric: `GHS ${overdueAmt.toFixed(2)}`,
+        solution: 'Visit the Debtors page to send SMS/WhatsApp reminders with direct Paystack payment links and pause credit above customer debt limits.',
+      });
+    }
+
+    // 6. Low stock items
+    const lowStock = bizStock.filter((s) => s.quantityOnHand <= s.reorderLevel);
+    if (lowStock.length > 0) {
+      findings.push({
+        id: 'audit-low-stock',
+        severity: 'warning',
+        category: 'Inventory Control',
+        title: `${lowStock.length} material(s) at or below reorder level`,
+        detail: `Affected: ${lowStock.map((s) => `${s.name} (${s.quantityOnHand} ${s.unit})`).join(', ')}.`,
+        metric: `${lowStock.length} low`,
+        solution: 'Restock low materials via the Suppliers page (*171# payout) or record a walk-in Purchase Order before production is delayed.',
+      });
+    }
+
+    // 7. Negative money accounts
+    const negAcc = bizAccounts.filter((a) => a.balance < 0);
+    if (negAcc.length > 0) {
+      findings.push({
+        id: 'audit-neg-cash',
+        severity: 'critical',
+        category: 'Cash & Liquidity',
+        title: 'Negative cash/wallet account balance detected',
+        detail: `Accounts below zero: ${negAcc.map((a) => `${a.name} (GHS ${a.balance.toFixed(2)})`).join(', ')}.`,
+        metric: `${negAcc.length} account(s)`,
+        solution: 'Check for unrecorded cash injections, transfer misclassifications, or duplicate expenses in the affected account.',
+      });
+    }
+
+    // 8. Low service reviews (< 3.5 avg)
+    const lowRevs = bizReviews.filter((r) => (r.serviceRating + r.qualityRating + r.timelinessRating) / 3 < 3.5);
+    if (lowRevs.length > 0) {
+      findings.push({
+        id: 'audit-low-reviews',
+        severity: 'warning',
+        category: 'Service Quality',
+        title: `${lowRevs.length} low customer rating(s) require management follow-up`,
+        detail: 'Customers rated service, print quality, or timeliness below 3.5 / 5.',
+        metric: `${lowRevs.length} alert(s)`,
+        solution: 'Inspect the Service Reviews report to see which products/handlers need quality coaching and follow up with affected clients.',
+      });
+    }
+
+    // 9. Draft invoices check
+    const drafts = bizInvoices.filter((i) => i.status === 'draft');
+    if (drafts.length > 0) {
+      findings.push({
+        id: 'audit-drafts',
+        severity: 'info',
+        category: 'Billing Hygiene',
+        title: `${drafts.length} unsent draft invoice(s)`,
+        detail: 'Draft invoices are excluded from receivables and revenue until finalized.',
+        metric: `${drafts.length} draft(s)`,
+        solution: 'Finalize and send completed jobs to customers or void obsolete drafts.',
+      });
+    }
+
+    const summary = {
+      critical: findings.filter((f) => f.severity === 'critical').length,
+      warning: findings.filter((f) => f.severity === 'warning').length,
+      info: findings.filter((f) => f.severity === 'info').length,
+      pass: findings.filter((f) => f.severity === 'pass').length,
+    };
+    const healthScore = Math.max(20, Math.min(100, 100 - summary.critical * 25 - summary.warning * 10 - summary.info * 3));
+
+    appendAudit(db, req.authUser!, 'ran full account audit', biz?.name || businessId, `Health score ${healthScore}% · ${summary.critical} critical, ${summary.warning} warnings`);
+    saveDb(db);
+
+    res.json({
+      generatedAt: new Date().toISOString(),
+      businessId,
+      businessName: biz?.name || 'Business',
+      healthScore,
+      summary,
+      findings,
+    });
   });
 
   app.post('/api/workspace/hr/attendance', requireAuth, (req: AuthedRequest, res) => {
@@ -3942,6 +10339,35 @@ async function startServer() {
     res.status(201).json(rec);
   });
 
+  app.patch('/api/workspace/hr/resignations/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const rec = db.resignations.find((r) => r.id === req.params.id);
+    if (!rec) {
+      res.status(404).json({ error: 'Resignation not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, rec.businessId, res)) return;
+    const next = req.body.status;
+    if (next === 'submitted' || next === 'acknowledged' || next === 'completed') {
+      rec.status = next;
+      if (next === 'completed') {
+        const emp = db.employees.find((e) => e.id === rec.employeeId);
+        if (emp) {
+          emp.status = 'inactive';
+          const linked =
+            (emp.userId ? db.users.find((u) => u.id === emp.userId) : undefined) ||
+            (emp.email ? db.users.find((u) => u.email.toLowerCase() === emp.email.toLowerCase()) : undefined);
+          if (linked && linked.id !== req.authUser!.id) {
+            linked.active = false;
+          }
+        }
+      }
+    }
+    appendAudit(db, req.authUser!, `resignation ${rec.status}`, rec.employeeName, rec.lastWorkingDay);
+    saveDb(db);
+    res.json(rec);
+  });
+
   app.post('/api/workspace/free-grants', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     const prog = db.apprenticeshipProgrammes.find((p) => p.id === req.body.programmeId) || db.apprenticeshipProgrammes[0];
@@ -4031,8 +10457,33 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
+    });
+    // In Vite 6 middlewareMode with HMR disabled, /@vite/client still executes
+    // transport.connect(...) against port 24678, producing a console error and
+    // unhandled rejection. Keep all CSS/style helpers intact and skip the dead socket.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patched = result.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR WebSocket disabled in middlewareMode */'
+        );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
     });
     app.use(vite.middlewares);
   } else {
@@ -4045,7 +10496,148 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`G'GAP Multi-System running on http://0.0.0.0:${PORT}`);
+    // Automatic daily debtor SMS reminder scheduler (checks every 15 minutes + 20s after boot)
+    setTimeout(() => {
+      void runAutomaticDailyDebtorSmsScheduler();
+    }, 20_000);
+    setInterval(() => {
+      void runAutomaticDailyDebtorSmsScheduler();
+    }, 15 * 60 * 1000);
   });
+}
+
+let dailyDebtorSmsRunning = false;
+
+async function dispatchDailyDebtorSmsForBusiness(
+  db: DatabaseState,
+  biz: Business,
+  options?: { force?: boolean; req?: Request }
+): Promise<{
+  date: string;
+  sent: number;
+  failed: number;
+  skippedAlreadySent: number;
+  skippedNoPhone: number;
+  totalUnpaid: number;
+  summary: string;
+}> {
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const force = Boolean(options?.force);
+  const baseUrl = getPaymentBaseUrl(biz, options?.req);
+  const senderLabel = (biz.smsSettings?.senderId || 'GGAP').trim().slice(0, 11);
+
+  const unpaidInvoices = (db.invoices || []).filter(
+    (inv) =>
+      inv.businessId === biz.id &&
+      inv.status !== 'draft' &&
+      Number(inv.total || 0) - Number(inv.paidAmount || 0) > 0.01
+  );
+
+  let sent = 0;
+  let failed = 0;
+  let skippedAlreadySent = 0;
+  let skippedNoPhone = 0;
+
+  for (const inv of unpaidInvoices) {
+    if (!force && inv.lastDebtorSmsDate === today) {
+      skippedAlreadySent += 1;
+      continue;
+    }
+    const cust = (db.customers || []).find((c) => c.id === inv.customerId && c.businessId === biz.id);
+    const phone = String(cust?.phone || '').trim();
+    if (!phone) {
+      skippedNoPhone += 1;
+      continue;
+    }
+    const dueAmt = Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100;
+    const payLink = `${baseUrl}/pay/${encodeURIComponent(inv.id)}`;
+    const message = `[${senderLabel}] Hello ${inv.customerName}, reminder from ${biz.name}: Invoice ${inv.invoiceNumber} has an outstanding balance of ${biz.currency} ${dueAmt.toFixed(2)}. Pay online: ${payLink}`;
+
+    const result = await sendSmsViaGateway(biz, phone, message);
+    if (result.ok) {
+      inv.lastDebtorSmsDate = today;
+      sent += 1;
+    } else {
+      failed += 1;
+    }
+  }
+
+  const summary =
+    unpaidInvoices.length === 0
+      ? 'No unpaid debtor invoices today'
+      : `Sent ${sent}/${unpaidInvoices.length} · Skipped ${skippedAlreadySent} already sent${skippedNoPhone > 0 ? ` · ${skippedNoPhone} no phone` : ''}${failed > 0 ? ` · ${failed} failed` : ''}`;
+
+  if (biz.smsSettings) {
+    biz.smsSettings.lastDailyDebtorSmsDate = today;
+    biz.smsSettings.lastDailyDebtorSmsAt = now.toISOString();
+    biz.smsSettings.lastDailyDebtorSmsSummary = summary;
+  }
+
+  return {
+    date: today,
+    sent,
+    failed,
+    skippedAlreadySent,
+    skippedNoPhone,
+    totalUnpaid: unpaidInvoices.length,
+    summary,
+  };
+}
+
+async function runAutomaticDailyDebtorSmsScheduler() {
+  if (dailyDebtorSmsRunning) return;
+  dailyDebtorSmsRunning = true;
+  try {
+    const db = getDb();
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
+    // Ghana operates on GMT (UTC+0) year-round
+    const currentHHMM = `${String(now.getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}`;
+    let changed = false;
+
+    for (const biz of db.businesses || []) {
+      if (biz.status !== 'active') continue;
+      const sms = biz.smsSettings;
+      if (!sms || !sms.enabled || !sms.apiKey) continue;
+      if (!sms.sendDebtorReminderAlert) continue;
+      if (sms.autoDailyDebtorSms === false) continue;
+      if (sms.lastDailyDebtorSmsDate === today) continue;
+
+      const scheduledTime =
+        sms.dailyDebtorSmsTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(sms.dailyDebtorSmsTime)
+          ? sms.dailyDebtorSmsTime
+          : '09:00';
+      if (currentHHMM < scheduledTime) continue;
+
+      const stats = await dispatchDailyDebtorSmsForBusiness(db, biz, { force: false });
+      changed = true;
+      if (stats.sent > 0 || stats.failed > 0) {
+        if (!Array.isArray(db.auditLogs)) db.auditLogs = [];
+        db.auditLogs.unshift({
+          id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          userId: 'system',
+          userName: 'Automated SMS Scheduler',
+          action: 'sent automatic daily debtor SMS',
+          entity: biz.name,
+          detail: stats.summary,
+          createdAt: now.toISOString(),
+        });
+        if (db.auditLogs.length > 80) {
+          db.auditLogs.length = 80;
+        }
+        console.log(`[DailyDebtorSMS] ${biz.name}: ${stats.summary}`);
+      }
+    }
+
+    if (changed) {
+      saveDb(db);
+    }
+  } catch (err) {
+    console.error('[DailyDebtorSMS] Scheduler error:', err);
+  } finally {
+    dailyDebtorSmsRunning = false;
+  }
 }
 
 startServer().catch((err) => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BadgeCent,
   Bell,
@@ -9,10 +9,13 @@ import {
   Building2,
   ChartColumn,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  ChevronUp,
   CloudOff,
   Coins,
   Contact,
+  DatabaseBackup,
   FileChartColumn,
   FilePenLine,
   FileSpreadsheet,
@@ -27,8 +30,7 @@ import {
   Moon,
   NotebookPen,
   Package,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Plus,
   Printer,
   Receipt,
   RefreshCw,
@@ -40,15 +42,18 @@ import {
   Smartphone,
   Sun,
   Truck,
+  User,
   UserCheck,
   Users,
   Wallet,
   Wifi,
   X,
+  Zap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { INDUSTRY_LABELS, formatDateTime } from '../lib/format';
 import { readOutbox } from '../lib/outbox';
+import { canAccessPath } from '../lib/permissions';
 
 interface NavItem {
   to: string;
@@ -96,13 +101,74 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     Sales: true,
     'Printing Press': true,
   });
+  const [sidebarPanel, setSidebarPanel] = useState<'nav' | 'messages'>('nav');
+  const [sidebarFilter, setSidebarFilter] = useState('');
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [readAlertIds, setReadAlertIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('ggap-sidebar-read-msgs');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [hoverTip, setHoverTip] = useState<{
+    label: string;
+    badge?: number | string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setMobileOpen(false);
     setBizMenuOpen(false);
     setNotifOpen(false);
     setSearchOpen(false);
+    setProfileMenuOpen(false);
   }, [path]);
+
+  useEffect(() => {
+    if (collapsed) {
+      setSidebarPanel('nav');
+      setProfileMenuOpen(false);
+      setSidebarFilter('');
+    } else {
+      setHoverTip(null);
+    }
+  }, [collapsed]);
+
+  function showHoverTip(
+    el: HTMLElement | null,
+    label: string,
+    badge?: number | string
+  ) {
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setHoverTip({
+      label,
+      badge,
+      top: rect.top + rect.height / 2,
+      left: rect.right + 12,
+    });
+  }
+
+  function hideHoverTip() {
+    setHoverTip(null);
+  }
+
+  function markSidebarMsgRead(id: string) {
+    setReadAlertIds((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev.slice(-100), id];
+      try {
+        localStorage.setItem('ggap-sidebar-read-msgs', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -145,8 +211,9 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const isMomo = activeBusiness?.industry === 'mobile_money_services';
   const isPrinting = activeBusiness?.industry === 'printing_press';
 
+  const isCeo = user?.role === 'ceo';
   const topItems: NavItem[] = [
-    ...(canCreateBusiness ? [{ to: '/hub', label: 'Dashboards', icon: LayoutGrid }] : []),
+    ...(isCeo ? [{ to: '/hub', label: 'Dashboards', icon: LayoutGrid }] : []),
     { to: '/businesses', label: 'Businesses', icon: Building2 },
     ...(activeBusiness
       ? [{ to: `/businesses/${activeBusiness.id}`, label: 'Business Overview', icon: ChartColumn }]
@@ -188,12 +255,14 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           label: 'Admin',
           icon: Users,
           items: [
+            { to: '/admin/control-access', label: 'Control Access', icon: ShieldCheck, adminOnly: true },
+            { to: '/admin/data-restore', label: 'Data Reset & Restore', icon: DatabaseBackup, adminOnly: true },
             { to: '/sync', label: 'Sync & Offline Outbox', icon: RefreshCw },
             { to: '/users', label: 'People & Access', icon: Users, adminOnly: true },
             ...(activeBusiness
-              ? [{ to: `/businesses/${activeBusiness.id}/settings`, label: 'Business Settings', icon: Building2, adminOnly: true }]
+              ? [{ to: `/businesses/${activeBusiness.id}/settings`, label: 'Business Settings', icon: Building2 }]
               : []),
-            { to: '/settings', label: 'Global Settings', icon: Settings, adminOnly: true },
+            { to: '/settings', label: 'Global Settings', icon: Settings },
           ],
         },
       ]
@@ -210,7 +279,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             { to: '/sales/payments', label: 'Payments', icon: Receipt },
             { to: '/sales/debtors', label: 'Debtors', icon: HandCoins },
             { to: '/sales/statements', label: 'Statements', icon: NotebookPen },
-            { to: '/sales/messages', label: 'Customer Messages', icon: MessageSquare, adminOnly: true },
+            { to: '/sales/messages', label: 'Customer Messages', icon: MessageSquare },
           ],
         },
         {
@@ -246,8 +315,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             { to: '/finance/liquidity', label: 'Cash & Liquidity', icon: Landmark },
             { to: '/finance/accounts', label: 'Chart of Accounts', icon: BookOpen },
             { to: '/finance/ledger', label: 'Ledger & Trial Balance', icon: Scale },
-            { to: '/finance/journal', label: 'MoMo & General Journal', icon: BookOpenCheck },
-            { to: '/finance/momo-report', label: 'MoMo Report', icon: Smartphone },
+            { to: '/finance/journal', label: 'General Journal', icon: BookOpenCheck },
             { to: '/finance/taxes', label: 'PAYE & GRA Taxes', icon: Landmark },
             { to: '/finance/audit', label: 'Audit Log', icon: ShieldCheck },
             { to: '/finance/monthly', label: 'Monthly Report', icon: ChartColumn },
@@ -277,12 +345,14 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           label: 'Admin',
           icon: Users,
           items: [
+            { to: '/admin/control-access', label: 'Control Access', icon: ShieldCheck, adminOnly: true },
+            { to: '/admin/data-restore', label: 'Data Reset & Restore', icon: DatabaseBackup, adminOnly: true },
             { to: '/sync', label: 'Sync & Offline Outbox', icon: RefreshCw },
             { to: '/users', label: 'People & Access', icon: Users, adminOnly: true },
             ...(activeBusiness
-              ? [{ to: `/businesses/${activeBusiness.id}/settings`, label: 'Business Settings', icon: Building2, adminOnly: true }]
+              ? [{ to: `/businesses/${activeBusiness.id}/settings`, label: 'Business Settings', icon: Building2 }]
               : []),
-            { to: '/settings', label: 'Global Settings', icon: Settings, adminOnly: true },
+            { to: '/settings', label: 'Global Settings', icon: Settings },
           ],
         },
       ];
@@ -299,18 +369,108 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const isActive = (to: string) =>
     path === to || (to !== '/businesses' && path.startsWith(`${to}/`));
 
-  const today = new Date();
-  const bulletinDay = today.toLocaleDateString('en-GB', { weekday: 'short' });
-  const bulletinDate = today.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-
   const pendingInquiries = (workspace?.inquiries || []).filter((i) => i.status === 'new').length;
   const unpaidInvoices = (workspace?.invoices || []).filter((i) => i.paidAmount < i.total).length;
-  const alertCount = pendingInquiries + unpaidInvoices;
+  const overdueSupplierReceipts = (workspace?.supplierPayments || []).filter(
+    (sp) => !sp.inventoryReceived && Date.now() >= new Date(sp.receiveAlertAt).getTime()
+  );
+  const alertCount = pendingInquiries + unpaidInvoices + (isAdmin ? overdueSupplierReceipts.length : 0);
+
+  const sidebarMessages = useMemo(() => {
+    const palette = [
+      'bg-[#c8f542] text-[#122116]',
+      'bg-amber-400 text-neutral-950',
+      'bg-indigo-400 text-white',
+      'bg-sky-400 text-neutral-950',
+      'bg-emerald-400 text-neutral-950',
+      'bg-rose-400 text-white',
+    ];
+    const relTime = (iso?: string) => {
+      if (!iso) return 'now';
+      const diffMin = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+      if (diffMin < 60) return `${diffMin}m`;
+      const diffH = Math.round(diffMin / 60);
+      if (diffH < 24) return `${diffH}h`;
+      return `${Math.round(diffH / 24)}d`;
+    };
+    const list: Array<{
+      id: string;
+      sender: string;
+      preview: string;
+      time: string;
+      avatarClass: string;
+      unread: boolean;
+      to: string;
+    }> = [];
+
+    (workspace?.inquiries || []).slice(0, 8).forEach((inq, i) => {
+      const id = `inq-${inq.id}`;
+      list.push({
+        id,
+        sender: inq.name || 'Customer inquiry',
+        preview: inq.message || inq.subject || 'New website inquiry',
+        time: relTime(inq.createdAt),
+        avatarClass: palette[i % palette.length],
+        unread: inq.status === 'new' && !readAlertIds.includes(id),
+        to: '/sales/messages',
+      });
+    });
+
+    if (isAdmin && overdueSupplierReceipts.length > 0) {
+      const id = `ovd-${overdueSupplierReceipts.length}`;
+      list.push({
+        id,
+        sender: 'Inventory Alert',
+        preview: `${overdueSupplierReceipts.length} paid supplier order(s) awaiting receipt`,
+        time: '12h+',
+        avatarClass: 'bg-amber-400 text-neutral-950',
+        unread: !readAlertIds.includes(id),
+        to: '/inventory/stock',
+      });
+    }
+
+    if (unpaidInvoices > 0) {
+      const id = `unp-${unpaidInvoices}`;
+      list.push({
+        id,
+        sender: 'Debtors Desk',
+        preview: `${unpaidInvoices} unpaid invoice(s) awaiting settlement`,
+        time: 'today',
+        avatarClass: 'bg-sky-400 text-neutral-950',
+        unread: !readAlertIds.includes(id),
+        to: '/sales/debtors',
+      });
+    }
+
+    if (list.length === 0) {
+      (workspace?.auditLogs || []).slice(0, 5).forEach((log, i) => {
+        const id = `log-${log.id}`;
+        list.push({
+          id,
+          sender: log.userName || 'System',
+          preview: `${log.action}${log.entity ? ` · ${log.entity}` : ''}`,
+          time: relTime(log.createdAt),
+          avatarClass: palette[(i + 2) % palette.length],
+          unread: !readAlertIds.includes(id),
+          to: '/finance/audit',
+        });
+      });
+    }
+
+    return list;
+  }, [workspace?.inquiries, workspace?.auditLogs, overdueSupplierReceipts.length, unpaidInvoices, isAdmin, readAlertIds]);
+
+  const unreadSidebarMsgCount = sidebarMessages.filter((m) => m.unread).length;
+
+  const canSeeNav = (item: NavItem) => {
+    if (item.adminOnly && !isAdmin) return false;
+    return canAccessPath(user?.role, workspace?.rolePermissions, item.to);
+  };
 
   const trimmedQuery = searchQuery.trim().toLowerCase();
   const routeSuggestions = [
     ...topItems,
-    ...groups.flatMap((g) => g.items.filter((i) => !i.adminOnly || isAdmin)),
+    ...groups.flatMap((g) => g.items.filter(canSeeNav)),
   ]
     .filter((item) => !trimmedQuery || item.label.toLowerCase().includes(trimmedQuery))
     .slice(0, 6);
@@ -400,244 +560,673 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     const bizName = activeBusiness?.name || "G'GAP Multi-System";
     const bizIndustry = activeBusiness ? INDUSTRY_LABELS[activeBusiness.industry] : 'Multi-System';
     const displayName = user?.fullName || 'User';
+    const handleText = user?.email
+      ? `@${user.email.split('@')[0]}`
+      : isAdmin
+        ? 'Administrator'
+        : 'Team member';
+    const filterQ = sidebarFilter.trim().toLowerCase();
+
+    const filteredTopItems = topItems.filter(
+      (item) => !filterQ || item.label.toLowerCase().includes(filterQ)
+    );
+
+    const groupBadge = (label: string): number => {
+      if (label === 'Sales') return unpaidInvoices;
+      if (label === 'Inventory' && isAdmin) return overdueSupplierReceipts.length;
+      return 0;
+    };
+
+    const itemBadge = (to: string): number => {
+      if (to === '/sales/debtors') return unpaidInvoices;
+      if (to === '/sales/messages') return pendingInquiries;
+      if (to === '/inventory/stock' && isAdmin) return overdueSupplierReceipts.length;
+      if (to === '/sync') return outboxCount;
+      return 0;
+    };
 
     return (
-      <div className="glass-sidebar flex h-full w-full flex-col overflow-hidden rounded-2xl">
-        {/* Top Business Identity */}
-        <div className={`flex items-center gap-2.5 p-3.5 ${compact ? 'justify-center' : 'justify-between'}`}>
-          {!compact && (
-            <div className="min-w-0 flex items-center gap-2.5">
-              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sm font-black text-sidebar-primary-foreground">
-                G
-              </div>
-              <div className="min-w-0">
-                <div className="truncate text-sm font-semibold" title={bizName}>
-                  {bizName}
-                </div>
-                <div className="truncate text-[10px] opacity-65">{bizIndustry}</div>
-              </div>
-            </div>
-          )}
+      <div
+        className={`glass-sidebar relative flex h-full w-full flex-col ${
+          compact ? 'rounded-[34px]' : 'rounded-[24px]'
+        }`}
+      >
+        {/* Floating White Circular Edge Toggle (> / <) — Matches Video */}
+        {!isMobile && (
           <button
             type="button"
-            onClick={isMobile ? () => setMobileOpen(false) : toggleCollapsed}
-            aria-label={isMobile ? 'Close menu' : compact ? 'Expand sidebar' : 'Minimise sidebar'}
-            title={isMobile ? 'Close menu' : compact ? 'Expand sidebar' : 'Minimise sidebar'}
-            className="nav-icon-tile grid size-9 shrink-0 place-items-center rounded-lg opacity-85 hover:opacity-100 cursor-pointer"
+            onClick={() => {
+              hideHoverTip();
+              toggleCollapsed();
+            }}
+            onMouseEnter={(e) =>
+              showHoverTip(e.currentTarget, compact ? 'Expand' : 'Collapse')
+            }
+            onMouseLeave={hideHoverTip}
+            aria-label={compact ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="glass-edge-toggle absolute -right-3 top-[23px] z-30 flex size-6 items-center justify-center rounded-full cursor-pointer"
           >
-            {isMobile ? (
-              <X className="size-4" />
-            ) : compact ? (
-              <PanelLeftOpen className="size-4" />
-            ) : (
-              <PanelLeftClose className="size-4" />
-            )}
-          </button>
-        </div>
-
-        {/* Profile Card */}
-        <button
-          type="button"
-          onClick={() => navigate('/profile')}
-          title="My profile"
-          className={`profile-card flex shrink-0 items-center gap-3 rounded-2xl text-left transition-opacity hover:opacity-90 cursor-pointer ${
-            compact ? 'mx-auto p-1.5' : 'mx-3 p-2.5'
-          }`}
-        >
-          <span className="relative shrink-0">
-            <span
-              className={`grid place-items-center rounded-full bg-sidebar-accent font-semibold ring-2 ring-sidebar-primary/70 ${
-                compact ? 'size-10 text-sm' : 'size-11 text-base'
+            <ChevronRight
+              className={`size-3.5 stroke-[2.5] transition-transform duration-300 ${
+                compact ? '' : 'rotate-180'
               }`}
-            >
-              {displayName.slice(0, 1).toUpperCase()}
-            </span>
-          </span>
-          {!compact && (
-            <span className="min-w-0 flex-1">
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate text-sm font-semibold">{displayName}</span>
-                <span className="role-badge shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider">
-                  {isAdmin ? 'CEO' : 'Team'}
-                </span>
-              </span>
-              <span className="block truncate text-[11px] opacity-65">{user?.email}</span>
-            </span>
-          )}
-        </button>
-
-        {/* Compact Daily Bulletin */}
-        {!compact && (
-          <button
-            type="button"
-            onClick={() => navigate(isAdmin ? '/hub' : '/businesses')}
-            title="Open executive bulletin & hub"
-            className="bulletin-card bulletin-art mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition-opacity hover:opacity-95 cursor-pointer"
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="grid size-6 shrink-0 place-items-center rounded-md bg-sidebar-primary/15 text-sidebar-primary">
-                <Briefcase className="size-3.5" />
-              </span>
-              <span className="min-w-0">
-                <span className="block truncate text-[9px] font-semibold uppercase tracking-[0.16em] opacity-65">
-                  Bulletin · {bulletinDay}
-                </span>
-                <span className="block truncate text-[11px] font-bold uppercase leading-tight tracking-tight">
-                  {bulletinDate}
-                </span>
-              </span>
-            </span>
-            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-sidebar-primary">
-              Hub →
-            </span>
+            />
           </button>
         )}
 
-        {!compact ? (
-          <div className="mt-3.5 flex items-center gap-2 px-5 text-[10px] font-medium uppercase tracking-[0.25em] opacity-55">
-            <span>Menu</span>
-            <span className="glass-divider h-px flex-1 border-t" />
-          </div>
-        ) : (
-          <div className="glass-divider mx-3 mt-3 border-t" />
-        )}
-
-        {/* Navigation Links */}
-        <nav
-          aria-label={isMobile ? 'Mobile navigation' : 'Main navigation'}
-          className={`sidebar-scroll min-h-0 flex-1 space-y-1 overflow-y-auto py-2 ${
-            compact ? 'px-2' : 'px-3'
+        {/* Inner Clipped Dual-Pane Slide Container (Nav ↔ Messages) */}
+        <div
+          className={`flex h-full w-full flex-col overflow-hidden ${
+            compact ? 'rounded-[34px]' : 'rounded-[24px]'
           }`}
         >
-          {topItems.map((item) => {
-            const active = isActive(item.to);
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.to}
-                type="button"
-                data-active={active}
-                onClick={() => navigate(item.to)}
-                title={compact ? item.label : undefined}
-                className={`glass-nav-item flex w-full items-center gap-3 rounded-xl text-sm transition-all cursor-pointer ${
-                  compact ? 'mx-auto size-11 justify-center' : 'px-2.5 py-2'
+          <div
+            className="glass-slide-track"
+            data-panel={!compact && sidebarPanel === 'messages' ? 'messages' : 'nav'}
+          >
+            {/* ═══════════════ PANE 1: MAIN NAVIGATION ═══════════════ */}
+            <div className="flex h-full w-1/2 shrink-0 flex-col min-w-0">
+              {/* Top Brand / Business Logo */}
+              <div
+                className={`flex shrink-0 items-center ${
+                  compact ? 'justify-center px-2 pt-3.5 pb-2' : 'justify-between gap-2.5 px-4 pt-4 pb-3'
                 }`}
               >
-                <span className="nav-icon-tile grid size-8 shrink-0 place-items-center rounded-lg">
-                  <Icon className="size-4" />
-                </span>
-                {!compact && <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>}
-              </button>
-            );
-          })}
-
-          {groups.map((grp) => {
-            const visibleItems = grp.items.filter((i) => !i.adminOnly || isAdmin);
-            if (visibleItems.length === 0) return null;
-            if (compact) {
-              return (
-                <div key={grp.label} className="glass-divider mt-2 space-y-1 border-t pt-2">
-                  {visibleItems.map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <button
-                        key={item.to}
-                        type="button"
-                        data-active={isActive(item.to)}
-                        onClick={() => navigate(item.to)}
-                        title={item.label}
-                        className="glass-nav-item mx-auto flex size-11 items-center justify-center rounded-xl cursor-pointer"
-                      >
-                        <span className="nav-icon-tile grid size-8 place-items-center rounded-lg">
-                          <Icon className="size-4" />
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            }
-            const expanded = !!openGroups[grp.label];
-            const GroupIcon = grp.icon;
-            return (
-              <div key={grp.label} className="pt-0.5">
                 <button
                   type="button"
                   onClick={() =>
-                    setOpenGroups((prev) => ({ ...prev, [grp.label]: !prev[grp.label] }))
+                    navigate(
+                      isCeo
+                        ? '/hub'
+                        : activeBusiness
+                          ? `/businesses/${activeBusiness.id}`
+                          : '/businesses'
+                    )
                   }
-                  aria-expanded={expanded}
-                  className="glass-nav-item flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-sm cursor-pointer"
+                  onMouseEnter={
+                    compact
+                      ? (e) => showHoverTip(e.currentTarget, bizName)
+                      : undefined
+                  }
+                  onMouseLeave={compact ? hideHoverTip : undefined}
+                  className="flex min-w-0 items-center gap-2.5 text-left cursor-pointer group"
                 >
-                  <span className="nav-icon-tile grid size-8 shrink-0 place-items-center rounded-lg">
-                    <GroupIcon className="size-4" />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-left font-medium">{grp.label}</span>
-                  <ChevronDown
-                    className={`size-3.5 shrink-0 opacity-70 transition-transform ${
-                      expanded ? 'rotate-180' : ''
-                    }`}
-                  />
+                  {activeBusiness?.logoUrl ? (
+                    <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-white p-1 shadow-[0_2px_10px_rgba(0,0,0,0.28)] ring-2 ring-[#c8f542]/70 transition-transform duration-200 group-hover:scale-105">
+                      <img
+                        src={activeBusiness.logoUrl}
+                        alt={bizName}
+                        className="size-full rounded-full object-contain"
+                      />
+                    </span>
+                  ) : (
+                    <span className="glass-lime-accent flex size-10 shrink-0 items-center justify-center rounded-full shadow-[0_4px_14px_rgba(200,245,66,0.35)] transition-transform duration-200 group-hover:scale-105">
+                      <Zap className="size-4.5 fill-current stroke-[2.2]" />
+                    </span>
+                  )}
+                  {!compact && (
+                    <span className="min-w-0">
+                      <span className="block truncate text-[14.5px] font-bold tracking-tight text-white leading-tight">
+                        {bizName}
+                      </span>
+                      <span className="block truncate text-[11px] text-white/55 leading-tight mt-0.5">
+                        {bizIndustry}
+                      </span>
+                    </span>
+                  )}
                 </button>
-                {expanded && (
-                  <div className="mt-1 space-y-0.5 pl-4">
-                    {visibleItems.map((item) => {
-                      const Icon = item.icon;
-                      const active = isActive(item.to);
-                      return (
-                        <button
-                          key={item.to}
-                          type="button"
-                          data-active={active}
-                          onClick={() => navigate(item.to)}
-                          className="glass-nav-item flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-all cursor-pointer"
-                        >
-                          <Icon className="size-3.5 shrink-0 opacity-80" />
-                          <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
-                        </button>
-                      );
-                    })}
+                {isMobile && (
+                  <button
+                    type="button"
+                    onClick={() => setMobileOpen(false)}
+                    aria-label="Close menu"
+                    className="flex size-8 shrink-0 items-center justify-center rounded-full bg-white/10 text-white/85 hover:bg-white/20 cursor-pointer"
+                  >
+                    <X className="size-4" />
+                  </button>
+                )}
+              </div>
+
+              {/* Search Pill (Expanded) / Search Icon (Collapsed) */}
+              <div className={`shrink-0 ${compact ? 'px-2.5 pb-2' : 'px-3.5 pb-3'}`}>
+                {compact ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hideHoverTip();
+                      setCollapsed(false);
+                      try {
+                        localStorage.setItem('ggap-sidebar-collapsed', '0');
+                      } catch {
+                        // ignore
+                      }
+                      setTimeout(() => sidebarSearchRef.current?.focus(), 220);
+                    }}
+                    onMouseEnter={(e) => showHoverTip(e.currentTarget, 'Search')}
+                    onMouseLeave={hideHoverTip}
+                    aria-label="Search tools"
+                    className="glass-nav-item mx-auto flex size-10 items-center justify-center rounded-full cursor-pointer"
+                  >
+                    <Search className="size-[17px]" />
+                  </button>
+                ) : (
+                  <div className="glass-search-pill flex h-9 items-center gap-2 rounded-xl px-2.5">
+                    <Search className="size-3.5 shrink-0 text-white/55" />
+                    <input
+                      ref={sidebarSearchRef}
+                      value={sidebarFilter}
+                      onChange={(e) => setSidebarFilter(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && sidebarFilter.trim()) {
+                          setSearchQuery(sidebarFilter);
+                          setSearchOpen(true);
+                        }
+                      }}
+                      placeholder="Search tools"
+                      className="min-w-0 flex-1 bg-transparent text-[12.5px] text-white placeholder:text-white/45 outline-none"
+                    />
+                    {sidebarFilter ? (
+                      <button
+                        type="button"
+                        onClick={() => setSidebarFilter('')}
+                        className="text-white/50 hover:text-white cursor-pointer"
+                        aria-label="Clear filter"
+                      >
+                        <X className="size-3" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setSearchOpen(true);
+                        }}
+                        title="Open global search (⌘K)"
+                        className="rounded-md bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-white/60 hover:bg-white/20 hover:text-white cursor-pointer"
+                      >
+                        ⌘K
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
-            );
-          })}
-        </nav>
 
-        {/* Bottom Actions */}
-        <div className={`shrink-0 space-y-1 pt-2 pb-3 ${compact ? 'px-2' : 'px-3'}`}>
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            title="Public website"
-            className={`glass-nav-item flex w-full items-center gap-3 rounded-xl text-sm cursor-pointer ${
-              compact ? 'mx-auto size-11 justify-center' : 'px-2.5 py-2'
-            }`}
-          >
-            <span className="nav-icon-tile grid size-8 shrink-0 place-items-center rounded-lg">
-              <Globe className="size-4" />
-            </span>
-            {!compact && (
-              <>
-                <span className="min-w-0 flex-1 truncate text-left">Public website</span>
-                <ChevronRight className="size-3.5 shrink-0 opacity-60" />
-              </>
-            )}
-          </button>
+              {/* Scrollable Navigation */}
+              <nav
+                aria-label={isMobile ? 'Mobile navigation' : 'Main navigation'}
+                className={`sidebar-scroll min-h-0 flex-1 overflow-y-auto ${
+                  compact ? 'space-y-1.5 px-2.5 py-1' : 'space-y-0.5 px-3 py-1'
+                }`}
+              >
+                {/* MAIN Section */}
+                {!compact && filteredTopItems.length > 0 && (
+                  <div className="px-2.5 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-white/45">
+                    Main
+                  </div>
+                )}
 
-          <button
-            type="button"
-            onClick={() => void signOut()}
-            title="Log out"
-            className={`glass-nav-item flex w-full items-center gap-3 rounded-xl text-sm cursor-pointer ${
-              compact ? 'mx-auto size-11 justify-center' : 'px-2.5 py-2'
-            }`}
-          >
-            <span className="nav-icon-tile grid size-8 shrink-0 place-items-center rounded-lg">
-              <LogOut className="size-4" />
-            </span>
-            {!compact && <span className="min-w-0 flex-1 truncate text-left">Log out</span>}
-          </button>
+                {filteredTopItems.map((item) => {
+                  const active = isActive(item.to);
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.to}
+                      type="button"
+                      data-active={active}
+                      onClick={() => navigate(item.to)}
+                      onMouseEnter={
+                        compact
+                          ? (e) => showHoverTip(e.currentTarget, item.label)
+                          : undefined
+                      }
+                      onMouseLeave={compact ? hideHoverTip : undefined}
+                      className={`glass-nav-item relative flex items-center text-[13px] cursor-pointer ${
+                        compact
+                          ? 'mx-auto size-10 justify-center rounded-full'
+                          : 'w-full gap-2.5 rounded-xl px-2.5 py-2'
+                      }`}
+                    >
+                      <Icon className="size-[17px] shrink-0" />
+                      {!compact && (
+                        <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
+                      )}
+                    </button>
+                  );
+                })}
+
+                {/* WORKSPACE Section */}
+                {!compact ? (
+                  <div className="px-2.5 pt-4 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-white/45">
+                    Workspace
+                  </div>
+                ) : (
+                  <div className="glass-divider mx-2 my-1.5 border-t" />
+                )}
+
+                {/* Messages / Inbox Trigger → Slides In Panel (Matches Video 00:04–00:07!) */}
+                {(!filterQ || 'messages inbox alerts'.includes(filterQ)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hideHoverTip();
+                      if (compact) {
+                        setCollapsed(false);
+                        try {
+                          localStorage.setItem('ggap-sidebar-collapsed', '0');
+                        } catch {
+                          // ignore
+                        }
+                      }
+                      setSidebarPanel('messages');
+                    }}
+                    onMouseEnter={
+                      compact
+                        ? (e) =>
+                            showHoverTip(
+                              e.currentTarget,
+                              'Messages',
+                              unreadSidebarMsgCount > 0 ? unreadSidebarMsgCount : undefined
+                            )
+                        : undefined
+                    }
+                    onMouseLeave={compact ? hideHoverTip : undefined}
+                    className={`glass-nav-item relative flex items-center text-[13px] cursor-pointer ${
+                      compact
+                        ? 'mx-auto size-10 justify-center rounded-full'
+                        : 'w-full gap-2.5 rounded-xl px-2.5 py-2'
+                    }`}
+                  >
+                    <span className="relative flex items-center justify-center shrink-0">
+                      <MessageSquare className="size-[17px]" />
+                      {compact && unreadSidebarMsgCount > 0 && (
+                        <span className="absolute -right-1 -top-1 size-2 rounded-full bg-[#c8f542] ring-2 ring-[#16261e]" />
+                      )}
+                    </span>
+                    {!compact && (
+                      <>
+                        <span className="min-w-0 flex-1 truncate text-left">Messages</span>
+                        {unreadSidebarMsgCount > 0 && (
+                          <span className="glass-lime-accent flex min-w-5 h-5 items-center justify-center rounded-full px-1.5 text-[10.5px] font-bold tabular-nums">
+                            {unreadSidebarMsgCount}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {/* Collapsible Tree-Branch Groups */}
+                {groups.map((grp) => {
+                  const visibleItems = grp.items
+                    .filter(canSeeNav)
+                    .filter(
+                      (i) =>
+                        !filterQ ||
+                        i.label.toLowerCase().includes(filterQ) ||
+                        grp.label.toLowerCase().includes(filterQ)
+                    );
+                  if (visibleItems.length === 0) return null;
+
+                  const GroupIcon = grp.icon;
+                  const hasActiveChild = visibleItems.some((i) => isActive(i.to));
+                  const badge = groupBadge(grp.label);
+                  const expanded = filterQ ? true : !!openGroups[grp.label];
+
+                  if (compact) {
+                    return (
+                      <button
+                        key={grp.label}
+                        type="button"
+                        data-active={hasActiveChild}
+                        onClick={() => {
+                          hideHoverTip();
+                          if (visibleItems.length === 1) {
+                            navigate(visibleItems[0].to);
+                            return;
+                          }
+                          setCollapsed(false);
+                          try {
+                            localStorage.setItem('ggap-sidebar-collapsed', '0');
+                          } catch {
+                            // ignore
+                          }
+                          setOpenGroups((prev) => ({ ...prev, [grp.label]: true }));
+                        }}
+                        onMouseEnter={(e) =>
+                          showHoverTip(
+                            e.currentTarget,
+                            grp.label,
+                            badge > 0 ? badge : undefined
+                          )
+                        }
+                        onMouseLeave={hideHoverTip}
+                        className="glass-nav-item relative mx-auto flex size-10 items-center justify-center rounded-full cursor-pointer"
+                      >
+                        <span className="relative flex items-center justify-center">
+                          <GroupIcon className="size-[17px]" />
+                          {badge > 0 && (
+                            <span className="absolute -right-1 -top-1 size-2 rounded-full bg-[#c8f542] ring-2 ring-[#16261e]" />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  }
+
+                  // Single-item groups like Printing Press render directly without extra nesting
+                  if (visibleItems.length === 1 && !filterQ) {
+                    const only = visibleItems[0];
+                    const active = isActive(only.to);
+                    const b = itemBadge(only.to);
+                    return (
+                      <button
+                        key={grp.label}
+                        type="button"
+                        data-active={active}
+                        onClick={() => navigate(only.to)}
+                        className="glass-nav-item flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13px] cursor-pointer"
+                      >
+                        <GroupIcon className="size-[17px] shrink-0" />
+                        <span className="min-w-0 flex-1 truncate text-left">{only.label}</span>
+                        {b > 0 && (
+                          <span className="flex min-w-5 h-5 items-center justify-center rounded-full bg-white/15 px-1.5 text-[10.5px] font-semibold text-white tabular-nums">
+                            {b}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <div key={grp.label} className="pt-0.5">
+                      <button
+                        type="button"
+                        data-active={hasActiveChild && !expanded}
+                        onClick={() =>
+                          setOpenGroups((prev) => ({ ...prev, [grp.label]: !prev[grp.label] }))
+                        }
+                        aria-expanded={expanded}
+                        className="glass-nav-item flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13px] cursor-pointer"
+                      >
+                        <GroupIcon className="size-[17px] shrink-0" />
+                        <span className="min-w-0 flex-1 truncate text-left font-medium">
+                          {grp.label}
+                        </span>
+                        {badge > 0 && !expanded && (
+                          <span className="flex min-w-5 h-5 items-center justify-center rounded-full bg-white/15 px-1.5 text-[10.5px] font-semibold text-white tabular-nums">
+                            {badge}
+                          </span>
+                        )}
+                        <ChevronDown
+                          className={`size-3.5 shrink-0 text-white/55 transition-transform duration-250 ${
+                            expanded ? 'rotate-180 text-white/85' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {/* Smooth Animated Tree-Branch Children (Matches Video 00:08–00:09!) */}
+                      <div className="glass-accordion" data-open={expanded}>
+                        <div>
+                          <div className="ml-[18px] mt-0.5 mb-1 border-l border-white/18 pl-3 space-y-0.5">
+                            {visibleItems.map((item) => {
+                              const active = isActive(item.to);
+                              const b = itemBadge(item.to);
+                              return (
+                                <button
+                                  key={item.to}
+                                  type="button"
+                                  data-active={active}
+                                  onClick={() => navigate(item.to)}
+                                  className={`group flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-[12.5px] transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-white/16 text-white font-semibold'
+                                      : 'text-white/70 hover:bg-white/9 hover:text-white'
+                                  }`}
+                                >
+                                  <span
+                                    className={`size-1.5 shrink-0 rounded-full transition-colors ${
+                                      active
+                                        ? 'bg-[#c8f542] shadow-[0_0_6px_rgba(200,245,66,0.85)]'
+                                        : 'bg-white/35 group-hover:bg-white/75'
+                                    }`}
+                                  />
+                                  <span className="min-w-0 flex-1 truncate text-left">
+                                    {item.label}
+                                  </span>
+                                  {b > 0 && (
+                                    <span className="rounded-full bg-white/14 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 tabular-nums leading-none">
+                                      {b}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </nav>
+
+              {/* Night Mode Toggle Row (Matches Video 00:09–00:10!) */}
+              <div className={`shrink-0 ${compact ? 'px-2.5 py-1.5' : 'px-3 pt-2 pb-1.5'}`}>
+                {compact ? (
+                  <button
+                    type="button"
+                    onClick={toggleDark}
+                    onMouseEnter={(e) =>
+                      showHoverTip(e.currentTarget, dark ? 'Light mode' : 'Night mode')
+                    }
+                    onMouseLeave={hideHoverTip}
+                    aria-label={dark ? 'Switch to light mode' : 'Switch to night mode'}
+                    className="glass-nav-item mx-auto flex size-10 items-center justify-center rounded-full cursor-pointer"
+                  >
+                    {dark ? <Moon className="size-[17px] text-[#c8f542]" /> : <Sun className="size-[17px]" />}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={dark}
+                    onClick={toggleDark}
+                    className="glass-nav-item flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-[13px] cursor-pointer"
+                  >
+                    {dark ? (
+                      <Moon className="size-[17px] shrink-0 text-[#c8f542]" />
+                    ) : (
+                      <Sun className="size-[17px] shrink-0" />
+                    )}
+                    <span className="min-w-0 flex-1 text-left">Night mode</span>
+                    <span
+                      className={`relative inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full transition-colors duration-250 ${
+                        dark ? 'bg-[#c8f542]' : 'bg-white/25'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block size-[14px] rounded-full bg-white shadow-sm transition-transform duration-250 ${
+                          dark ? 'translate-x-[19px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {/* Bottom Divider + User Profile Footer Card */}
+              <div className={`glass-divider shrink-0 border-t ${compact ? 'p-2.5' : 'px-3 py-2.5'}`}>
+                {/* Inline Quick Menu when profile expanded */}
+                {!compact && profileMenuOpen && (
+                  <div className="mb-2 space-y-0.5 rounded-xl border border-white/14 bg-white/8 p-1.5 text-[12.5px]">
+                    <button
+                      type="button"
+                      onClick={() => navigate('/profile')}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-white/85 hover:bg-white/12 hover:text-white cursor-pointer"
+                    >
+                      <User className="size-3.5" />
+                      My profile
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/')}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-white/85 hover:bg-white/12 hover:text-white cursor-pointer"
+                    >
+                      <Globe className="size-3.5" />
+                      Public website
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void signOut()}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-300 hover:bg-rose-500/20 hover:text-rose-100 cursor-pointer"
+                    >
+                      <LogOut className="size-3.5" />
+                      Log out
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (compact) {
+                      navigate('/profile');
+                    } else {
+                      setProfileMenuOpen((o) => !o);
+                    }
+                  }}
+                  onMouseEnter={
+                    compact
+                      ? (e) => showHoverTip(e.currentTarget, `${displayName} · ${isAdmin ? 'CEO' : 'Team'}`)
+                      : undefined
+                  }
+                  onMouseLeave={compact ? hideHoverTip : undefined}
+                  className={`flex items-center rounded-xl transition-colors hover:bg-white/10 cursor-pointer ${
+                    compact ? 'mx-auto justify-center p-0.5' : 'w-full gap-2.5 px-2 py-1.5 text-left'
+                  }`}
+                >
+                  <span className="relative shrink-0">
+                    {user?.avatarUrl ? (
+                      <img
+                        src={user.avatarUrl}
+                        alt={displayName}
+                        className="size-9 rounded-full object-cover ring-1 ring-white/30"
+                      />
+                    ) : (
+                      <span className="grid size-9 place-items-center rounded-full bg-black/40 text-sm font-bold text-white ring-1 ring-white/25">
+                        {displayName.slice(0, 1).toUpperCase()}
+                      </span>
+                    )}
+                    <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-emerald-400 ring-2 ring-[#15241c]" />
+                  </span>
+                  {!compact && (
+                    <>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-semibold text-white leading-tight">
+                          {displayName}
+                        </span>
+                        <span className="block truncate text-[11px] text-white/55 leading-tight mt-0.5">
+                          {handleText}
+                        </span>
+                      </span>
+                      <span className="flex flex-col text-white/45">
+                        <ChevronUp className="size-3 -mb-0.5" />
+                        <ChevronDown className="size-3 -mt-0.5" />
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* ═══════════════ PANE 2: SLIDE-IN MESSAGES / ALERTS PANEL ═══════════════ */}
+            <div className="flex h-full w-1/2 shrink-0 flex-col min-w-0 px-3.5 py-4">
+              {/* Sub-panel header with circular < back button */}
+              <div className="flex items-center gap-2.5 pb-3 border-b border-white/12">
+                <button
+                  type="button"
+                  onClick={() => setSidebarPanel('nav')}
+                  aria-label="Back to navigation"
+                  className="flex size-8 shrink-0 items-center justify-center rounded-full border border-white/18 bg-white/10 text-white hover:bg-white/20 transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="size-4" />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14.5px] font-bold text-white leading-tight">Messages</div>
+                  <div className="text-[11px] text-white/55 leading-tight mt-0.5">
+                    {unreadSidebarMsgCount > 0
+                      ? `${unreadSidebarMsgCount} unread`
+                      : 'All caught up'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Message / Alert Rows */}
+              <div className="sidebar-scroll min-h-0 flex-1 overflow-y-auto py-3 space-y-1">
+                {sidebarMessages.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-white/55">
+                    No messages or alerts right now.
+                  </div>
+                ) : (
+                  sidebarMessages.map((msg) => (
+                    <button
+                      key={msg.id}
+                      type="button"
+                      onClick={() => {
+                        if (msg.unread) {
+                          markSidebarMsgRead(msg.id);
+                        } else {
+                          setSidebarPanel('nav');
+                          navigate(msg.to);
+                        }
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2.5 text-left transition-colors hover:bg-white/12 cursor-pointer"
+                    >
+                      <span
+                        className={`flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-bold ${msg.avatarClass}`}
+                      >
+                        {msg.sender.slice(0, 1).toUpperCase()}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[13px] font-semibold text-white">
+                            {msg.sender}
+                          </span>
+                          <span className="shrink-0 text-[10.5px] text-white/45 tabular-nums">
+                            {msg.time}
+                          </span>
+                        </span>
+                        <span className="flex items-center justify-between gap-2 mt-0.5">
+                          <span className="truncate text-[11.5px] text-white/65">
+                            {msg.preview}
+                          </span>
+                          {msg.unread && (
+                            <span className="size-2 shrink-0 rounded-full bg-[#c8f542] shadow-[0_0_6px_rgba(200,245,66,0.8)]" />
+                          )}
+                        </span>
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+
+              {/* Lime Pill CTA Button + Sync Caption (Matches Video 00:05–00:07!) */}
+              <div className="shrink-0 space-y-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSidebarPanel('nav');
+                    navigate(isAdmin ? '/sales/messages' : '/sales/debtors');
+                  }}
+                  className="glass-lime-accent flex h-10 w-full items-center justify-center gap-1.5 rounded-full text-[13px] font-bold shadow-[0_6px_18px_rgba(200,245,66,0.28)] transition-all cursor-pointer"
+                >
+                  <Plus className="size-4 stroke-[2.5]" />
+                  {isAdmin ? 'Open messages' : 'View debtors'}
+                </button>
+                <p className="text-center text-[10.5px] text-white/45">
+                  Synced with {activeBusiness?.name || "G'GAP Workspace"}
+                </p>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -645,20 +1234,36 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="business-shell flex min-h-screen min-w-0 bg-background text-foreground">
-      {/* Desktop Sidebar */}
+      {/* Desktop Floating Glass Sidebar */}
       <aside
-        className={`sticky top-0 z-20 hidden h-screen shrink-0 p-3 pr-1 transition-[width] duration-200 md:flex ${
-          collapsed ? 'w-[5.75rem]' : 'w-[17.5rem]'
+        className={`glass-sidebar-rail-transition no-print sticky top-0 z-30 hidden h-screen shrink-0 overflow-visible py-3 pl-3 pr-2 md:flex ${
+          collapsed ? 'w-[86px]' : 'w-[288px]'
         }`}
       >
         {renderSidebarContent(false)}
       </aside>
 
+      {/* Floating Frosted-Glass Hover Tooltip for Collapsed Rail (Never clipped by scroll!) */}
+      {hoverTip && collapsed && (
+        <div
+          role="tooltip"
+          style={{ top: hoverTip.top, left: hoverTip.left }}
+          className="glass-tooltip pointer-events-none fixed z-50 hidden -translate-y-1/2 items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium md:inline-flex whitespace-nowrap"
+        >
+          <span>{hoverTip.label}</span>
+          {hoverTip.badge !== undefined && (
+            <span className="rounded-md bg-white/18 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+              {hoverTip.badge}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Mobile Drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden">
+        <div className="no-print fixed inset-0 z-50 flex md:hidden">
           <div
-            className="fixed inset-0 bg-black/60"
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
             onClick={() => setMobileOpen(false)}
             aria-hidden="true"
           />
@@ -798,6 +1403,20 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                     <span className="text-sm font-semibold">Workspace Alerts</span>
                     <span className="text-xs text-muted-foreground tabular-nums">{alertCount} active</span>
                   </div>
+                  {isAdmin && overdueSupplierReceipts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/inventory/stock')}
+                      className="block w-full rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-left text-xs hover:bg-amber-500/15 cursor-pointer"
+                    >
+                      <span className="font-semibold text-amber-900 dark:text-amber-200">
+                        {overdueSupplierReceipts.length} supplier order(s) awaiting inventory receipt (&gt;12h)
+                      </span>
+                      <p className="mt-0.5 text-amber-800/80 dark:text-amber-300/80">
+                        Paid supplier materials should be received under Stock Levels.
+                      </p>
+                    </button>
+                  )}
                   {unpaidInvoices > 0 && (
                     <button
                       type="button"
@@ -843,7 +1462,25 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="business-main min-w-0 flex-1 px-3 py-4 sm:px-5 md:p-6">
-          <div className="mx-auto max-w-7xl">{children}</div>
+          <div className="mx-auto max-w-7xl space-y-4">
+            {isAdmin && overdueSupplierReceipts.length > 0 && path !== '/inventory/stock' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                <span>
+                  <strong>12-Hour Inventory Alert:</strong> {overdueSupplierReceipts.length} paid supplier purchase(s) (
+                  {overdueSupplierReceipts.map((s) => s.supplierName).slice(0, 2).join(', ')}
+                  {overdueSupplierReceipts.length > 2 ? '…' : ''}) have not been received into Inventory yet.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => navigate('/inventory/stock')}
+                  className="rounded-md bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700 cursor-pointer"
+                >
+                  Receive Inventory
+                </button>
+              </div>
+            )}
+            {children}
+          </div>
         </main>
       </div>
 

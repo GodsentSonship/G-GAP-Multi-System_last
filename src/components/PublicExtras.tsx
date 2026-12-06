@@ -3,13 +3,19 @@ import QRCode from 'qrcode';
 import {
   ArrowLeft,
   ArrowRight,
+  Briefcase,
+  Building2,
+  Calendar,
+  CalendarClock,
   CheckCircle2,
   Copy,
   CreditCard,
   Download,
   FileCheck2,
+  FileText,
   Home,
   Landmark,
+  MapPin,
   Printer,
   QrCode,
   Receipt,
@@ -17,6 +23,8 @@ import {
   ShoppingBag,
   Smartphone,
   Star,
+  Users,
+  Wallet,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
@@ -33,6 +41,17 @@ import type {
   Payment,
 } from '../types/ggap';
 import { PublicLayout } from './PublicWebsite';
+import {
+  PassportPhotoUploader,
+  PublicFormHeroCard,
+  PublicFormRequiredNotice,
+  PublicFormSectionCard,
+  PublicFormSheetLayout,
+  SHEET_INPUT_CLASS,
+  SHEET_TEXTAREA_CLASS,
+  SafeRichTextBlock,
+  SectionedQuestionsRenderer,
+} from './PublicApplicationForms';
 
 export function PublicPricesPage({ businessId }: { businessId: string }) {
   const { navigate, toast } = useApp();
@@ -277,20 +296,116 @@ export function PublicPricesPage({ businessId }: { businessId: string }) {
 }
 
 export function ApplyVacancyPage({ vacancyId }: { vacancyId: string }) {
-  const { publicSite, navigate, toast } = useApp();
-  const vacancy = publicSite?.vacancies.find((v) => v.id === vacancyId);
-  const [form, setForm] = useState({ fullName: '', phone: '', email: '', qualifications: '', coverNote: '' });
+  const { publicSite, refreshPublic, navigate, toast } = useApp();
+  const [loadingSite, setLoadingSite] = useState(false);
+
+  useEffect(() => {
+    setLoadingSite(true);
+    void refreshPublic().finally(() => setLoadingSite(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vacancyId]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const prev = document.title;
+    document.title = "Job Application Form — G'GAP Multi-System";
+    return () => {
+      document.title = prev;
+    };
+  }, []);
+
+  const rawVacancy = publicSite?.vacancies.find((v) => v.id === vacancyId);
+  const deadlineYmd = /^(\d{4}-\d{2}-\d{2})/.exec(
+    String(rawVacancy?.expiry_date || rawVacancy?.closingDate || '').trim()
+  )?.[1];
+  const isExpired = Boolean(deadlineYmd && deadlineYmd < new Date().toISOString().slice(0, 10));
+  const vacancy = rawVacancy && !isExpired ? rawVacancy : undefined;
+  const business = publicSite?.businesses.find((b) => b.id === vacancy?.businessId);
+  const formConfig = publicSite?.applicationFormConfigs?.find(
+    (c) => c.businessId === vacancy?.businessId && c.scope === 'recruitment'
+  );
+  const sections = formConfig?.sections || [];
+
+  const [form, setForm] = useState({
+    fullName: '',
+    phone: '',
+    email: '',
+    residentialAddress: '',
+    ssnitNumber: '',
+    expectedSalary: '',
+    intendedServiceLength: '',
+    qualifications: '',
+    coverNote: '',
+  });
+  const [passportPhotoUrl, setPassportPhotoUrl] = useState('');
+  const [cvFileName, setCvFileName] = useState('');
+  const [cvFileData, setCvFileData] = useState('');
+  const [answers, setAnswers] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
+
+  function handleCvFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setCvFileName('');
+      setCvFileData('');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      toast('CV file must be 2MB or smaller (PDF, Word, or image).', 'error');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setCvFileName(file.name);
+      setCvFileData(String(reader.result || ''));
+    };
+    reader.onerror = () => toast('Could not read CV file.', 'error');
+    reader.readAsDataURL(file);
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!vacancy) return;
+    if (!passportPhotoUrl) {
+      toast('Please upload a recent passport-sized photograph before submitting.', 'error');
+      return;
+    }
+    if (vacancy.cvRequirement === 'required' && !cvFileName) {
+      toast('Please attach your CV / resume as required for this vacancy.', 'error');
+      return;
+    }
+
+    const questionSnapshot = sections.flatMap((sec) =>
+      sec.questions.map((q) => ({
+        section: sec.heading,
+        prompt: q.prompt,
+        answer: (answers[q.id] || '').trim(),
+      }))
+    );
+
     setSubmitting(true);
     try {
-      await api.applyVacancy(vacancy.id, form);
+      await api.applyVacancy(vacancy.id, {
+        fullName: form.fullName.trim(),
+        phone: form.phone.trim(),
+        email: form.email.trim(),
+        residentialAddress: form.residentialAddress.trim(),
+        ssnitNumber: form.ssnitNumber.trim(),
+        expectedSalary: form.expectedSalary ? Number(form.expectedSalary) : undefined,
+        intendedServiceLength: form.intendedServiceLength.trim(),
+        qualifications: form.qualifications.trim(),
+        coverNote: form.coverNote.trim(),
+        passportPhotoUrl,
+        cvFileName: cvFileName || undefined,
+        cvFileData: cvFileData || undefined,
+        answers,
+        questionSnapshot,
+      });
       setDone(true);
-      toast('Application submitted!');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      toast('Application submitted successfully!');
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -298,117 +413,325 @@ export function ApplyVacancyPage({ vacancyId }: { vacancyId: string }) {
     }
   }
 
+  const currency = business?.currency || 'GHS';
+  const slots = vacancy?.slots || 1;
+  const locationText = vacancy?.branchName || vacancy?.location || '';
+  const salaryChipLabel =
+    vacancy?.proposedSalary && vacancy.proposedSalary > 0
+      ? `${formatMoney(vacancy.proposedSalary, currency)} / mo`
+      : vacancy?.salaryMin && vacancy.salaryMin > 0
+        ? `${formatMoney(vacancy.salaryMin, currency)}${vacancy.salaryMax ? ` – ${formatMoney(vacancy.salaryMax, currency)}` : ''} / mo`
+        : '';
+
+  const heroChips = vacancy
+    ? [
+        {
+          icon: <Briefcase className="size-3.5" />,
+          label: vacancy.employmentType || 'Full time',
+        },
+        {
+          icon: <Users className="size-3.5" />,
+          label: `${slots} opening${slots === 1 ? '' : 's'}`,
+        },
+        {
+          icon: <CalendarClock className="size-3.5" />,
+          label: deadlineYmd ? `Closes ${deadlineYmd}` : 'Open until filled',
+        },
+        ...(salaryChipLabel
+          ? [{ icon: <Wallet className="size-3.5" />, label: salaryChipLabel }]
+          : []),
+      ]
+    : [];
+
   return (
-    <PublicLayout>
-      <div className="mx-auto max-w-3xl px-6 py-12 sm:px-8 space-y-6">
+    <PublicFormSheetLayout
+      footer={
         <button
           type="button"
           onClick={() => navigate('/vacancies')}
-          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-primary cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4a5750] hover:text-[#0b5d36] transition-colors cursor-pointer"
         >
-          <ArrowLeft className="size-4" />
-          All job vacancies
+          <ArrowLeft className="size-3.5" />
+          Back to all job vacancies
         </button>
-
-        {!vacancy ? (
-          <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
-            Vacancy not found or closed.
-          </div>
-        ) : done ? (
-          <div className="rounded-xl border border-primary/30 bg-primary/5 p-8 space-y-3">
-            <h1 className="text-2xl font-semibold text-primary">Application Received</h1>
-            <p className="text-sm text-muted-foreground">
-              Thank you for applying for <strong>{vacancy.title}</strong>. Our HR team will review your qualifications
-              and reach out via phone or email.
+      }
+    >
+      {!vacancy ? (
+        <div className="rounded-2xl border border-[#dce4df] bg-white shadow-[0_1px_3px_rgba(11,93,54,0.06)] overflow-hidden">
+          <div className="h-2.5 w-full bg-[#0b5d36]" />
+          <div className="p-8 sm:p-10 text-center space-y-4">
+            <p className="text-[16px] font-semibold text-[#111815]">
+              {loadingSite
+                ? 'Loading vacancy details…'
+                : 'Vacancy not found or no longer accepting applications.'}
             </p>
-            <button
-              type="button"
-              onClick={() => navigate('/vacancies')}
-              className="min-h-[44px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer"
-            >
-              Back to vacancies
-            </button>
+            {!loadingSite && (
+              <button
+                type="button"
+                onClick={() => navigate('/vacancies')}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#0b5d36] px-6 text-sm font-semibold text-white hover:bg-[#094a2b] transition-colors cursor-pointer"
+              >
+                Browse open vacancies
+              </button>
+            )}
           </div>
-        ) : (
-          <div className="rounded-xl border border-border bg-card p-6 sm:p-8 space-y-6">
-            <div className="border-b border-border pb-4 space-y-2">
-              <p className="text-xs font-bold uppercase tracking-widest text-primary">
-                {vacancy.department} · {vacancy.employmentType}
-              </p>
-              <h1 className="text-2xl sm:text-3xl font-semibold">{vacancy.title}</h1>
-              <p className="text-sm text-muted-foreground">
-                Location: {vacancy.location} · Closes {formatDate(vacancy.closingDate)}
-              </p>
-              <p className="pt-2 text-sm leading-6">{vacancy.summary}</p>
-              {vacancy.requirements && (
-                <p className="text-xs text-muted-foreground">
-                  <strong>Requirements:</strong> {vacancy.requirements}
-                </p>
-              )}
+        </div>
+      ) : done ? (
+        <div className="rounded-2xl border border-[#dce4df] bg-white shadow-[0_1px_3px_rgba(11,93,54,0.06)] overflow-hidden">
+          <div className="h-2.5 w-full bg-[#0b5d36]" />
+          <div className="p-7 sm:p-10 space-y-4 text-center">
+            <div className="mx-auto inline-flex size-12 items-center justify-center rounded-full bg-[#eaf2ec] text-[#0b5d36]">
+              <CheckCircle2 className="size-6" />
             </div>
+            <h1 className="text-2xl font-bold text-[#111815]">Application Received</h1>
+            <p className="text-[15px] text-[#36413b] leading-relaxed max-w-md mx-auto">
+              Thank you, <strong className="text-[#111815]">{form.fullName}</strong>, for applying
+              for <strong className="text-[#111815]">{vacancy.title}</strong>
+              {business ? ` at ${business.name}` : ''}. Your passport photo and completed form
+              answers have been recorded. Our HR desk will review your application and contact you
+              via phone or email.
+            </p>
+            <div className="pt-2 flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => navigate('/vacancies')}
+                className="min-h-[44px] rounded-lg bg-[#0b5d36] px-5 text-sm font-semibold text-white hover:bg-[#094a2b] transition-colors cursor-pointer"
+              >
+                Back to open vacancies
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="min-h-[44px] rounded-lg border border-[#cfd8d2] bg-white px-5 text-sm font-medium text-[#111815] hover:bg-[#f4f7f5] transition-colors cursor-pointer"
+              >
+                Return home
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* HERO CARD WITH EMERALD TOP BAR, LOGO, TITLE, CHIPS & FULL VACANCY NOTICE */}
+          <PublicFormHeroCard
+            business={business}
+            formKindLabel="JOB APPLICATION FORM"
+            title={vacancy.title}
+            chips={heroChips}
+          >
+            {vacancy.summary && <SafeRichTextBlock content={vacancy.summary} />}
 
-            <form onSubmit={submit} className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="block space-y-1 text-sm">
-                  <span className="font-medium">Full name *</span>
-                  <input
-                    required
-                    value={form.fullName}
-                    onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-                    className="h-11 w-full rounded-md border border-input bg-background px-3"
-                  />
-                </label>
-                <label className="block space-y-1 text-sm">
-                  <span className="font-medium">Phone number *</span>
-                  <input
-                    required
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                    className="h-11 w-full rounded-md border border-input bg-background px-3"
-                  />
-                </label>
+            {vacancy.requirements && (
+              <div className="pt-1 space-y-1">
+                <h2 className="text-[15px] font-bold text-[#111815]">Requirements</h2>
+                <SafeRichTextBlock content={vacancy.requirements} />
               </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="block space-y-1 text-sm">
-                  <span className="font-medium">Email</span>
-                  <input
-                    type="email"
-                    value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
-                    className="h-11 w-full rounded-md border border-input bg-background px-3"
-                  />
-                </label>
-                <label className="block space-y-1 text-sm">
-                  <span className="font-medium">Qualifications</span>
-                  <input
-                    placeholder="e.g. SHS / HND / BSc"
-                    value={form.qualifications}
-                    onChange={(e) => setForm({ ...form, qualifications: e.target.value })}
-                    className="h-11 w-full rounded-md border border-input bg-background px-3"
-                  />
-                </label>
-              </div>
-              <label className="block space-y-1 text-sm">
-                <span className="font-medium">Cover note / experience</span>
+            )}
+
+            {locationText && (
+              <p className="pt-1 text-[15px] leading-[1.6] text-[#1a1f1c]">
+                <strong className="font-bold text-[#111815]">Location:</strong> {locationText}
+              </p>
+            )}
+          </PublicFormHeroCard>
+
+          {/* GREEN REQUIRED-FIELDS NOTICE BANNER */}
+          <PublicFormRequiredNotice />
+
+          {/* NUMBERED SECTIONED APPLICATION FORM */}
+          <form onSubmit={submit} className="space-y-4">
+            <PublicFormSectionCard number={1} title="Applicant details">
+              <label className="block space-y-1.5 text-[14px]">
+                <span className="font-medium text-[#1a1f1c] block">
+                  Full name (as on Ghana Card){' '}
+                  <span className="text-[#dc2626] font-bold">*</span>
+                </span>
+                <input
+                  required
+                  value={form.fullName}
+                  onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                  className={SHEET_INPUT_CLASS}
+                />
+              </label>
+
+              <label className="block space-y-1.5 text-[14px]">
+                <span className="font-medium text-[#1a1f1c] block">
+                  Phone number <span className="text-[#dc2626] font-bold">*</span>
+                </span>
+                <input
+                  required
+                  type="tel"
+                  value={form.phone}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  placeholder="024 000 0000"
+                  className={SHEET_INPUT_CLASS}
+                />
+              </label>
+
+              <label className="block space-y-1.5 text-[14px]">
+                <span className="font-medium text-[#1a1f1c] block">
+                  Email address{' '}
+                  <span className="text-[#64746b] font-normal text-xs ml-1">(optional)</span>
+                </span>
+                <input
+                  type="email"
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  placeholder="you@example.com"
+                  className={SHEET_INPUT_CLASS}
+                />
+              </label>
+
+              <label className="block space-y-1.5 text-[14px]">
+                <span className="font-medium text-[#1a1f1c] block">
+                  Residential address <span className="text-[#dc2626] font-bold">*</span>
+                </span>
+                <input
+                  required
+                  value={form.residentialAddress}
+                  onChange={(e) => setForm({ ...form, residentialAddress: e.target.value })}
+                  placeholder="House no., suburb, town/city"
+                  className={SHEET_INPUT_CLASS}
+                />
+              </label>
+
+              <label className="block space-y-1.5 text-[14px]">
+                <span className="font-medium text-[#1a1f1c] block">
+                  SSNIT number{' '}
+                  <span className="text-[#64746b] font-normal text-xs ml-1">(optional)</span>
+                </span>
+                <input
+                  value={form.ssnitNumber}
+                  onChange={(e) => setForm({ ...form, ssnitNumber: e.target.value })}
+                  placeholder="e.g. C000000000000"
+                  className={SHEET_INPUT_CLASS}
+                />
+              </label>
+
+              <label className="block space-y-1.5 text-[14px]">
+                <span className="font-medium text-[#1a1f1c] block">
+                  Expected monthly salary ({currency}){' '}
+                  <span className="text-[#64746b] font-normal text-xs ml-1">(optional)</span>
+                </span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={form.expectedSalary}
+                  onChange={(e) => setForm({ ...form, expectedSalary: e.target.value })}
+                  placeholder="e.g. 1500"
+                  className={SHEET_INPUT_CLASS}
+                />
+              </label>
+
+              <label className="block space-y-1.5 text-[14px]">
+                <span className="font-medium text-[#1a1f1c] block">
+                  Intended length of service{' '}
+                  <span className="text-[#64746b] font-normal text-xs ml-1">(optional)</span>
+                </span>
+                <input
+                  value={form.intendedServiceLength}
+                  onChange={(e) => setForm({ ...form, intendedServiceLength: e.target.value })}
+                  placeholder="e.g. 3+ years / Long term"
+                  className={SHEET_INPUT_CLASS}
+                />
+              </label>
+
+              <label className="block space-y-1.5 text-[14px]">
+                <span className="font-medium text-[#1a1f1c] block">
+                  Highest qualifications{' '}
+                  <span className="text-[#64746b] font-normal text-xs ml-1">(optional)</span>
+                </span>
+                <input
+                  value={form.qualifications}
+                  onChange={(e) => setForm({ ...form, qualifications: e.target.value })}
+                  placeholder="e.g. WASSCE / NVTI / HND / BSc"
+                  className={SHEET_INPUT_CLASS}
+                />
+              </label>
+
+              <label className="block space-y-1.5 text-[14px]">
+                <span className="font-medium text-[#1a1f1c] block">
+                  Work experience summary &amp; why you suit this role{' '}
+                  <span className="text-[#64746b] font-normal text-xs ml-1">(optional)</span>
+                </span>
                 <textarea
                   rows={4}
                   value={form.coverNote}
                   onChange={(e) => setForm({ ...form, coverNote: e.target.value })}
-                  className="w-full rounded-md border border-input bg-background p-3 text-sm"
+                  placeholder="Briefly summarise your relevant work history, skills, and why you would be a strong fit…"
+                  className={SHEET_TEXTAREA_CLASS}
                 />
               </label>
+
+              <div className="pt-1">
+                <PassportPhotoUploader
+                  value={passportPhotoUrl}
+                  onChange={setPassportPhotoUrl}
+                  required
+                  onError={(msg) => toast(msg, 'error')}
+                />
+              </div>
+
+              {vacancy.cvRequirement && vacancy.cvRequirement !== 'none' && (
+                <div className="rounded-lg border border-[#cfd8d2] bg-[#f8faf9] p-4 space-y-2">
+                  <p className="text-[14px] font-medium text-[#1a1f1c]">
+                    CV / Resume upload{' '}
+                    {vacancy.cvRequirement === 'required' ? (
+                      <span className="text-[#dc2626] font-bold">*</span>
+                    ) : (
+                      <span className="text-[#64746b] font-normal text-xs ml-1">(optional)</span>
+                    )}
+                  </p>
+                  <p className="text-xs text-[#5d6b63]">
+                    Attach your CV as PDF, Word document, or clear image (max 2MB).
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <input
+                      type="file"
+                      accept=".pdf,.doc,.docx,image/jpeg,image/png,image/webp"
+                      required={vacancy.cvRequirement === 'required' && !cvFileName}
+                      onChange={handleCvFile}
+                      className="text-xs text-[#5d6b63] file:mr-3 file:rounded-md file:border file:border-[#cfd8d2] file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#111815] cursor-pointer"
+                    />
+                    {cvFileName && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0b5d36]">
+                        <FileText className="size-3.5" />
+                        {cvFileName}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </PublicFormSectionCard>
+
+            {/* Additional custom questionnaire sections numbered 2, 3, 4... */}
+            {sections.length > 0 && (
+              <SectionedQuestionsRenderer
+                sections={sections}
+                answers={answers}
+                startIndex={2}
+                onChange={(qid, val) => setAnswers((prev) => ({ ...prev, [qid]: val }))}
+              />
+            )}
+
+            <div className="rounded-2xl border border-[#dce4df] bg-white p-5 sm:p-6 shadow-[0_1px_3px_rgba(11,93,54,0.05)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <p className="text-xs text-[#5d6b63] leading-relaxed">
+                By submitting this form, you confirm that all information provided is true and
+                accurate.
+              </p>
               <button
                 type="submit"
                 disabled={submitting}
-                className="min-h-[44px] rounded-md bg-primary px-6 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-lg bg-[#0b5d36] px-7 text-sm font-semibold text-white hover:bg-[#094a2b] disabled:opacity-50 transition-colors cursor-pointer"
               >
-                {submitting ? 'Submitting...' : 'Submit application'}
+                {submitting ? 'Submitting application…' : 'Submit application'}
+                <ArrowRight className="size-4" />
               </button>
-            </form>
-          </div>
-        )}
-      </div>
-    </PublicLayout>
+            </div>
+          </form>
+        </>
+      )}
+    </PublicFormSheetLayout>
   );
 }
 
@@ -438,40 +761,35 @@ export function PublicQrPayPage({ token }: { token: string }) {
     acceptPaymentLinks?: boolean;
   } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [searching, setSearching] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
   const [lookup, setLookup] = useState('');
   const [selectedInvoiceId, setSelectedInvoiceId] = useState('');
-  const [payPlatform, setPayPlatform] = useState<'mobile_money' | 'bank_transfer' | 'paystack'>('mobile_money');
-  const [network, setNetwork] = useState('MTN MoMo');
-  const [payerName, setPayerName] = useState('');
-  const [payerPhone, setPayerPhone] = useState('');
-  const [reference, setReference] = useState('');
   const [payerEmail, setPayerEmail] = useState('');
-  const [paying, setPaying] = useState(false);
   const [payingPaystack, setPayingPaystack] = useState(false);
 
   async function loadQr(q?: string) {
-    setLoading(true);
+    if (q !== undefined) {
+      setSearching(true);
+      setHasSearched(Boolean(q.trim()));
+    } else {
+      setLoading(true);
+    }
     try {
       const res = await api.getQrPay(token, q);
       setData(res);
-      const ps = res.business?.paymentSettings;
-      if (ps?.acceptMomo === false) {
-        if (ps?.acceptBankTransfer !== false) setPayPlatform('bank_transfer');
-        else if (res.paystackReady) setPayPlatform('paystack');
-      }
       if (res.invoice) {
         setSelectedInvoiceId(res.invoice.id);
-        setPayerName(res.invoice.customerName);
-        setPayerPhone(res.customerPhone || '');
       } else if (res.openInvoices && res.openInvoices.length > 0) {
-        setSelectedInvoiceId((curr) =>
-          curr && res.openInvoices!.some((i) => i.id === curr) ? curr : res.openInvoices![0].id
-        );
+        setSelectedInvoiceId(res.openInvoices[0].id);
+      } else {
+        setSelectedInvoiceId('');
       }
     } catch {
       setData(null);
     } finally {
       setLoading(false);
+      setSearching(false);
     }
   }
 
@@ -480,7 +798,7 @@ export function PublicQrPayPage({ token }: { token: string }) {
   }, [token]);
 
   const activeCounterInv =
-    data?.mode === 'counter'
+    data?.mode === 'counter' && !data.invoice
       ? data.openInvoices?.find((i) => i.id === selectedInvoiceId) || data.openInvoices?.[0]
       : undefined;
 
@@ -493,28 +811,12 @@ export function PublicQrPayPage({ token }: { token: string }) {
     ? Math.max(0, activeCounterInv.balance)
     : 0;
 
-  async function handlePay(e: React.FormEvent) {
-    e.preventDefault();
-    if (!data || !targetInvId) return;
-    setPaying(true);
-    try {
-      const res = await api.payQr(token, {
-        invoiceId: targetInvId,
-        method: payPlatform === 'bank_transfer' ? 'bank_transfer' : 'mobile_money',
-        network,
-        bankName: data.business?.paymentSettings?.bankName || '',
-        payerName: payerName || targetCustomerName,
-        payerPhone,
-        reference: reference.trim() || undefined,
-      });
-      toast(`Payment ${res.payment.receiptNumber} confirmed! Invoice ${res.invoice.status.toUpperCase()}.`);
-      navigate(`/receipt/${res.payment.id}?confirmed=1&qrToken=${encodeURIComponent(token)}`);
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    } finally {
-      setPaying(false);
-    }
-  }
+  const ps = data?.business?.paymentSettings;
+  const pct = Math.max(0, Number(ps?.serviceChargePercent || 0));
+  const fixed = Math.max(0, Number(ps?.serviceChargeFixed || 0));
+  const serviceCharge = balance > 0 ? Math.round(((balance * pct) / 100 + fixed) * 100) / 100 : 0;
+  const totalPayable = Math.round((balance + serviceCharge) * 100) / 100;
+  const linksAccepted = data?.acceptPaymentLinks !== false && ps?.acceptPaymentLinks !== false;
 
   async function startPaystackCheckout() {
     if (!data || !targetInvId) return;
@@ -548,16 +850,6 @@ export function PublicQrPayPage({ token }: { token: string }) {
     navigate('/');
   }
 
-  const ps = data?.business?.paymentSettings;
-  const pct = Math.max(0, Number(ps?.serviceChargePercent || 0));
-  const fixed = Math.max(0, Number(ps?.serviceChargeFixed || 0));
-  const serviceCharge = balance > 0 ? Math.round(((balance * pct) / 100 + fixed) * 100) / 100 : 0;
-  const totalPayable = Math.round((balance + serviceCharge) * 100) / 100;
-  const linksAccepted =
-    data?.acceptPaymentLinks !== false && ps?.acceptPaymentLinks !== false;
-  const momoAllowed = ps?.acceptMomo !== false;
-  const bankAllowed = ps?.acceptBankTransfer !== false;
-
   return (
     <div className="min-h-screen bg-secondary/40 px-4 py-10">
       <div className="mx-auto max-w-lg space-y-4">
@@ -587,50 +879,67 @@ export function PublicQrPayPage({ token }: { token: string }) {
             </div>
             <h1 className="text-xl font-semibold">{data?.business?.name || "G'GAP QR Checkout"}</h1>
             <p className="text-xs text-muted-foreground">
-              Select your invoice and pay via Direct MoMo, Bank Transfer, or Paystack for instant receipt confirmation.
+              Enter your invoice number to preload your bill, then complete payment securely via Paystack.
             </p>
           </div>
 
           {loading ? (
-            <div className="py-10 text-center text-sm text-muted-foreground">Looking up QR payment link…</div>
+            <div className="py-10 text-center text-sm text-muted-foreground">Loading QR checkout…</div>
           ) : !data ? (
             <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-center text-sm text-destructive">
-              Could not find your bill.
+              Could not find this QR payment link.
             </div>
           ) : (
             <>
               {data.mode === 'counter' && (
-                <div className="space-y-2.5 text-sm">
+                <div className="space-y-3 text-sm">
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      void loadQr(lookup);
+                      if (!lookup.trim()) {
+                        toast('Enter your invoice number to load your bill.', 'error');
+                        return;
+                      }
+                      void loadQr(lookup.trim());
                     }}
-                    className="flex gap-2"
+                    className="space-y-2"
                   >
-                    <input
-                      value={lookup}
-                      onChange={(e) => setLookup(e.target.value)}
-                      placeholder="Search invoice # or customer name..."
-                      className="h-10 flex-1 rounded-md border border-input bg-background px-3 text-sm"
-                    />
-                    <button
-                      type="submit"
-                      className="inline-flex h-10 items-center gap-1 rounded-md border border-border px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
-                    >
-                      <Search className="size-3.5" />
-                      Find
-                    </button>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Invoice Number
+                      </span>
+                      <div className="flex gap-2">
+                        <input
+                          value={lookup}
+                          onChange={(e) => setLookup(e.target.value)}
+                          placeholder="e.g. INV-2026-0026"
+                          className="h-11 flex-1 rounded-md border border-input bg-background px-3 font-mono text-sm uppercase"
+                        />
+                        <button
+                          type="submit"
+                          disabled={searching}
+                          className="inline-flex h-11 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Search className="size-3.5" />
+                          {searching ? 'Loading...' : 'Load Bill'}
+                        </button>
+                      </div>
+                    </label>
                   </form>
-                  {data.openInvoices && data.openInvoices.length > 0 && (
+
+                  {!hasSearched && !targetInvId && (
+                    <div className="rounded-lg border border-border bg-muted/40 p-4 text-center text-xs text-muted-foreground">
+                      Enter the invoice number printed on your bill or SMS alert to preload the exact amount owed.
+                    </div>
+                  )}
+
+                  {data.openInvoices && data.openInvoices.length > 1 && !data.invoice && (
                     <label className="block space-y-1 text-xs">
-                      <span className="font-medium text-muted-foreground">Select open invoice</span>
+                      <span className="font-medium text-muted-foreground">Multiple matches — select your invoice</span>
                       <select
                         value={targetInvId}
                         onChange={(e) => {
-                          const chosen = data.openInvoices?.find((i) => i.id === e.target.value);
                           setSelectedInvoiceId(e.target.value);
-                          if (chosen) setPayerName(chosen.customerName);
                         }}
                         className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                       >
@@ -656,7 +965,7 @@ export function PublicQrPayPage({ token }: { token: string }) {
                     <span className="font-medium">{targetCustomerName}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">Balance owed</span>
+                    <span className="text-muted-foreground">Invoice balance</span>
                     <span className="font-medium tabular-nums">{formatMoney(balance, data.business?.currency)}</span>
                   </div>
                   {serviceCharge > 0 && (
@@ -666,7 +975,7 @@ export function PublicQrPayPage({ token }: { token: string }) {
                     </div>
                   )}
                   <div className="flex justify-between border-t border-border pt-2">
-                    <span className="font-medium">Total to pay</span>
+                    <span className="font-medium">Total payable</span>
                     <span className="text-lg font-bold text-primary tabular-nums">
                       {formatMoney(totalPayable, data.business?.currency)}
                     </span>
@@ -674,99 +983,49 @@ export function PublicQrPayPage({ token }: { token: string }) {
                 </div>
               )}
 
-              {!data.payable || balance <= 0 ? (
-                <div className="space-y-3 text-center">
-                  <p className="text-sm font-medium text-primary">
-                    {data.mode === 'counter'
-                      ? 'No unpaid invoices match your search right now.'
-                      : 'This invoice is already paid in full.'}
-                  </p>
-                  {data.invoice && (
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/pay/${data.invoice!.id}/receipt`)}
-                      className="min-h-[44px] w-full rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
-                    >
-                      View payment receipt
-                    </button>
-                  )}
+              {data.mode === 'counter' && hasSearched && !targetInvId && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-center text-xs text-amber-900 dark:text-amber-200">
+                  No invoice matched <span className="font-mono font-semibold">{lookup}</span>. Check your invoice number and try again.
                 </div>
-              ) : !linksAccepted ? (
+              )}
+
+              {targetInvId && balance <= 0 ? (
+                <div className="space-y-3 text-center">
+                  <p className="text-sm font-medium text-emerald-700 dark:text-emerald-300">
+                    Invoice {targetInvNumber} is already paid in full.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/pay/${targetInvId}/receipt`)}
+                    className="min-h-[44px] w-full rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
+                  >
+                    View &amp; Download Receipt
+                  </button>
+                </div>
+              ) : targetInvId && !linksAccepted ? (
                 <div className="rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground text-center">
                   Online link payments are temporarily paused by {data.business.name}. Contact {data.business.phone}.
                 </div>
-              ) : (
+              ) : targetInvId ? (
                 <div className="space-y-4 text-sm">
-                  <div className="grid gap-2 sm:grid-cols-3">
-                    {momoAllowed && (
-                      <button
-                        type="button"
-                        onClick={() => setPayPlatform('mobile_money')}
-                        className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold cursor-pointer ${
-                          payPlatform === 'mobile_money'
-                            ? 'border-primary bg-primary text-primary-foreground'
-                            : 'border-border bg-background text-foreground hover:bg-secondary'
-                        }`}
-                      >
-                        <Smartphone className="size-3.5" />
-                        Direct MoMo
-                      </button>
-                    )}
-                    {bankAllowed && (
-                      <button
-                        type="button"
-                        onClick={() => setPayPlatform('bank_transfer')}
-                        className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold cursor-pointer ${
-                          payPlatform === 'bank_transfer'
-                            ? 'border-primary bg-primary text-primary-foreground'
-                            : 'border-border bg-background text-foreground hover:bg-secondary'
-                        }`}
-                      >
-                        <Landmark className="size-3.5" />
-                        Bank Transfer
-                      </button>
-                    )}
-                    {data.paystackReady && (
-                      <button
-                        type="button"
-                        onClick={() => setPayPlatform('paystack')}
-                        className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold cursor-pointer ${
-                          payPlatform === 'paystack'
-                            ? 'border-primary bg-primary text-primary-foreground'
-                            : 'border-border bg-background text-foreground hover:bg-secondary'
-                        }`}
-                      >
-                        <CreditCard className="size-3.5" />
-                        Paystack
-                      </button>
-                    )}
+                  <div className="rounded-lg border border-primary/20 bg-primary/5 px-3.5 py-2.5 flex items-center gap-2 text-xs text-foreground">
+                    <CreditCard className="size-4 shrink-0 text-primary" />
+                    <div>
+                      <span className="font-semibold">Paystack Checkout</span>
+                      <span className="text-muted-foreground">
+                        {' '}— Payments are processed exclusively via Paystack (MoMo Prompt, Visa &amp; Mastercard).
+                      </span>
+                    </div>
                   </div>
 
-                  {payPlatform === 'mobile_money' && (
-                    <div className="rounded-lg bg-secondary/50 p-3 text-xs space-y-1">
-                      <div className="font-semibold">
-                        Merchant: {ps?.momoMerchantNetwork || 'MTN MoMo'} · {ps?.momoMerchantNumber || data.business.phone}
-                      </div>
-                      <div className="text-muted-foreground">
-                        {ps?.momoAccountName || data.business.name} · Ref: {targetInvNumber}
-                      </div>
-                    </div>
-                  )}
-
-                  {payPlatform === 'bank_transfer' && (
-                    <div className="rounded-lg bg-secondary/50 p-3 text-xs space-y-1">
-                      <div className="font-semibold">
-                        Bank: {ps?.bankName || 'Business Bank'} · Acc: {ps?.bankAccountNumber || data.business.phone}
-                      </div>
-                      <div className="text-muted-foreground">
-                        {ps?.momoAccountName || data.business.name}
-                        {ps?.bankBranch ? ` · ${ps.bankBranch}` : ''} · Ref: {targetInvNumber}
-                      </div>
-                    </div>
-                  )}
-
-                  {payPlatform === 'paystack' && data.paystackReady ? (
-                    <div className="space-y-3">
+                  {data.paystackReady ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void startPaystackCheckout();
+                      }}
+                      className="space-y-3"
+                    >
                       <label className="block space-y-1">
                         <span className="font-medium">Receipt email (optional)</span>
                         <input
@@ -778,83 +1037,27 @@ export function PublicQrPayPage({ token }: { token: string }) {
                         />
                       </label>
                       <button
-                        type="button"
+                        type="submit"
                         disabled={payingPaystack}
-                        onClick={() => void startPaystackCheckout()}
                         className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
                       >
                         <CreditCard className="size-4" />
                         {payingPaystack
-                          ? 'Connecting Paystack...'
-                          : `Pay ${formatMoney(totalPayable, data.business?.currency)} via Paystack`}
-                      </button>
-                    </div>
-                  ) : (
-                    <form onSubmit={handlePay} className="space-y-3">
-                      <label className="block space-y-1">
-                        <span className="font-medium">Your / Sender name</span>
-                        <input
-                          required
-                          value={payerName || targetCustomerName}
-                          onChange={(e) => setPayerName(e.target.value)}
-                          className="h-11 w-full rounded-md border border-input bg-background px-3"
-                        />
-                      </label>
-
-                      {payPlatform === 'mobile_money' ? (
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <label className="block space-y-1">
-                            <span className="font-medium">Network</span>
-                            <select
-                              value={network}
-                              onChange={(e) => setNetwork(e.target.value)}
-                              className="h-11 w-full rounded-md border border-input bg-background px-3"
-                            >
-                              <option value="MTN MoMo">MTN MoMo</option>
-                              <option value="Telecel Cash">Telecel Cash</option>
-                              <option value="AT Money">AT Money</option>
-                            </select>
-                          </label>
-                          <label className="block space-y-1">
-                            <span className="font-medium">Mobile Money number *</span>
-                            <input
-                              required
-                              placeholder="055..."
-                              value={payerPhone}
-                              onChange={(e) => setPayerPhone(e.target.value)}
-                              className="h-11 w-full rounded-md border border-input bg-background px-3"
-                            />
-                          </label>
-                        </div>
-                      ) : (
-                        <label className="block space-y-1">
-                          <span className="font-medium">Bank Transfer Reference *</span>
-                          <input
-                            required
-                            placeholder="e.g. TRF-928371"
-                            value={reference}
-                            onChange={(e) => setReference(e.target.value)}
-                            className="h-11 w-full rounded-md border border-input bg-background px-3 font-mono"
-                          />
-                        </label>
-                      )}
-
-                      <button
-                        type="submit"
-                        disabled={paying}
-                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
-                      >
-                        {payPlatform === 'bank_transfer' ? <Landmark className="size-4" /> : <Smartphone className="size-4" />}
-                        {paying
-                          ? 'Confirming payment...'
-                          : payPlatform === 'bank_transfer'
-                          ? `Confirm Bank Transfer (${formatMoney(totalPayable, data.business?.currency)})`
-                          : `Pay ${formatMoney(totalPayable, data.business?.currency)} with Direct MoMo`}
+                          ? 'Connecting to Paystack...'
+                          : `Pay ${formatMoney(totalPayable, data.business?.currency)} with Paystack`}
                       </button>
                     </form>
+                  ) : (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                      <p className="font-semibold">Paystack is not activated yet for {data.business.name}.</p>
+                      <p>
+                        Online checkout is exclusively processed through Paystack. Ask the CEO / Administrator to enable Paystack under{' '}
+                        <strong>Businesses → Payment settings</strong>, or pay at the cash desk.
+                      </p>
+                    </div>
                   )}
                 </div>
-              )}
+              ) : null}
             </>
           )}
         </div>
@@ -1005,14 +1208,23 @@ export function PublicReceiptPage({ id }: { id: string }) {
           ) : (
             <>
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-widest text-primary">
-                    Official Payment Receipt
-                  </p>
-                  <h1 className="text-2xl font-semibold">{data.business?.name || "G'GAP Group"}</h1>
-                  <p className="text-xs text-muted-foreground">
-                    {data.business?.address} · {data.business?.phone}
-                  </p>
+                <div className="flex items-start gap-3.5">
+                  {data.business?.logoUrl && (
+                    <img
+                      src={data.business.logoUrl}
+                      alt={`${data.business.name} logo`}
+                      className="size-14 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
+                    />
+                  )}
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-widest text-primary">
+                      Official Payment Receipt
+                    </p>
+                    <h1 className="text-2xl font-semibold">{data.business?.name || "G'GAP Group"}</h1>
+                    <p className="text-xs text-muted-foreground">
+                      {[data.business?.address, data.business?.phone].filter(Boolean).join(' · ')}
+                    </p>
+                  </div>
                 </div>
                 <div className="text-right">
                   <div className="font-mono text-sm font-semibold">{data.payment.receiptNumber}</div>
@@ -1311,14 +1523,23 @@ export function PublicOfferPage({ token }: { token: string }) {
         ) : (
           <>
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-widest text-primary">
-                  {data.letter.letterType === 'appointment' ? 'Letter of Appointment' : 'Offer of Employment'}
-                </p>
-                <h1 className="text-2xl font-semibold">{data.business?.name || "G'GAP Group"}</h1>
-                <p className="text-xs text-muted-foreground">
-                  {[data.business?.address, data.business?.phone].filter(Boolean).join(' · ')}
-                </p>
+              <div className="flex items-start gap-3.5">
+                {data.business?.logoUrl && (
+                  <img
+                    src={data.business.logoUrl}
+                    alt={`${data.business.name} logo`}
+                    className="size-16 shrink-0 rounded-xl border border-border bg-white p-1.5 object-contain"
+                  />
+                )}
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-widest text-primary">
+                    {data.letter.letterType === 'appointment' ? 'Letter of Appointment' : 'Offer of Employment'}
+                  </p>
+                  <h1 className="text-2xl font-semibold">{data.business?.name || "G'GAP Group"}</h1>
+                  <p className="text-xs text-muted-foreground">
+                    {[data.business?.address, data.business?.phone].filter(Boolean).join(' · ')}
+                  </p>
+                </div>
               </div>
               <div className="text-right text-sm">
                 <div className="font-semibold">{data.letter.recipientName}</div>
@@ -1371,6 +1592,7 @@ export function ApprenticeshipDocPage({ token }: { token: string }) {
   const [data, setData] = useState<{
     application: ApprenticeshipApplication;
     programme?: ApprenticeshipProgramme;
+    business?: Business;
     settings: GlobalSettings;
   } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1403,14 +1625,24 @@ export function ApprenticeshipDocPage({ token }: { token: string }) {
         ) : (
           <>
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-widest text-primary">
-                  G'GAP Apprenticeship Programme
-                </p>
-                <h1 className="text-2xl font-semibold">{data.application.programmeTitle}</h1>
-                <p className="text-xs text-muted-foreground">
-                  {data.settings.address} · GPS {data.settings.ghanaPostGps}
-                </p>
+              <div className="flex items-start gap-3.5">
+                {data.business?.logoUrl && (
+                  <img
+                    src={data.business.logoUrl}
+                    alt={`${data.business.name} logo`}
+                    className="size-14 shrink-0 rounded-xl border border-border bg-white p-1 object-contain"
+                  />
+                )}
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-widest text-primary">
+                    {data.business?.name || "G'GAP"} Apprenticeship Programme
+                  </p>
+                  <h1 className="text-2xl font-semibold">{data.application.programmeTitle}</h1>
+                  <p className="text-xs text-muted-foreground">
+                    {data.business?.address || data.settings.address} · GPS{' '}
+                    {data.business?.ghanaPostGps || data.settings.ghanaPostGps}
+                  </p>
+                </div>
               </div>
               <div className="text-right">
                 <div className="font-mono text-sm font-bold text-primary">{data.application.accessCode}</div>

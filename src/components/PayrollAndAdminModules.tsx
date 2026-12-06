@@ -15,6 +15,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { ROLE_LABELS, formatDateTime, formatMoney } from '../lib/format';
+import { compressImageToAvatarDataUrl } from '../lib/catalog';
 import type { ApprenticeshipProgramme, Employee, PayrollRun, UserRoleCode, Vacancy } from '../types/ggap';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
 
@@ -572,8 +573,9 @@ export function PayrollRunsPage() {
 }
 
 export function PayrollRunDetailPage({ runId }: { runId: string }) {
-  const { workspace, navigate } = useApp();
+  const { workspace, activeBusiness, navigate } = useApp();
   const run = workspace?.payrollRuns.find((r) => r.id === runId);
+  const runBiz = workspace?.businesses.find((b) => b.id === run?.businessId) || activeBusiness;
 
   if (!run) {
     return (
@@ -605,12 +607,23 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
 
       <div className="rounded-xl border border-border bg-card p-6 space-y-5">
         <div className="flex flex-wrap justify-between gap-4 border-b border-border pb-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-primary">Official Payroll Schedule</p>
-            <h1 className="text-2xl font-semibold">{run.monthLabel}</h1>
-            <p className="text-xs text-muted-foreground">
-              Run Date: {run.runDate} · Staff Count: {run.staffCount} · Status: {run.status}
-            </p>
+          <div className="flex items-start gap-3.5">
+            {runBiz?.logoUrl && (
+              <img
+                src={runBiz.logoUrl}
+                alt={`${runBiz.name} logo`}
+                className="size-14 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
+              />
+            )}
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+                {runBiz?.name ? `${runBiz.name} · ` : ''}Official Payroll Schedule
+              </p>
+              <h1 className="text-2xl font-semibold">{run.monthLabel}</h1>
+              <p className="text-xs text-muted-foreground">
+                Run Date: {run.runDate} · Staff Count: {run.staffCount} · Status: {run.status}
+              </p>
+            </div>
           </div>
           <div className="text-right text-sm tabular-nums space-y-0.5">
             <div>Gross: {formatMoney(run.totalGross)}</div>
@@ -654,11 +667,12 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
 }
 
 export function MyPayslipPage() {
-  const { workspace, user } = useApp();
+  const { workspace, activeBusiness, user } = useApp();
   const runs = workspace?.payrollRuns || [];
   const latestRun = runs[0];
   const myEmp = workspace?.employees.find((e) => e.userId === user?.id) || workspace?.employees[0];
   const mySlip = latestRun?.items.find((i) => i.employeeId === myEmp?.id);
+  const slipBiz = workspace?.businesses.find((b) => b.id === myEmp?.businessId) || activeBusiness;
 
   return (
     <div className="max-w-2xl space-y-5">
@@ -684,14 +698,23 @@ export function MyPayslipPage() {
       ) : (
         <div className="rounded-xl border border-border bg-card p-6 space-y-5">
           <div className="flex justify-between border-b border-border pb-4">
-            <div>
-              <div className="text-xs uppercase tracking-wider text-primary font-semibold">
-                G'GAP Multi-System Payslip
+            <div className="flex items-start gap-3">
+              {slipBiz?.logoUrl && (
+                <img
+                  src={slipBiz.logoUrl}
+                  alt={`${slipBiz.name} logo`}
+                  className="size-12 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
+                />
+              )}
+              <div>
+                <div className="text-xs uppercase tracking-wider text-primary font-semibold">
+                  {slipBiz?.name || "G'GAP Multi-System"} Payslip
+                </div>
+                <h2 className="text-xl font-semibold mt-1">{mySlip.fullName}</h2>
+                <p className="text-xs text-muted-foreground font-mono">
+                  {mySlip.staffNumber} · {myEmp?.jobTitle}
+                </p>
               </div>
-              <h2 className="text-xl font-semibold mt-1">{mySlip.fullName}</h2>
-              <p className="text-xs text-muted-foreground font-mono">
-                {mySlip.staffNumber} · {myEmp?.jobTitle}
-              </p>
             </div>
             <div className="text-right">
               <div className="text-xs text-muted-foreground">Pay Period</div>
@@ -1583,6 +1606,13 @@ export function GlobalSettingsPage() {
                 className="sr-only"
               />
             </label>
+
+            <a
+              href="/admin/data-restore"
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-4 text-sm font-medium text-destructive hover:bg-destructive/10 whitespace-nowrap shrink-0"
+            >
+              Open Data Reset &amp; Old-System Restore →
+            </a>
           </div>
         </div>
       )}
@@ -1605,6 +1635,7 @@ export function GlobalSettingsPage() {
 
 export function ProfilePage() {
   const { user, refreshWorkspace, toast } = useApp();
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [form, setForm] = useState({
     fullName: user?.fullName || '',
     phone: user?.phone || '',
@@ -1616,9 +1647,43 @@ export function ProfilePage() {
     momoNumber: user?.momoNumber || '',
     bankName: user?.bankName || '',
     bankAccount: user?.bankAccount || '',
+    avatarUrl: user?.avatarUrl || '',
     newPassword: '',
   });
   const [saving, setSaving] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+
+  async function handleAvatarSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingAvatar(true);
+    try {
+      const dataUrl = await compressImageToAvatarDataUrl(file, 400, 0.85);
+      setForm((f) => ({ ...f, avatarUrl: dataUrl }));
+      await api.updateProfile({ avatarUrl: dataUrl });
+      await refreshWorkspace();
+      toast('Profile picture updated.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  }
+
+  async function handleAvatarRemove() {
+    setUploadingAvatar(true);
+    try {
+      setForm((f) => ({ ...f, avatarUrl: '' }));
+      await api.updateProfile({ avatarUrl: '' });
+      await refreshWorkspace();
+      toast('Profile picture removed.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -1635,6 +1700,14 @@ export function ProfilePage() {
     }
   }
 
+  const initials = (form.fullName || user?.fullName || user?.email || 'U')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('');
+
   return (
     <div className="max-w-2xl space-y-5">
       <div>
@@ -1643,7 +1716,57 @@ export function ProfilePage() {
           {user?.email} · {user ? ROLE_LABELS[user.role] : ''}
         </p>
       </div>
-      <form onSubmit={save} className="rounded-xl border border-border bg-card p-6 space-y-4">
+      <form onSubmit={save} className="rounded-xl border border-border bg-card p-6 space-y-5">
+        {/* Profile Picture */}
+        <div className="flex flex-wrap items-center gap-4 border-b border-border pb-5">
+          {form.avatarUrl ? (
+            <img
+              src={form.avatarUrl}
+              alt={form.fullName || 'Profile picture'}
+              className="size-20 shrink-0 rounded-full border-2 border-primary/40 object-cover shadow-xs"
+            />
+          ) : (
+            <div className="flex size-20 shrink-0 items-center justify-center rounded-full border-2 border-border bg-primary/10 text-xl font-bold text-primary">
+              {initials || 'U'}
+            </div>
+          )}
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <h2 className="text-sm font-semibold text-foreground">Profile picture</h2>
+            <p className="text-xs text-muted-foreground">
+              Upload a JPG, PNG, or WEBP photo. Newly hired applicants automatically use their uploaded passport photo.
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <input
+                ref={avatarInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => void handleAvatarSelect(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={uploadingAvatar}
+                onClick={() => avatarInputRef.current?.click()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-50 cursor-pointer"
+              >
+                <Upload className="size-3.5" />
+                {uploadingAvatar ? 'Uploading…' : form.avatarUrl ? 'Change photo' : 'Upload photo'}
+              </button>
+              {form.avatarUrl && (
+                <button
+                  type="button"
+                  disabled={uploadingAvatar}
+                  onClick={() => void handleAvatarRemove()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-destructive/30 px-3 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 className="size-3.5" />
+                  Remove
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block space-y-1 text-sm">
             <span className="font-medium">Full name</span>
