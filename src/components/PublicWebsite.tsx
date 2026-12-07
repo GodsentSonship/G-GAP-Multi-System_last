@@ -1266,8 +1266,16 @@ export function ApprenticeshipPage() {
         buyerEmail: buyerForm.buyerEmail.trim() || undefined,
         callbackUrl,
       });
-      if (init.authorizationUrl && /^https?:\/\//i.test(init.authorizationUrl)) {
-        window.location.href = init.authorizationUrl;
+      if (init.authorizationUrl && /^https:\/\//i.test(init.authorizationUrl)) {
+        try {
+          if (window.top && window.top !== window) {
+            window.top.location.href = init.authorizationUrl;
+          } else {
+            window.location.assign(init.authorizationUrl);
+          }
+        } catch {
+          window.location.assign(init.authorizationUrl);
+        }
       } else {
         throw new Error('Invalid Paystack checkout URL returned.');
       }
@@ -3094,6 +3102,7 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
   const [payerEmail, setPayerEmail] = useState('');
   const [payingPaystack, setPayingPaystack] = useState(false);
   const [verifyingPaystack, setVerifyingPaystack] = useState(false);
+  const [paystackCheckoutUrl, setPaystackCheckoutUrl] = useState('');
 
   const searchParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
@@ -3131,6 +3140,7 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
     if (e) e.preventDefault();
     if (!data) return;
     setPayingPaystack(true);
+    setPaystackCheckoutUrl('');
     try {
       const qrSuffix = fromQrToken ? `&qrToken=${encodeURIComponent(fromQrToken)}` : '';
       const init = await api.initPublicPaystack(data.invoice.id, {
@@ -3138,7 +3148,21 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
         email: payerEmail.trim() || undefined,
         callbackUrl: `${window.location.origin}/pay/${data.invoice.id}?verify=1${qrSuffix}`,
       });
-      window.location.assign(init.authorizationUrl);
+      if (!init.authorizationUrl || !/^https:\/\//i.test(init.authorizationUrl)) {
+        throw new Error('Invalid Paystack checkout URL returned.');
+      }
+      setPaystackCheckoutUrl(init.authorizationUrl);
+      const inIframe = window.self !== window.top;
+      if (inIframe) {
+        try {
+          window.top!.location.href = init.authorizationUrl;
+        } catch {
+          // Cross-origin iframe blocks top navigation; user can click the direct link shown below.
+        }
+        setPayingPaystack(false);
+      } else {
+        window.location.assign(init.authorizationUrl);
+      }
     } catch (error) {
       toast((error as Error).message, 'error');
       setPayingPaystack(false);
@@ -3340,6 +3364,21 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
                         ? 'Connecting to Paystack...'
                         : `Pay ${formatMoney(totalPayable, data.business.currency)} with Paystack`}
                     </button>
+                    {paystackCheckoutUrl && (
+                      <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-center space-y-2">
+                        <p className="text-xs text-emerald-900 dark:text-emerald-200">
+                          Checkout link ready. If Paystack did not open automatically, click below:
+                        </p>
+                        <a
+                          href={paystackCheckoutUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700"
+                        >
+                          Open Paystack Checkout &rarr;
+                        </a>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-2">

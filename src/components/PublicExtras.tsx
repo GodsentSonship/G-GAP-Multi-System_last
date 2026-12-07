@@ -767,6 +767,7 @@ export function PublicQrPayPage({ token }: { token: string }) {
   const [selectedInvoiceId, setSelectedInvoiceId] = useState('');
   const [payerEmail, setPayerEmail] = useState('');
   const [payingPaystack, setPayingPaystack] = useState(false);
+  const [paystackCheckoutUrl, setPaystackCheckoutUrl] = useState('');
 
   async function loadQr(q?: string) {
     if (q !== undefined) {
@@ -821,13 +822,28 @@ export function PublicQrPayPage({ token }: { token: string }) {
   async function startPaystackCheckout() {
     if (!data || !targetInvId) return;
     setPayingPaystack(true);
+    setPaystackCheckoutUrl('');
     try {
       const init = await api.initPublicPaystack(targetInvId, {
         amount: balance,
         email: payerEmail.trim() || undefined,
         callbackUrl: `${window.location.origin}/pay/${targetInvId}?verify=1&qrToken=${encodeURIComponent(token)}`,
       });
-      window.location.assign(init.authorizationUrl);
+      if (!init.authorizationUrl || !/^https:\/\//i.test(init.authorizationUrl)) {
+        throw new Error('Invalid Paystack checkout URL returned.');
+      }
+      setPaystackCheckoutUrl(init.authorizationUrl);
+      const inIframe = window.self !== window.top;
+      if (inIframe) {
+        try {
+          window.top!.location.href = init.authorizationUrl;
+        } catch {
+          // Cross-origin iframe blocks top navigation; user can click the direct link shown below.
+        }
+        setPayingPaystack(false);
+      } else {
+        window.location.assign(init.authorizationUrl);
+      }
     } catch (error) {
       toast((error as Error).message, 'error');
       setPayingPaystack(false);
@@ -1046,6 +1062,21 @@ export function PublicQrPayPage({ token }: { token: string }) {
                           ? 'Connecting to Paystack...'
                           : `Pay ${formatMoney(totalPayable, data.business?.currency)} with Paystack`}
                       </button>
+                      {paystackCheckoutUrl && (
+                        <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-center space-y-2">
+                          <p className="text-xs text-emerald-900 dark:text-emerald-200">
+                            Checkout link ready. If Paystack did not open automatically, click below:
+                          </p>
+                          <a
+                            href={paystackCheckoutUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700"
+                          >
+                            Open Paystack Checkout &rarr;
+                          </a>
+                        </div>
+                      )}
                     </form>
                   ) : (
                     <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-200 space-y-1">

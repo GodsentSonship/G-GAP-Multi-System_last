@@ -5233,7 +5233,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   const payLink = `${payOrigin}/pay/${inv.id}`;
   const waReminder = whatsappUrl(
     cust?.phone,
-    `Hello ${inv.customerName}, your invoice ${inv.invoiceNumber} for ${formatMoney(balance, currency)} is ready. Pay online: ${payLink}`
+    `${inv.customerName}, your order (${inv.invoiceNumber}) at ${activeBusiness?.name} has a balance of ${formatMoney(balance, currency)}. Pay here: ${payLink}`
   );
   const discountTotal = inv.discountTotal ?? inv.lines.reduce((s, l) => s + (l.discount || 0), 0);
 
@@ -6023,7 +6023,7 @@ export function DebtorsPage() {
     if (!activeBusiness) return;
     setSendingId(inv.id);
     try {
-      const msg = `Hello ${inv.customerName}, reminder from ${activeBusiness.name}: invoice ${inv.invoiceNumber} has a balance of ${formatMoney(dueAmt, currency)}. Pay online: ${payOrigin}/pay/${inv.id}`;
+      const msg = `${inv.customerName}, friendly reminder from ${activeBusiness.name}: you have a balance of ${formatMoney(dueAmt, currency)} on invoice ${inv.invoiceNumber}. Please pay here: ${payOrigin}/pay/${encodeURIComponent(inv.id)}`;
       const res = await api.sendBusinessSms(activeBusiness.id, {
         phone,
         message: msg,
@@ -6218,7 +6218,7 @@ export function DebtorsPage() {
                 const payLink = `${payOrigin}/pay/${inv.id}`;
                 const wa = whatsappUrl(
                   cust?.phone,
-                  `Hello ${inv.customerName}, friendly reminder from ${activeBusiness?.name}: invoice ${inv.invoiceNumber} has an outstanding balance of ${formatMoney(dueAmt, currency)}. Pay easily at ${payLink}`
+                  `${inv.customerName}, friendly reminder from ${activeBusiness?.name}: you have a balance of ${formatMoney(dueAmt, currency)} on invoice ${inv.invoiceNumber}. Please pay here: ${payLink}`
                 );
                 return (
                   <tr key={inv.id} className="hover:bg-muted/20">

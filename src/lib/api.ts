@@ -424,10 +424,18 @@ export const api = {
       body: JSON.stringify(body),
     }),
   updateBusiness: (id: string, body: Record<string, unknown>) =>
-    request<Business>(`/api/workspace/businesses/${id}`, {
+    request<Business>(`/api/workspace/businesses/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  deleteBusiness: (id: string, confirmName: string) =>
+    request<{ ok: boolean; deletedId: string; deletedName: string; nextBusinessId: string | null }>(
+      `/api/workspace/businesses/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmName }),
+      }
+    ),
   rotateBusinessQr: (id: string) =>
     request<{ counterQrToken: string; business: Business }>(
       `/api/workspace/businesses/${encodeURIComponent(id)}/rotate-qr`,

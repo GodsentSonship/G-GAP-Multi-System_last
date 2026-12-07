@@ -713,9 +713,11 @@ export function GlobalHubPage() {
 }
 
 export function BusinessesListPage() {
-  const { workspace, canCreateBusiness, navigate, setActiveBusinessId } = useApp();
+  const { workspace, user, canCreateBusiness, navigate, setActiveBusinessId, refreshWorkspace, refreshPublic, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const [search, setSearch] = useState('');
   const [industryFilter, setIndustryFilter] = useState('all');
+  const [deleteTarget, setDeleteTarget] = useState<Business | null>(null);
   const businesses = workspace?.businesses || [];
   const invoices = workspace?.invoices || [];
   const payments = workspace?.payments || [];
@@ -849,12 +851,39 @@ export function BusinessesListPage() {
                       <ExternalLink className="size-3.5" />
                     </a>
                   )}
+                  {isCeo && (
+                    <button
+                      type="button"
+                      disabled={businesses.length <= 1}
+                      title={
+                        businesses.length <= 1
+                          ? 'Register another business before deleting the last remaining entity'
+                          : `Delete ${biz.name}`
+                      }
+                      onClick={() => setDeleteTarget(biz)}
+                      className="ml-auto inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-destructive/30 px-3 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 className="size-3.5" />
+                      Delete
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })}
         </div>
       )}
+
+      <DeleteBusinessModal
+        business={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onDeleted={async (nextBusinessId, deletedName) => {
+          setDeleteTarget(null);
+          if (nextBusinessId) setActiveBusinessId(nextBusinessId);
+          await Promise.all([refreshWorkspace(), refreshPublic()]);
+          toast(`"${deletedName}" has been permanently deleted.`);
+        }}
+      />
     </div>
   );
 }
@@ -2638,7 +2667,7 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
         <div className="rounded-md border border-border bg-background/80 p-2.5 text-[11px] space-y-1">
           <div className="font-semibold text-muted-foreground">Daily Debtor SMS Preview</div>
           <p className="font-mono text-foreground break-all">
-            [{form.senderId || 'GGAP'}] Hello Customer Name, reminder from {business.name}: Invoice INV-2026-001 has an outstanding balance of {business.currency} 250.00. Pay online:{' '}
+            Customer Name, friendly reminder from {business.name}: you have a balance of {business.currency} 250.00 on invoice INV-2026-001. Please pay here:{' '}
             {(business.paymentSettings?.paymentLinkBaseUrl || window.location.origin).replace(/\/+$/, '')}/pay/INV-ID
           </p>
         </div>
@@ -2647,7 +2676,7 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
       <div className="rounded-lg border border-border bg-muted/40 p-3.5 text-xs space-y-1">
         <div className="font-semibold text-muted-foreground">Live Receipt SMS Preview</div>
         <p className="font-mono text-foreground">
-          [{form.senderId || 'GGAP'}] Payment of {business.currency} 150.00 received for Invoice #INV-2026-001. Balance: {business.currency} 0.00. {business.slogan || 'Customer satisfaction is our priority.'}
+          Customer Name, thank you! Your payment of {business.currency} 150.00 for order INV-2026-001 at {business.name} is confirmed. Balance: {business.currency} 0.00.
         </p>
       </div>
 
@@ -2798,9 +2827,14 @@ function PaymentSettingsTab({ business, readOnly }: { business: Business; readOn
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
+    const trimmedSecret = paystackSecretInput.trim();
+    if (trimmedSecret && !/^sk_(test|live)_/.test(trimmedSecret)) {
+      toast('Enter a valid Paystack Secret Key starting with sk_live_ or sk_test_ (not a public pk_ key).', 'error');
+      return;
+    }
     setSaving(true);
     try {
-      const hasSecretAfterSave = Boolean(paystackSecretInput.trim() || form.hasPaystackSecretKey);
+      const hasSecretAfterSave = Boolean(trimmedSecret || form.hasPaystackSecretKey);
       const payload: Record<string, unknown> = {
         acceptCash: form.acceptCash,
         acceptMomo: form.acceptMomo,
@@ -3363,7 +3397,10 @@ function EditBusinessForm({
   business: Business;
   readOnly?: boolean;
 }) {
-  const { refreshWorkspace, refreshPublic, toast } = useApp();
+  const { workspace, user, navigate, setActiveBusinessId, refreshWorkspace, refreshPublic, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
+  const totalBusinesses = workspace?.businesses.length || 0;
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const buildForm = () => ({
     name: business.name,
     tradingName: business.tradingName,
@@ -3732,7 +3769,148 @@ function EditBusinessForm({
         onConfirm={() => void performSave()}
         onCancel={() => setConfirmSuspendOpen(false)}
       />
+
+      {isCeo && !readOnly && (
+        <div className="mt-6 rounded-xl border border-destructive/35 bg-destructive/5 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-destructive">Danger zone — Delete business entity</h3>
+              <p className="text-xs text-muted-foreground">
+                Permanently remove <strong>{business.name}</strong> and all its branches, customers, invoices, payments, expenses, inventory, and payroll records. This cannot be undone.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={totalBusinesses <= 1}
+              title={
+                totalBusinesses <= 1
+                  ? 'Register another business before deleting the last remaining entity'
+                  : `Delete ${business.name}`
+              }
+              onClick={() => setDeleteModalOpen(true)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-destructive px-4 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="size-4" />
+              Delete business
+            </button>
+          </div>
+          {totalBusinesses <= 1 && (
+            <p className="text-[11px] text-muted-foreground">
+              You must have at least one registered business on the system. Create another business first if you want to remove this one.
+            </p>
+          )}
+        </div>
+      )}
+
+      <DeleteBusinessModal
+        business={deleteModalOpen ? business : null}
+        onClose={() => setDeleteModalOpen(false)}
+        onDeleted={async (nextBusinessId, deletedName) => {
+          setDeleteModalOpen(false);
+          if (nextBusinessId) setActiveBusinessId(nextBusinessId);
+          await Promise.all([refreshWorkspace(), refreshPublic()]);
+          toast(`"${deletedName}" has been permanently deleted.`);
+          navigate('/businesses');
+        }}
+      />
     </>
   );
 }
+
+function DeleteBusinessModal({
+  business,
+  onClose,
+  onDeleted,
+}: {
+  business: Business | null;
+  onClose: () => void;
+  onDeleted: (nextBusinessId: string | null, deletedName: string) => Promise<void>;
+}) {
+  const { toast } = useApp();
+  const [typedName, setTypedName] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    setTypedName('');
+    setDeleting(false);
+  }, [business?.id]);
+
+  if (!business) return null;
+
+  const nameMatches = typedName.trim().toLowerCase() === business.name.trim().toLowerCase();
+
+  async function handleConfirm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!business || !nameMatches) return;
+    setDeleting(true);
+    try {
+      const res = await api.deleteBusiness(business.id, typedName.trim());
+      await onDeleted(res.nextBusinessId, res.deletedName);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="delete-business-title"
+    >
+      <form
+        onSubmit={handleConfirm}
+        className="w-full max-w-md rounded-xl border border-destructive/40 bg-card p-6 shadow-xl space-y-4"
+      >
+        <div className="space-y-1.5">
+          <div className="inline-flex size-10 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+            <Trash2 className="size-5" />
+          </div>
+          <h2 id="delete-business-title" className="text-lg font-semibold text-foreground">
+            Delete &ldquo;{business.name}&rdquo;?
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            This will permanently delete this business entity along with its branches, departments, customers, invoices, payments, expenses, print jobs, inventory, and payroll records. User accounts linked to it will be kept and reassigned.
+          </p>
+        </div>
+
+        <label className="block space-y-1.5 text-sm">
+          <span className="font-medium text-foreground">
+            Type <span className="font-mono font-semibold text-destructive">{business.name}</span> to confirm:
+          </span>
+          <input
+            type="text"
+            autoFocus
+            value={typedName}
+            onChange={(e) => setTypedName(e.target.value)}
+            placeholder={business.name}
+            disabled={deleting}
+            className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+          />
+        </label>
+
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={deleting}
+            className="min-h-[40px] rounded-md border border-border px-4 text-sm font-medium hover:bg-secondary disabled:opacity-50 cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={!nameMatches || deleting}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-destructive px-4 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <Trash2 className="size-4" />
+            {deleting ? 'Deleting...' : 'Delete permanently'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 

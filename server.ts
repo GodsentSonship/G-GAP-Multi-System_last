@@ -382,9 +382,9 @@ function resolveWorkspacePermission(
     return 'settings';
   }
 
-  // Business updates
+  // Business updates & deletion
   if (p.startsWith('/api/workspace/businesses') && m !== 'GET') {
-    return m === 'POST' ? 'ceo_only' : 'settings';
+    return m === 'POST' || m === 'DELETE' ? 'ceo_only' : 'settings';
   }
 
   return null;
@@ -714,6 +714,37 @@ function getPaymentBaseUrl(biz?: Business, req?: Request): string {
     if (host) return `${proto}://${host}`;
   }
   return 'https://g-gap-buz.app';
+}
+
+function getPaystackSecret(biz?: Business): string {
+  const bizSecret = String(biz?.paymentSettings?.paystackSecretKey || '').trim();
+  if (bizSecret) return bizSecret;
+  return String(process.env.PAYSTACK_SECRET_KEY || '').trim();
+}
+
+function isPaystackReady(biz?: Business): boolean {
+  const secret = getPaystackSecret(biz);
+  if (!secret) return false;
+  return biz?.paymentSettings?.paystackEnabled !== false;
+}
+
+function resolveValidPaystackEmail(...candidates: (string | undefined | null)[]): string {
+  for (const raw of candidates) {
+    const cleaned = String(raw || '').trim().toLowerCase();
+    if (cleaned && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return 'payments@ggap-buz.app';
+}
+
+function sanitizePaystackRef(raw: string): string {
+  const clean = String(raw || '')
+    .replace(/[^a-zA-Z0-9._-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 64);
+  return clean || `GGAP-${Date.now()}`;
 }
 
 function normalizeGhanaPhone(raw: string): string {
@@ -1947,8 +1978,8 @@ async function startServer() {
       res.status(404).json({ error: 'Business not found.' });
       return;
     }
-    const secret = String(biz.paymentSettings?.paystackSecretKey || '').trim();
-    if (!biz.paymentSettings?.paystackEnabled || !secret) {
+    const secret = getPaystackSecret(biz);
+    if (!isPaystackReady(biz) || !secret) {
       res.status(400).json({
         error: 'Paystack online checkout is not yet enabled for this business. Please contact the office to purchase a Serial Number & PIN code.',
       });
@@ -2077,7 +2108,7 @@ async function startServer() {
     }
 
     const biz = db.businesses.find((b) => b.id === prog.businessId);
-    const secret = String(biz?.paymentSettings?.paystackSecretKey || '').trim();
+    const secret = getPaystackSecret(biz);
     if (!biz || !secret) {
       res.status(400).json({ error: 'Paystack secret key is not configured for this business.' });
       return;
@@ -2445,8 +2476,9 @@ async function startServer() {
     );
     if (smsReady && biz && cust?.phone) {
       const remaining = Math.max(0, inv.total - inv.paidAmount);
-      const statusText = inv.status === 'paid' ? 'PAID IN FULL' : `Bal: ${biz.currency} ${remaining.toFixed(2)}`;
-      const smsBody = `[${biz.smsSettings!.senderId || 'GGAP'}] Receipt ${payment.receiptNumber} CONFIRMED (${biz.currency} ${settledAmount.toFixed(2)} for ${inv.invoiceNumber}, ${statusText}). Download receipt: ${receiptDownloadUrl} | Rate our service: ${reviewUrl}`;
+      const statusText = inv.status === 'paid' ? 'Paid in full' : `Balance: ${biz.currency} ${remaining.toFixed(2)}`;
+      const custName = String(cust.name || inv.customerName || 'Customer').trim();
+      const smsBody = `${custName}, thank you for paying ${biz.currency} ${settledAmount.toFixed(2)} for ${inv.invoiceNumber} at ${biz.name}. ${statusText}. Receipt: ${receiptDownloadUrl}`;
       void sendSmsViaGateway(biz, cust.phone, smsBody);
     }
     if (cust?.email) {
@@ -2503,7 +2535,7 @@ async function startServer() {
     const biz = db.businesses.find((b) => b.id === inv.businessId);
     const payments = db.payments.filter((p) => p.invoiceId === inv.id);
     const acceptPaymentLinks = biz?.paymentSettings?.acceptPaymentLinks !== false;
-    const paystackReady = Boolean(biz?.paymentSettings?.paystackEnabled && biz?.paymentSettings?.paystackSecretKey);
+    const paystackReady = isPaystackReady(biz);
     res.json({
       invoice: inv,
       business: biz ? sanitizeBusinessForClient(biz) : undefined,
@@ -2521,7 +2553,10 @@ async function startServer() {
 
   app.post('/api/public/invoice/:id/paystack/initialize', async (req, res) => {
     const db = getDb();
-    const inv = db.invoices.find((i) => i.id === req.params.id);
+    const lookupId = String(req.params.id || '').trim();
+    const inv = db.invoices.find(
+      (i) => i.id === lookupId || i.invoiceNumber.toLowerCase() === lookupId.toLowerCase()
+    );
     if (!inv) {
       res.status(404).json({ error: 'Invoice not found.' });
       return;
@@ -2535,24 +2570,38 @@ async function startServer() {
       res.status(403).json({ error: 'Online payment links are currently paused for this business.' });
       return;
     }
-    const secret = String(biz.paymentSettings?.paystackSecretKey || '').trim();
-    if (!biz.paymentSettings?.paystackEnabled || !secret) {
-      res.status(400).json({ error: 'Paystack online checkout is not enabled for this business.' });
+    const secret = getPaystackSecret(biz);
+    if (!isPaystackReady(biz) || !secret) {
+      res.status(400).json({
+        error: 'Paystack online checkout is not activated yet for this business. Enter and save your Paystack secret key (sk_test_... or sk_live_...) under Business → Payment settings.',
+      });
+      return;
+    }
+    if (!secret.startsWith('sk_test_') && !secret.startsWith('sk_live_')) {
+      res.status(400).json({
+        error: 'Invalid Paystack secret key format. Please save a secret key starting with sk_test_ or sk_live_ (not pk_...).',
+      });
       return;
     }
     const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
-    const baseAmount = Math.min(balance, Math.max(0, Number(req.body?.amount || balance)));
+    const requested = req.body?.amount !== undefined && req.body?.amount !== '' ? Number(req.body.amount) : balance;
+    const baseAmount = Math.min(balance, Math.max(0, Number.isFinite(requested) ? requested : balance));
     if (baseAmount <= 0) {
       res.status(400).json({ error: 'Invoice balance is already settled.' });
       return;
     }
     const { serviceCharge, totalPayable } = computeServiceCharge(baseAmount, biz);
+    const amountMinor = Math.round(totalPayable * 100);
+    if (amountMinor < 10) {
+      res.status(400).json({ error: 'Payment amount is too small for Paystack checkout.' });
+      return;
+    }
     const cust = db.customers.find((c) => c.id === inv.customerId);
-    const customerEmail =
-      String(req.body?.email || cust?.email || biz.email || 'payments@ggap-buz.app').trim();
-    const reference = `${inv.invoiceNumber}-${Date.now().toString().slice(-6)}`;
+    const customerEmail = resolveValidPaystackEmail(req.body?.email, cust?.email, biz.email);
+    const reference = sanitizePaystackRef(`${inv.invoiceNumber}-${Date.now().toString().slice(-6)}`);
+    const currency = String(biz.currency || 'GHS').trim().toUpperCase();
     const baseUrl = getPaymentBaseUrl(biz, req);
-    const callbackUrl = sanitizeHttpUrl(req.body?.callbackUrl) || `${baseUrl}/pay/${inv.id}?verify=1`;
+    const callbackUrl = sanitizeHttpUrl(req.body?.callbackUrl) || `${baseUrl}/pay/${encodeURIComponent(inv.id)}?verify=1`;
 
     try {
       const resp = await fetch('https://api.paystack.co/transaction/initialize', {
@@ -2563,8 +2612,8 @@ async function startServer() {
         },
         body: JSON.stringify({
           email: customerEmail,
-          amount: Math.round(totalPayable * 100),
-          currency: biz.currency || 'GHS',
+          amount: amountMinor,
+          currency,
           reference,
           callback_url: callbackUrl,
           metadata: {
@@ -2575,7 +2624,7 @@ async function startServer() {
             serviceCharge,
           },
         }),
-        signal: AbortSignal.timeout(9000),
+        signal: AbortSignal.timeout(12000),
       });
       const json = (await resp.json().catch(() => ({}))) as {
         status?: boolean;
@@ -2584,7 +2633,7 @@ async function startServer() {
       };
       if (!resp.ok || !json.status || !json.data?.authorization_url) {
         res.status(502).json({
-          error: json.message || 'Paystack could not initialize checkout. Check your Paystack secret key.',
+          error: json.message || 'Paystack could not initialize checkout. Check your Paystack secret key and currency.',
         });
         return;
       }
@@ -2603,13 +2652,16 @@ async function startServer() {
 
   app.get('/api/public/invoice/:id/paystack/verify', async (req, res) => {
     const db = getDb();
-    const inv = db.invoices.find((i) => i.id === req.params.id);
+    const lookupId = String(req.params.id || '').trim();
+    const inv = db.invoices.find(
+      (i) => i.id === lookupId || i.invoiceNumber.toLowerCase() === lookupId.toLowerCase()
+    );
     if (!inv) {
       res.status(404).json({ error: 'Invoice not found.' });
       return;
     }
     const biz = db.businesses.find((b) => b.id === inv.businessId);
-    const secret = String(biz?.paymentSettings?.paystackSecretKey || '').trim();
+    const secret = getPaystackSecret(biz);
     const reference = String(req.query.reference || '').trim();
     if (!reference) {
       res.status(400).json({ error: 'Payment reference is required.' });
@@ -2720,7 +2772,7 @@ async function startServer() {
       ) || undefined;
     const biz =
       db.businesses.find((b) => b.id === (meta?.businessId || inv?.businessId)) || undefined;
-    const secret = String(biz?.paymentSettings?.paystackSecretKey || '').trim();
+    const secret = getPaystackSecret(biz);
     if (!secret) {
       res.status(400).json({ error: 'Paystack webhook secret is not configured for matching business.' });
       return;
@@ -2772,7 +2824,7 @@ async function startServer() {
         customerPhone: cust?.phone || '',
         payable: inv.total - inv.paidAmount > 0,
         acceptPaymentLinks: biz?.paymentSettings?.acceptPaymentLinks !== false,
-        paystackReady: Boolean(biz?.paymentSettings?.paystackEnabled && biz?.paymentSettings?.paystackSecretKey),
+        paystackReady: isPaystackReady(biz),
       });
       return;
     }
@@ -2826,9 +2878,7 @@ async function startServer() {
       openInvoices,
       payable: exactInv ? exactInv.total - exactInv.paidAmount > 0 : openInvoices.length > 0,
       acceptPaymentLinks: counterBiz.paymentSettings?.acceptPaymentLinks !== false,
-      paystackReady: Boolean(
-        counterBiz.paymentSettings?.paystackEnabled && counterBiz.paymentSettings?.paystackSecretKey
-      ),
+      paystackReady: isPaystackReady(counterBiz),
     });
   });
 
@@ -3864,6 +3914,12 @@ async function startServer() {
       const ps = body.paymentSettings as Record<string, unknown>;
       const submittedPaystackKey =
         typeof ps.paystackSecretKey === 'string' ? ps.paystackSecretKey.trim() : '';
+      if (submittedPaystackKey && !submittedPaystackKey.startsWith('sk_test_') && !submittedPaystackKey.startsWith('sk_live_')) {
+        res.status(400).json({
+          error: 'Paystack Secret Key must start with sk_test_ or sk_live_ (do not paste a pk_ public key in the Secret Key box).',
+        });
+        return;
+      }
       const resolvedPaystackKey = ps.clearPaystackSecretKey
         ? ''
         : submittedPaystackKey || biz.paymentSettings?.paystackSecretKey || '';
@@ -3885,7 +3941,7 @@ async function startServer() {
         bankName: String(ps.bankName || '').trim(),
         bankAccountNumber: String(ps.bankAccountNumber || '').trim(),
         bankBranch: String(ps.bankBranch || '').trim(),
-        paystackEnabled: Boolean(ps.paystackEnabled ?? Boolean(resolvedPaystackKey)),
+        paystackEnabled: Boolean(resolvedPaystackKey) && ps.paystackEnabled !== false,
         paystackPublicKey: String(ps.paystackPublicKey || '').trim(),
         paystackSecretKey: resolvedPaystackKey,
         paymentLinkBaseUrl: sanitizeHttpUrl(ps.paymentLinkBaseUrl).replace(/\/+$/, ''),
@@ -3912,6 +3968,134 @@ async function startServer() {
     appendAudit(db, user, 'updated business', biz.name, 'Updated configuration & settings');
     saveDb(db);
     res.json(sanitizeBusinessForClient(biz));
+  });
+
+  app.delete('/api/workspace/businesses/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (user.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Only CEO / Administrator accounts can delete a registered business entity.',
+      });
+      return;
+    }
+
+    const bizId = String(req.params.id || '').trim();
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+
+    if (db.businesses.length <= 1) {
+      res.status(400).json({
+        error: 'Cannot delete the only registered business. Create another business first before deleting this one.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { confirmName?: unknown };
+    const confirmName = String(body.confirmName || '').trim();
+    if (!confirmName || confirmName.toLowerCase() !== biz.name.trim().toLowerCase()) {
+      res.status(400).json({
+        error: `Please type the exact business name ("${biz.name}") to confirm permanent deletion.`,
+      });
+      return;
+    }
+
+    const filterOut = <T extends { businessId?: string | null }>(arr?: T[]): T[] =>
+      Array.isArray(arr) ? arr.filter((item) => item.businessId !== bizId) : [];
+
+    // Remove the business entity
+    db.businesses = db.businesses.filter((b) => b.id !== bizId);
+    const fallbackBizId = db.businesses[0]?.id || null;
+
+    // Detach or reassign linked user accounts (never delete user logins automatically)
+    let reassignedUsers = 0;
+    for (const u of db.users || []) {
+      if (u.businessId === bizId) {
+        u.businessId = u.role === 'ceo' ? null : fallbackBizId;
+        u.branchId = null;
+        u.departmentId = null;
+        reassignedUsers += 1;
+      }
+    }
+
+    // Cascade-remove all business-scoped operational records
+    const removedInvoices = (db.invoices || []).filter((i) => i.businessId === bizId).length;
+    const removedCustomers = (db.customers || []).filter((c) => c.businessId === bizId).length;
+    const removedBranches = (db.branches || []).filter((b) => b.businessId === bizId).length;
+
+    db.branches = filterOut(db.branches);
+    db.departments = filterOut(db.departments);
+    db.customers = filterOut(db.customers);
+    db.suppliers = filterOut(db.suppliers);
+    db.supplierPayments = filterOut(db.supplierPayments);
+    db.items = filterOut(db.items);
+    db.quotations = filterOut(db.quotations);
+    db.invoices = filterOut(db.invoices);
+    db.invoiceRequests = filterOut(db.invoiceRequests);
+    db.payments = filterOut(db.payments);
+    db.printJobs = filterOut(db.printJobs);
+    db.stockItems = filterOut(db.stockItems);
+    db.stockCounts = filterOut(db.stockCounts);
+    db.dailyClosings = filterOut(db.dailyClosings);
+    db.purchaseOrders = filterOut(db.purchaseOrders);
+    db.moneyAccounts = filterOut(db.moneyAccounts);
+    db.ledgerAccounts = filterOut(db.ledgerAccounts);
+    db.expenses = filterOut(db.expenses);
+    db.momoJournal = filterOut(db.momoJournal);
+    db.journalEntries = filterOut(db.journalEntries);
+    db.archivedJournalEntries = filterOut(db.archivedJournalEntries);
+    db.employees = filterOut(db.employees);
+    db.payrollRuns = filterOut(db.payrollRuns);
+    if (db.payItems) db.payItems = filterOut(db.payItems);
+    if (db.staffLoans) db.staffLoans = filterOut(db.staffLoans);
+    if (db.savingsWithdrawals) db.savingsWithdrawals = filterOut(db.savingsWithdrawals);
+    if (db.savingsDeposits) db.savingsDeposits = filterOut(db.savingsDeposits);
+    if (db.savingsBankByBusiness && Object.prototype.hasOwnProperty.call(db.savingsBankByBusiness, bizId)) {
+      delete db.savingsBankByBusiness[bizId];
+    }
+    db.attendanceRecords = filterOut(db.attendanceRecords);
+    db.leaveRequests = filterOut(db.leaveRequests);
+    db.hrLetters = filterOut(db.hrLetters);
+    db.resignations = filterOut(db.resignations);
+    db.serviceReviews = filterOut(db.serviceReviews);
+    const removedVacancyIds = new Set(
+      (db.vacancies || []).filter((v) => v.businessId === bizId).map((v) => v.id)
+    );
+    const removedProgrammeIds = new Set(
+      (db.apprenticeshipProgrammes || []).filter((p) => p.businessId === bizId).map((p) => p.id)
+    );
+    db.vacancies = filterOut(db.vacancies);
+    db.jobApplications = (db.jobApplications || []).filter((a) => !removedVacancyIds.has(a.vacancyId));
+    db.apprenticeshipProgrammes = filterOut(db.apprenticeshipProgrammes);
+    db.apprenticeshipApplications = (db.apprenticeshipApplications || []).filter(
+      (a) => !removedProgrammeIds.has(a.programmeId)
+    );
+    db.apprenticeshipVouchers = filterOut(db.apprenticeshipVouchers);
+    db.freeGrants = (db.freeGrants || []).filter((g) => !removedProgrammeIds.has(g.programmeId));
+    db.letterTemplates = filterOut(db.letterTemplates);
+    db.customFormQuestions = filterOut(db.customFormQuestions);
+    db.applicationFormConfigs = filterOut(db.applicationFormConfigs);
+    db.momoBalances = filterOut(db.momoBalances);
+    db.businessLoans = filterOut(db.businessLoans);
+    if (db.emailNotifications) db.emailNotifications = filterOut(db.emailNotifications);
+
+    appendAudit(
+      db,
+      user,
+      'deleted business',
+      biz.name,
+      `Removed entity (${removedBranches} branches, ${removedCustomers} customers, ${removedInvoices} invoices, ${reassignedUsers} users reassigned)`
+    );
+    saveDb(db);
+    res.json({
+      ok: true,
+      deletedId: bizId,
+      deletedName: biz.name,
+      nextBusinessId: fallbackBizId,
+    });
   });
 
   app.post('/api/workspace/businesses/:id/rotate-qr', requireAuth, (req: AuthedRequest, res) => {
@@ -4089,11 +4273,25 @@ async function startServer() {
         const detail = ok
           ? `Paystack ${mode.toUpperCase()} secret key verified for Ghana (${biz.currency || 'GHS'}). Payment links & webhook are ready.`
           : `Paystack rejected secret key (${resp.status}): ${json.message || 'Check your Settings → API Keys in Paystack.'}`;
-        if (biz.paymentSettings) {
-          biz.paymentSettings.lastPaystackTestAt = new Date().toISOString();
-          biz.paymentSettings.lastPaystackTestStatus = ok ? `Verified (${mode})` : `Failed: ${detail}`;
+        if (!biz.paymentSettings) {
+          const defaults = sanitizeBusinessForClient(biz).paymentSettings!;
+          biz.paymentSettings = {
+            ...defaults,
+            paystackSecretKey: '',
+            momoSalaryApiKey: '',
+          };
         }
-        appendAudit(db, user, 'tested Paystack connection', biz.name, ok ? `${mode} verified` : detail);
+        biz.paymentSettings.lastPaystackTestAt = new Date().toISOString();
+        biz.paymentSettings.lastPaystackTestStatus = ok ? `Verified (${mode})` : `Failed: ${detail}`;
+        if (ok && b.paystackSecretKey && String(b.paystackSecretKey).trim()) {
+          // Persist verified secret key automatically so it is never lost on workspace refresh
+          biz.paymentSettings.paystackSecretKey = secret;
+          biz.paymentSettings.paystackEnabled = true;
+          if (biz.paymentSettings.acceptPaymentLinks === undefined) {
+            biz.paymentSettings.acceptPaymentLinks = true;
+          }
+        }
+        appendAudit(db, user, 'tested Paystack connection', biz.name, ok ? `${mode} verified & saved` : detail);
         saveDb(db);
         if (!ok) {
           res.status(422).json({ ok: false, channel, mode, detail, error: detail });
@@ -5397,7 +5595,11 @@ async function startServer() {
     ) {
       const balNow = Math.max(0, total - initPayAmt);
       const baseUrl = getPaymentBaseUrl(biz, req);
-      const smsMsg = `[${biz.smsSettings.senderId || 'GGAP'}] Invoice ${inv.invoiceNumber} (${biz.currency} ${total.toFixed(2)}) issued. Balance: ${biz.currency} ${balNow.toFixed(2)}. Pay: ${baseUrl}/pay/${inv.id}`;
+      const custName = String(cust.name || inv.customerName || 'Customer').trim();
+      const smsMsg =
+        balNow > 0.01
+          ? `${custName}, your order (${inv.invoiceNumber}) at ${biz.name} has been created. Total: ${biz.currency} ${total.toFixed(2)}, Balance: ${biz.currency} ${balNow.toFixed(2)}. Pay here: ${baseUrl}/pay/${encodeURIComponent(inv.id)}`
+          : `${custName}, thank you! Your order (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is confirmed and paid in full.`;
       void sendSmsViaGateway(biz, cust.phone, smsMsg);
     }
 
@@ -5607,8 +5809,9 @@ async function startServer() {
     );
     if (smsSent && bizForSms && cust?.phone) {
       const rem = Math.max(0, inv.total - inv.paidAmount);
-      const statusText = inv.status === 'paid' ? 'PAID IN FULL' : `Bal: ${bizForSms.currency} ${rem.toFixed(2)}`;
-      const smsBody = `[${bizForSms.smsSettings!.senderId || 'GGAP'}] Receipt ${payment.receiptNumber} CONFIRMED (${bizForSms.currency} ${amount.toFixed(2)} for ${inv.invoiceNumber}, ${statusText}). Download receipt: ${receiptDownloadUrl} | Rate our service: ${reviewUrl}`;
+      const statusText = inv.status === 'paid' ? 'Paid in full' : `Balance: ${bizForSms.currency} ${rem.toFixed(2)}`;
+      const custName = String(cust.name || inv.customerName || 'Customer').trim();
+      const smsBody = `${custName}, thank you for paying ${bizForSms.currency} ${amount.toFixed(2)} for ${inv.invoiceNumber} at ${bizForSms.name}. ${statusText}. Receipt: ${receiptDownloadUrl}`;
       void sendSmsViaGateway(bizForSms, cust.phone, smsBody);
     }
     if (cust?.email) {
@@ -5730,6 +5933,18 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.printJobs.unshift(job);
+    const bizForJob = db.businesses.find((item) => item.id === job.businessId);
+    if (
+      bizForJob?.smsSettings?.enabled &&
+      bizForJob.smsSettings.sendInvoiceAlert !== false &&
+      bizForJob.smsSettings.apiKey &&
+      cust?.phone
+    ) {
+      const custName = String(cust.name || job.customerName || 'Customer').trim();
+      const amtPart = job.quotedAmount > 0 ? ` Amount: ${bizForJob.currency} ${job.quotedAmount.toFixed(2)}.` : '';
+      const orderMsg = `${custName}, your order ${job.jobNumber} (${job.title}) has been created at ${bizForJob.name}. Due: ${job.dueDate}.${amtPart} Thank you.`;
+      void sendSmsViaGateway(bizForJob, cust.phone, orderMsg);
+    }
     appendAudit(db, req.authUser!, 'created print job', job.jobNumber, `${job.title} (handler: ${job.assignedEmployeeName})`);
     saveDb(db);
     res.status(201).json(job);
@@ -5771,7 +5986,7 @@ async function startServer() {
         biz.smsSettings.apiKey &&
         cust?.phone
       ) {
-        const msg = `[${biz.smsSettings.senderId || 'GGAP'}] Hello ${cust.name}, your print job ${job.jobNumber} (${job.title}) is DONE and READY for pickup at ${biz.name}.`;
+        const msg = `${cust.name}, your order ${job.jobNumber} (${job.title}) is ready for pickup at ${biz.name}. Thank you.`;
         job.pickupSmsSentAt = new Date().toISOString();
         void sendSmsViaGateway(biz, cust.phone, msg);
       }
@@ -10525,7 +10740,6 @@ async function dispatchDailyDebtorSmsForBusiness(
   const today = now.toISOString().slice(0, 10);
   const force = Boolean(options?.force);
   const baseUrl = getPaymentBaseUrl(biz, options?.req);
-  const senderLabel = (biz.smsSettings?.senderId || 'GGAP').trim().slice(0, 11);
 
   const unpaidInvoices = (db.invoices || []).filter(
     (inv) =>
@@ -10552,7 +10766,8 @@ async function dispatchDailyDebtorSmsForBusiness(
     }
     const dueAmt = Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100;
     const payLink = `${baseUrl}/pay/${encodeURIComponent(inv.id)}`;
-    const message = `[${senderLabel}] Hello ${inv.customerName}, reminder from ${biz.name}: Invoice ${inv.invoiceNumber} has an outstanding balance of ${biz.currency} ${dueAmt.toFixed(2)}. Pay online: ${payLink}`;
+    const custName = String(cust?.name || inv.customerName || 'Customer').trim();
+    const message = `${custName}, friendly reminder from ${biz.name}: you have a balance of ${biz.currency} ${dueAmt.toFixed(2)} on invoice ${inv.invoiceNumber}. Please pay here: ${payLink}`;
 
     const result = await sendSmsViaGateway(biz, phone, message);
     if (result.ok) {
