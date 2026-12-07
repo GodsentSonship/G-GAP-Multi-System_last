@@ -1367,36 +1367,64 @@ let cachedState: DatabaseState | null = null;
 
 function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
   const fresh = createInitialState();
-  const primaryBizId = parsed.businesses?.[0]?.id;
   return {
     ...fresh,
     ...parsed,
-    supplierPayments: parsed.supplierPayments ?? [],
-    stockCounts: parsed.stockCounts ?? [],
-    dailyClosings: parsed.dailyClosings ?? [],
-    archivedJournalEntries: parsed.archivedJournalEntries ?? [],
-    letterTemplates:
-      parsed.letterTemplates && parsed.letterTemplates.length > 0
-        ? parsed.letterTemplates
-        : getDefaultLetterTemplates(primaryBizId),
-    customFormQuestions:
-      parsed.customFormQuestions && parsed.customFormQuestions.length > 0
-        ? parsed.customFormQuestions
-        : getDefaultFormQuestions(primaryBizId),
-    applicationFormConfigs:
-      parsed.applicationFormConfigs && parsed.applicationFormConfigs.length > 0
-        ? parsed.applicationFormConfigs
-        : getDefaultApplicationFormConfigs(primaryBizId),
+    settings: { ...fresh.settings, ...(parsed.settings || {}) },
+    users:
+      Array.isArray(parsed.users) && parsed.users.length > 0
+        ? parsed.users
+        : fresh.users.filter((u) => u.role === 'ceo'),
+    boardMembers: Array.isArray(parsed.boardMembers) ? parsed.boardMembers : [],
+    businesses: Array.isArray(parsed.businesses) ? parsed.businesses : [],
+    branches: Array.isArray(parsed.branches) ? parsed.branches : [],
+    departments: Array.isArray(parsed.departments) ? parsed.departments : [],
+    customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+    suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
+    supplierPayments: Array.isArray(parsed.supplierPayments) ? parsed.supplierPayments : [],
+    items: Array.isArray(parsed.items) ? parsed.items : [],
+    quotations: Array.isArray(parsed.quotations) ? parsed.quotations : [],
+    invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+    invoiceRequests: Array.isArray(parsed.invoiceRequests) ? parsed.invoiceRequests : [],
+    payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+    printJobs: Array.isArray(parsed.printJobs) ? parsed.printJobs : [],
+    stockItems: Array.isArray(parsed.stockItems) ? parsed.stockItems : [],
+    stockCounts: Array.isArray(parsed.stockCounts) ? parsed.stockCounts : [],
+    dailyClosings: Array.isArray(parsed.dailyClosings) ? parsed.dailyClosings : [],
+    purchaseOrders: Array.isArray(parsed.purchaseOrders) ? parsed.purchaseOrders : [],
+    moneyAccounts: Array.isArray(parsed.moneyAccounts) ? parsed.moneyAccounts : [],
+    ledgerAccounts: Array.isArray(parsed.ledgerAccounts) ? parsed.ledgerAccounts : [],
+    expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+    momoJournal: Array.isArray(parsed.momoJournal) ? parsed.momoJournal : [],
+    journalEntries: Array.isArray(parsed.journalEntries) ? parsed.journalEntries : [],
+    archivedJournalEntries: Array.isArray(parsed.archivedJournalEntries) ? parsed.archivedJournalEntries : [],
+    employees: Array.isArray(parsed.employees) ? parsed.employees : [],
+    payrollRuns: Array.isArray(parsed.payrollRuns) ? parsed.payrollRuns : [],
+    payItems: Array.isArray(parsed.payItems) ? parsed.payItems : [],
+    staffLoans: Array.isArray(parsed.staffLoans) ? parsed.staffLoans : [],
+    savingsWithdrawals: Array.isArray(parsed.savingsWithdrawals) ? parsed.savingsWithdrawals : [],
+    savingsDeposits: Array.isArray(parsed.savingsDeposits) ? parsed.savingsDeposits : [],
+    savingsBankByBusiness: parsed.savingsBankByBusiness || {},
+    attendanceRecords: Array.isArray(parsed.attendanceRecords) ? parsed.attendanceRecords : [],
+    leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
+    hrLetters: Array.isArray(parsed.hrLetters) ? parsed.hrLetters : [],
+    resignations: Array.isArray(parsed.resignations) ? parsed.resignations : [],
+    serviceReviews: Array.isArray(parsed.serviceReviews) ? parsed.serviceReviews : [],
+    vacancies: Array.isArray(parsed.vacancies) ? parsed.vacancies : [],
+    jobApplications: Array.isArray(parsed.jobApplications) ? parsed.jobApplications : [],
+    apprenticeshipProgrammes: Array.isArray(parsed.apprenticeshipProgrammes) ? parsed.apprenticeshipProgrammes : [],
+    apprenticeshipApplications: Array.isArray(parsed.apprenticeshipApplications) ? parsed.apprenticeshipApplications : [],
+    apprenticeshipVouchers: Array.isArray(parsed.apprenticeshipVouchers) ? parsed.apprenticeshipVouchers : [],
+    freeGrants: Array.isArray(parsed.freeGrants) ? parsed.freeGrants : [],
+    inquiries: Array.isArray(parsed.inquiries) ? parsed.inquiries : [],
+    momoBalances: Array.isArray(parsed.momoBalances) ? parsed.momoBalances : [],
+    businessLoans: Array.isArray(parsed.businessLoans) ? parsed.businessLoans : [],
+    auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+    emailNotifications: Array.isArray(parsed.emailNotifications) ? parsed.emailNotifications : [],
+    letterTemplates: Array.isArray(parsed.letterTemplates) ? parsed.letterTemplates : [],
+    customFormQuestions: Array.isArray(parsed.customFormQuestions) ? parsed.customFormQuestions : [],
+    applicationFormConfigs: Array.isArray(parsed.applicationFormConfigs) ? parsed.applicationFormConfigs : [],
     rolePermissions: { ...getDefaultRolePermissions(), ...(parsed.rolePermissions || {}) },
-    invoiceRequests: parsed.invoiceRequests ?? fresh.invoiceRequests,
-    momoJournal: parsed.momoJournal ?? fresh.momoJournal,
-    journalEntries: parsed.journalEntries ?? fresh.journalEntries,
-    attendanceRecords: parsed.attendanceRecords ?? fresh.attendanceRecords,
-    leaveRequests: parsed.leaveRequests ?? fresh.leaveRequests,
-    hrLetters: parsed.hrLetters ?? fresh.hrLetters,
-    resignations: parsed.resignations ?? fresh.resignations,
-    apprenticeshipVouchers: parsed.apprenticeshipVouchers ?? [],
-    freeGrants: parsed.freeGrants ?? fresh.freeGrants,
   };
 }
 
@@ -1458,7 +1486,12 @@ export function getDb(): DatabaseState {
   } catch {
     // Fallback to fresh seed if file corrupted
   }
-  cachedState = createInitialState();
+  const seed = createInitialState();
+  cachedState = normalizeState({
+    settings: seed.settings,
+    users: seed.users.filter((u) => u.role === 'ceo'),
+    rolePermissions: getDefaultRolePermissions(),
+  });
   saveDb(cachedState);
   return cachedState;
 }
