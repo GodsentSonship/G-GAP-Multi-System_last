@@ -3195,22 +3195,6 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
     }
   }
 
-  function handleBackToPaymentPage() {
-    if (user) {
-      navigate('/sales/payments');
-      return;
-    }
-    if (fromQrToken) {
-      navigate(`/qr-pay/${fromQrToken}`);
-      return;
-    }
-    if (typeof window !== 'undefined' && window.history.length > 1) {
-      window.history.back();
-      return;
-    }
-    navigate('/');
-  }
-
   const balance = data ? Math.max(0, data.invoice.total - data.invoice.paidAmount) : 0;
   const baseInput = Math.min(balance, Math.max(0, Number(payAmount || 0)));
   const pct = Math.max(0, Number(data?.business?.paymentSettings?.serviceChargePercent || 0));
@@ -3223,31 +3207,9 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
   return (
     <PublicLayout>
       <div className="mx-auto max-w-2xl px-6 py-10 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={handleBackToPaymentPage}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
-          >
-            <ArrowLeft className="size-3.5" />
-            Back to Payment Page
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
-          >
-            <Home className="size-3.5" />
-            Back to Home Page
-          </button>
-        </div>
-
         {err ? (
           <div className="rounded-lg border border-border bg-card p-6 text-center space-y-3">
             <p className="text-sm text-destructive">{err}</p>
-            <button type="button" onClick={() => navigate('/')} className="text-sm text-primary underline cursor-pointer">
-              Back to Home Page
-            </button>
           </div>
         ) : !data || verifyingPaystack ? (
           <div className="rounded-lg border border-border bg-card p-6 text-center text-sm text-muted-foreground">

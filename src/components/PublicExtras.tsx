@@ -850,44 +850,9 @@ export function PublicQrPayPage({ token }: { token: string }) {
     }
   }
 
-  function handleBackToPaymentPage() {
-    if (user) {
-      navigate('/sales/payments');
-      return;
-    }
-    if (targetInvId) {
-      navigate(`/pay/${targetInvId}?qrToken=${encodeURIComponent(token)}`);
-      return;
-    }
-    if (typeof window !== 'undefined' && window.history.length > 1) {
-      window.history.back();
-      return;
-    }
-    navigate('/');
-  }
-
   return (
     <div className="min-h-screen bg-secondary/40 px-4 py-10">
       <div className="mx-auto max-w-lg space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={handleBackToPaymentPage}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
-          >
-            <ArrowLeft className="size-3.5" />
-            Back to Payment Page
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
-          >
-            <Home className="size-3.5" />
-            Back to Home Page
-          </button>
-        </div>
-
         <div className="rounded-xl border border-border bg-card p-6 shadow-sm space-y-5">
           <div className="text-center space-y-1">
             <div className="mx-auto flex size-11 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -1171,22 +1136,6 @@ export function PublicReceiptPage({ id }: { id: string }) {
     }
   }, [autoDownload, data]);
 
-  function handleBackToPaymentPage() {
-    if (user) {
-      navigate('/sales/payments');
-      return;
-    }
-    if (qrToken) {
-      navigate(`/qr-pay/${qrToken}`);
-      return;
-    }
-    if (data?.payment?.invoiceId) {
-      navigate(`/pay/${data.payment.invoiceId}`);
-      return;
-    }
-    navigate('/');
-  }
-
   const balanceRemaining = data?.invoice
     ? Math.max(0, data.invoice.total - data.invoice.paidAmount)
     : 0;
@@ -1194,25 +1143,6 @@ export function PublicReceiptPage({ id }: { id: string }) {
   return (
     <div className="min-h-screen bg-secondary/40 px-4 py-10">
       <div className="mx-auto max-w-xl space-y-4">
-        <div className="no-print flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={handleBackToPaymentPage}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
-          >
-            <ArrowLeft className="size-3.5" />
-            Back to Payment Page
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
-          >
-            <Home className="size-3.5" />
-            Back to Home Page
-          </button>
-        </div>
-
         {data && (
           <div className="no-print rounded-xl border border-emerald-600/30 bg-emerald-500/10 p-4 flex items-start gap-3">
             <CheckCircle2 className="size-5 shrink-0 text-emerald-700 dark:text-emerald-400 mt-0.5" />
