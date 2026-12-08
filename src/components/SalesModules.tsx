@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
+import { CatalogItemSearch, ItemDescriptionAutocomplete } from './CatalogItemSearch';
 import {
   CATALOG_CATEGORIES,
   LARGE_FORMAT_CATEGORY,
@@ -4172,9 +4173,9 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
 
           {/* Line Items Table (Desktop) */}
           <div className="space-y-3 border-t border-border/60 pt-5">
-            <div className="hidden lg:block rounded-lg border border-border overflow-x-auto">
+            <div className="hidden lg:block rounded-lg border border-border overflow-visible">
               <table className="w-full text-sm border-collapse">
-                <thead className="bg-primary/5 text-[11px] font-semibold uppercase tracking-wide text-foreground">
+                <thead className="bg-primary/5 text-[11px] font-semibold uppercase tracking-wide text-foreground rounded-t-lg">
                   <tr className="border-b border-border">
                     <th className="px-3 py-3 text-left min-w-[320px]">Item details</th>
                     <th className="px-3 py-3 text-left w-28">{vocab.qtyCol}</th>
@@ -4201,16 +4202,9 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                               if (nextMode === 'free_text') {
                                 updateLine(idx, { mode: 'free_text', itemId: null });
                               } else {
-                                const first = items[0];
-                                const firstCat = (first?.category || 'Others') as CatalogCategory;
                                 updateLine(idx, {
                                   mode: 'catalog',
-                                  itemId: first?.id || null,
-                                  category: firstCat,
-                                  description: first?.name || line.description,
-                                  unitPrice: first ? getEffectiveItemPrice(first, pricingTier) : line.unitPrice,
-                                  designerUnitPrice: isLargeFormatCategory(firstCat) ? first?.designerUnitPrice : undefined,
-                                  taxRate: first?.taxRate ?? line.taxRate,
+                                  itemId: null,
                                   calcOpen: false,
                                 });
                               }
@@ -4272,37 +4266,33 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                         </div>
 
                         {line.mode === 'catalog' && (
-                          <select
-                            value={line.itemId || ''}
-                            onChange={(e) => selectCatalogItem(idx, e.target.value)}
-                            className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                          >
-                            <option value="">Select product or service...</option>
-                            {items.map((it) => {
-                              const effPrice = getEffectiveItemPrice(it, pricingTier);
-                              const isLF = isLargeFormatCategory(it.category);
-                              const hasDims = Boolean(isLF && it.length && it.breadth);
-                              return (
-                                <option key={it.id} value={it.id}>
-                                  {it.name} — {formatMoney(effPrice, currency)}
-                                  {isLF
-                                    ? hasDims
-                                      ? ` (${it.length}×${it.breadth} ${it.dimensionUnit || 'ft'}) [Large Format]`
-                                      : '/sq.ft [Large Format]'
-                                    : it.category
-                                      ? ` [${it.category}]`
-                                      : ''}
-                                </option>
-                              );
-                            })}
-                          </select>
+                          <CatalogItemSearch
+                            items={items}
+                            selectedItemId={line.itemId}
+                            pricingTier={pricingTier}
+                            currency={currency}
+                            onSelect={(id) => selectCatalogItem(idx, id)}
+                            onCreateNew={() => setItemModalIdx(idx)}
+                            newItemLabel={vocab.newItemLabel}
+                            placeholder="Search product or service by name, code, or category..."
+                            compact
+                          />
                         )}
 
-                        <input
+                        <ItemDescriptionAutocomplete
                           required
-                          placeholder="Type or click to select an item."
+                          enableSuggestions={line.mode !== 'catalog'}
+                          items={items}
+                          pricingTier={pricingTier}
+                          currency={currency}
+                          onSelectCatalogItem={(id) => selectCatalogItem(idx, id)}
+                          placeholder={
+                            line.mode === 'catalog'
+                              ? 'Item description (auto-filled when you pick an item)'
+                              : 'Type item name to search or enter custom item...'
+                          }
                           value={line.description}
-                          onChange={(e) => updateLine(idx, { description: e.target.value })}
+                          onChange={(val) => updateLine(idx, { description: val })}
                           className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm"
                         />
                         {line.mode !== 'catalog' && (
@@ -4475,15 +4465,9 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                           if (nextMode === 'free_text') {
                             updateLine(idx, { mode: 'free_text', itemId: null });
                           } else {
-                            const first = items[0];
-                            const firstCat = (first?.category || 'Others') as CatalogCategory;
                             updateLine(idx, {
                               mode: 'catalog',
-                              itemId: first?.id || null,
-                              category: firstCat,
-                              description: first?.name || line.description,
-                              unitPrice: first ? getEffectiveItemPrice(first, pricingTier) : line.unitPrice,
-                              taxRate: first?.taxRate ?? line.taxRate,
+                              itemId: null,
                               calcOpen: false,
                             });
                           }
@@ -4551,30 +4535,31 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                     </select>
                   )}
                   {line.mode === 'catalog' && (
-                    <select
-                      value={line.itemId || ''}
-                      onChange={(e) => selectCatalogItem(idx, e.target.value)}
-                      className="h-10 w-full rounded-md border border-input bg-background px-2.5 text-sm"
-                    >
-                      <option value="">Select item...</option>
-                      {items.map((it) => {
-                        const effPrice = getEffectiveItemPrice(it, pricingTier);
-                        const isLF = isLargeFormatCategory(it.category);
-                        const hasDims = Boolean(isLF && it.length && it.breadth);
-                        return (
-                          <option key={it.id} value={it.id}>
-                            {it.name} ({formatMoney(effPrice, currency)}
-                            {isLF ? (hasDims ? ` · ${it.length}×${it.breadth} ${it.dimensionUnit || 'ft'}` : '/sq.ft · Large Format') : ''})
-                          </option>
-                        );
-                      })}
-                    </select>
+                    <CatalogItemSearch
+                      items={items}
+                      selectedItemId={line.itemId}
+                      pricingTier={pricingTier}
+                      currency={currency}
+                      onSelect={(id) => selectCatalogItem(idx, id)}
+                      onCreateNew={() => setItemModalIdx(idx)}
+                      newItemLabel={vocab.newItemLabel}
+                      placeholder="Search product or service by name..."
+                    />
                   )}
-                  <input
+                  <ItemDescriptionAutocomplete
                     required
-                    placeholder="Item description"
+                    enableSuggestions={line.mode !== 'catalog'}
+                    items={items}
+                    pricingTier={pricingTier}
+                    currency={currency}
+                    onSelectCatalogItem={(id) => selectCatalogItem(idx, id)}
+                    placeholder={
+                      line.mode === 'catalog'
+                        ? 'Item description'
+                        : 'Type item name to search or enter custom item...'
+                    }
                     value={line.description}
-                    onChange={(e) => updateLine(idx, { description: e.target.value })}
+                    onChange={(val) => updateLine(idx, { description: val })}
                     className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                   />
                   {line.mode !== 'catalog' && (
