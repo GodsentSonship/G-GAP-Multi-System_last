@@ -1,6 +1,13 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  getSupabaseAdminClient,
+  getSupabaseServerConfig,
+  type SupabaseKeyFormat,
+  type SupabaseKeySource,
+} from './supabase.ts';
 import type {
   ApplicationFormConfig,
   ApprenticeshipApplication,
@@ -1428,81 +1435,803 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
   };
 }
 
-function syncToSupabase(state: DatabaseState): void {
-  const url = process.env.SUPABASE_URL?.replace(/\/$/, '');
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) return;
-  void fetch(`${url}/rest/v1/ggap_app_state?on_conflict=id`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      apikey: key,
-      Authorization: `Bearer ${key}`,
-      Prefer: 'resolution=merge-duplicates',
-    },
-    body: JSON.stringify({
-      id: 'primary',
-      payload: state,
-      updated_at: new Date().toISOString(),
-    }),
-  }).catch((err) => {
-    console.warn('Supabase background sync warning:', (err as Error).message);
+interface SaveContext {
+  promises: Promise<void>[];
+}
+
+const saveContextStore = new AsyncLocalStorage<SaveContext>();
+let lastConfirmedSnapshotJson: string | null = null;
+let currentStateVersion = 1;
+let writeQueue: Promise<void> = Promise.resolve();
+let hydratedFromRemote = false;
+let hydrationBlocked = false;
+let lastHydratedAt: string | null = null;
+let lastHydrationAttemptAt = 0;
+let lastLoggedHydrationError: string | null = null;
+let lastSavedAt: string | null = null;
+let lastStorageError: string | null = null;
+const HYDRATION_RETRY_COOLDOWN_MS = 15_000;
+
+function getSupabaseConfig() {
+  return getSupabaseServerConfig();
+}
+
+function formatSdkError(err: { code?: string; message?: string; status?: number } | null | undefined, httpStatus?: number): string {
+  if (!err) return 'Unknown Supabase error';
+  const code = err.code ? `[${err.code}] ` : '';
+  const msg = String(err.message || 'Database error').trim();
+  const status = err.status || httpStatus;
+  if (status === 404 || err.code === '42P01' || err.code === 'PGRST205') {
+    return `${code}Table "ggap_app_state" not found in Supabase. Run supabase/migrations/001_complete_schema_and_rls.sql in Supabase SQL Editor.`;
+  }
+  if (status === 401 || status === 403 || /invalid api key|jwt|unauthori/i.test(msg)) {
+    return `${code}Supabase authentication failed (${status ? `HTTP ${status}: ` : ''}${msg}). Verify SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) matches this Supabase project.`;
+  }
+  return `${code}${msg}`;
+}
+
+export function isSupabaseConfigured(): boolean {
+  const cfg = getSupabaseConfig();
+  return Boolean(cfg.url && cfg.validUrl && cfg.secretKey && !cfg.usingPublicKeyInSecretSlot);
+}
+
+export function isStrictSupabaseRequired(): boolean {
+  return String(process.env.REQUIRE_SUPABASE || '').trim().toLowerCase() === 'true';
+}
+
+export function isHydrationBlocked(): boolean {
+  return hydrationBlocked;
+}
+
+export interface StorageStatus {
+  mode: 'supabase' | 'local_ephemeral';
+  configured: boolean;
+  strictRequired: boolean;
+  anonKeyConfigured: boolean;
+  keySource: SupabaseKeySource;
+  keyFormat: SupabaseKeyFormat;
+  hydrated: boolean;
+  hydrationBlocked: boolean;
+  usingAnonKeyError: boolean;
+  invalidUrlError: boolean;
+  supabaseHost: string;
+  version: number;
+  lastHydratedAt: string | null;
+  lastSavedAt: string | null;
+  lastError: string | null;
+}
+
+export function getStorageStatus(): StorageStatus {
+  const cfg = getSupabaseConfig();
+  const configured = isSupabaseConfigured();
+  return {
+    mode: configured ? 'supabase' : 'local_ephemeral',
+    configured,
+    strictRequired: isStrictSupabaseRequired(),
+    anonKeyConfigured: cfg.publishableKeyConfigured,
+    keySource: cfg.keySource,
+    keyFormat: cfg.keyFormat,
+    hydrated: hydratedFromRemote,
+    hydrationBlocked,
+    usingAnonKeyError: cfg.usingPublicKeyInSecretSlot,
+    invalidUrlError: Boolean(cfg.url && !cfg.validUrl),
+    supabaseHost: cfg.hostLabel || '',
+    version: currentStateVersion,
+    lastHydratedAt,
+    lastSavedAt,
+    lastError: lastStorageError,
+  };
+}
+
+export function runWithSaveContext<T>(fn: () => T): T {
+  return saveContextStore.run({ promises: [] }, fn);
+}
+
+export function hasPendingRequestSave(): boolean {
+  const ctx = saveContextStore.getStore();
+  return Boolean(ctx && ctx.promises.length > 0);
+}
+
+export async function awaitRequestSave(): Promise<{ ok: true } | { ok: false; error: string }> {
+  const ctx = saveContextStore.getStore();
+  if (!ctx || ctx.promises.length === 0) return { ok: true };
+  try {
+    await Promise.all(ctx.promises);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message || 'Database write failed.' };
+  }
+}
+
+function buildCleanAdminState(): DatabaseState {
+  const seed = createInitialState();
+  return normalizeState({
+    settings: seed.settings,
+    users: seed.users.filter((u) => u.role === 'ceo'),
+    rolePermissions: getDefaultRolePermissions(),
   });
 }
 
-export async function hydrateFromSupabase(): Promise<void> {
-  const url = process.env.SUPABASE_URL?.replace(/\/$/, '');
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) return;
+function writeLocalJsonAtomic(state: DatabaseState): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf8');
+  fs.renameSync(tmpPath, DB_PATH);
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 15_000
+): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${url}/rest/v1/ggap_app_state?id=eq.primary&select=payload`, {
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-      },
-    });
-    if (!res.ok) return;
-    const rows = (await res.json()) as { payload?: Partial<DatabaseState> }[];
-    if (rows[0]?.payload) {
-      cachedState = normalizeState(rows[0].payload);
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-      }
-      fs.writeFileSync(DB_PATH, JSON.stringify(cachedState, null, 2), 'utf8');
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function parseSupabaseError(res: globalThis.Response): Promise<string> {
+  try {
+    const text = await res.text();
+    if (!text) return `HTTP ${res.status}`;
+    const parsed = JSON.parse(text) as { message?: string; hint?: string; code?: string };
+    const code = parsed.code ? `[${parsed.code}] ` : '';
+    const msg = parsed.message || text.slice(0, 180);
+    if (res.status === 404 || parsed.code === '42P01' || parsed.code === 'PGRST205') {
+      return `${code}Table "ggap_app_state" not found in Supabase. Run supabase/migrations/001_complete_schema_and_rls.sql in Supabase SQL Editor.`;
     }
+    if (res.status === 401 || res.status === 403) {
+      return `${code}Supabase authentication failed (HTTP ${res.status}: ${msg}). Check SUPABASE_SERVICE_ROLE_KEY.`;
+    }
+    return `${code}${msg}`;
+  } catch {
+    return `HTTP ${res.status}`;
+  }
+}
+
+async function persistSnapshotToSupabase(snapshotJson: string, nextVersion: number): Promise<void> {
+  const cfg = getSupabaseConfig();
+  if (!cfg.url || !cfg.validUrl || !cfg.secretKey) {
+    throw new Error('Supabase credentials are not configured on the server (set SUPABASE_URL and SUPABASE_SECRET_KEY).');
+  }
+  if (cfg.usingPublicKeyInSecretSlot) {
+    throw new Error(
+      `${cfg.keySource} contains a public/publishable key. Set your secret key (sb_secret_... or legacy service_role) on the backend.`
+    );
+  }
+  const client = getSupabaseAdminClient();
+  if (!client) {
+    throw new Error('Supabase admin client could not be initialized.');
+  }
+
+  const payloadObj = JSON.parse(snapshotJson) as DatabaseState;
+  const maxAttempts = 2;
+  let lastErr = 'Unknown Supabase error';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const { error, status } = await client.from('ggap_app_state').upsert(
+        {
+          id: 'primary',
+          payload: payloadObj,
+          version: nextVersion,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
+
+      if (!error) {
+        currentStateVersion = nextVersion;
+        lastConfirmedSnapshotJson = snapshotJson;
+        lastSavedAt = new Date().toISOString();
+        lastStorageError = null;
+        return;
+      }
+
+      const errMsg = formatSdkError(error, status);
+      // Backward compatibility if an older table lacks the `version` column
+      if (errMsg.includes('version') && (status === 400 || error.code === 'PGRST204' || error.code === '42703')) {
+        const fallback = await client.from('ggap_app_state').upsert(
+          {
+            id: 'primary',
+            payload: payloadObj,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+        if (!fallback.error) {
+          currentStateVersion = nextVersion;
+          lastConfirmedSnapshotJson = snapshotJson;
+          lastSavedAt = new Date().toISOString();
+          lastStorageError = null;
+          return;
+        }
+        lastErr = formatSdkError(fallback.error, fallback.status);
+        throw new Error(lastErr);
+      }
+
+      lastErr = errMsg;
+      const isTransient = status === 429 || status >= 502;
+      if (isTransient && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 400 * attempt));
+        continue;
+      }
+      throw new Error(lastErr);
+    } catch (err) {
+      lastErr = (err as Error).message || 'Supabase write failed';
+      if (attempt < maxAttempts && /timeout|timed out|fetch failed|network/i.test(lastErr)) {
+        await new Promise((r) => setTimeout(r, 400 * attempt));
+        continue;
+      }
+      throw new Error(lastErr);
+    }
+  }
+  throw new Error(lastErr);
+}
+
+function rollbackToLastConfirmed(): void {
+  if (lastConfirmedSnapshotJson) {
+    try {
+      cachedState = JSON.parse(lastConfirmedSnapshotJson) as DatabaseState;
+    } catch {
+      // ignore corrupt snapshot fallback
+    }
+  }
+}
+
+export async function hydrateFromSupabase(options?: { force?: boolean }): Promise<{
+  ok: boolean;
+  status: 'unconfigured' | 'hydrated' | 'initialized_remote' | 'error';
+  detail: string;
+}> {
+  const now = Date.now();
+  if (
+    !options?.force &&
+    hydrationBlocked &&
+    lastHydrationAttemptAt > 0 &&
+    now - lastHydrationAttemptAt < HYDRATION_RETRY_COOLDOWN_MS
+  ) {
+    return {
+      ok: false,
+      status: 'error',
+      detail: lastStorageError || 'Waiting before retrying Supabase hydration.',
+    };
+  }
+  lastHydrationAttemptAt = now;
+
+  const cfg = getSupabaseConfig();
+  if (!cfg.url && !cfg.secretKey) {
+    hydratedFromRemote = false;
+    hydrationBlocked = false;
+    if (isStrictSupabaseRequired()) {
+      lastStorageError = 'SUPABASE_URL and SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) are required in production.';
+      console.error('[DB] CRITICAL:', lastStorageError);
+      return { ok: false, status: 'unconfigured', detail: lastStorageError };
+    }
+    console.warn(
+      '[DB] Running in local file preview mode (data/ggap-db.json). Set SUPABASE_URL and SUPABASE_SECRET_KEY for permanent cloud persistence.'
+    );
+    return { ok: true, status: 'unconfigured', detail: 'Using local preview storage.' };
+  }
+
+  if (!cfg.validUrl) {
+    hydrationBlocked = true;
+    lastStorageError = 'SUPABASE_URL must be a valid https:// URL.';
+    console.error('[DB] CRITICAL:', lastStorageError);
+    return { ok: false, status: 'error', detail: lastStorageError };
+  }
+
+  if (cfg.usingPublicKeyInSecretSlot) {
+    hydrationBlocked = true;
+    lastStorageError = `${cfg.keySource} is set to a public/publishable key (${cfg.keyFormat}). Replace it with your secret key (sb_secret_... or legacy service_role).`;
+    if (lastLoggedHydrationError !== lastStorageError) {
+      lastLoggedHydrationError = lastStorageError;
+      console.warn('[DB] Supabase setup pending:', lastStorageError);
+    }
+    return { ok: false, status: 'error', detail: lastStorageError };
+  }
+
+  if (!cfg.secretKey) {
+    hydrationBlocked = true;
+    lastStorageError = 'SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) is missing.';
+    console.warn('[DB] Supabase setup pending:', lastStorageError);
+    return { ok: false, status: 'error', detail: lastStorageError };
+  }
+
+  const client = getSupabaseAdminClient();
+  if (!client) {
+    hydrationBlocked = true;
+    lastStorageError = 'Supabase admin client could not be initialized.';
+    return { ok: false, status: 'error', detail: lastStorageError };
+  }
+
+  const maxAttempts = 3;
+  let lastErr = 'Unknown error';
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const { data, error, status } = await client
+        .from('ggap_app_state')
+        .select('payload, updated_at')
+        .eq('id', 'primary')
+        .maybeSingle();
+
+      if (error) {
+        lastErr = formatSdkError(error, status);
+        if ((status === 429 || status >= 502) && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 500 * attempt));
+          continue;
+        }
+        hydrationBlocked = true;
+        hydratedFromRemote = false;
+        lastStorageError = lastErr;
+        if (lastLoggedHydrationError !== lastErr) {
+          lastLoggedHydrationError = lastErr;
+          console.warn(`[DB] Supabase setup pending: ${lastErr}`);
+        }
+        return { ok: false, status: 'error', detail: lastErr };
+      }
+
+      if (data?.payload) {
+        cachedState = normalizeState(data.payload as Partial<DatabaseState>);
+        lastConfirmedSnapshotJson = JSON.stringify(cachedState);
+        hydratedFromRemote = true;
+        hydrationBlocked = false;
+        lastHydratedAt = new Date().toISOString();
+        lastStorageError = null;
+        lastLoggedHydrationError = null;
+        console.log(
+          `[DB] Connected to Supabase PostgreSQL via SDK (${cfg.hostLabel}, ${cfg.keySource}/${cfg.keyFormat}). Loaded ${cachedState.businesses.length} businesses, ${cachedState.users.length} users, ${cachedState.customers.length} customers, ${cachedState.invoices.length} invoices.`
+        );
+        return {
+          ok: true,
+          status: 'hydrated',
+          detail: `Loaded live state from Supabase (${cachedState.businesses.length} businesses, ${cachedState.users.length} users).`,
+        };
+      }
+
+      // Remote table exists and has 0 rows — initialize cleanly with existing admin-only state
+      const initial = buildCleanAdminState();
+      const initialJson = JSON.stringify(initial);
+      await persistSnapshotToSupabase(initialJson, 1);
+      cachedState = initial;
+      hydratedFromRemote = true;
+      hydrationBlocked = false;
+      lastHydratedAt = new Date().toISOString();
+      lastStorageError = null;
+      console.log(
+        `[DB] Connected to Supabase PostgreSQL (${cfg.hostLabel}). Initialized empty production state with administrator account.`
+      );
+      return {
+        ok: true,
+        status: 'initialized_remote',
+        detail: 'Initialized new ggap_app_state record in Supabase.',
+      };
+    } catch (err) {
+      lastErr = (err as Error).name === 'AbortError'
+        ? 'Supabase connection timed out after 15 seconds'
+        : (err as Error).message;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 500 * attempt));
+        continue;
+      }
+    }
+  }
+
+  hydrationBlocked = true;
+  hydratedFromRemote = false;
+  lastStorageError = lastErr;
+  console.error('[DB] CRITICAL: Could not hydrate from Supabase; writes paused to prevent overwriting remote data:', lastErr);
+  return { ok: false, status: 'error', detail: lastErr };
+}
+
+export async function checkSupabaseHealth(): Promise<{
+  ok: boolean;
+  server: 'running';
+  storage: 'supabase' | 'local_ephemeral';
+  configured: boolean;
+  strictRequired: boolean;
+  connected: boolean;
+  database: {
+    status: 'ok' | 'unconfigured' | 'error';
+    latencyMs: number;
+    httpStatus?: number;
+    hasStateRecord?: boolean;
+  };
+  keySource: SupabaseKeySource;
+  keyFormat: SupabaseKeyFormat;
+  projectHost: string | null;
+  error: string | null;
+  time: string;
+}> {
+  const started = Date.now();
+  const cfg = getSupabaseConfig();
+  const strictRequired = isStrictSupabaseRequired();
+  const configured = isSupabaseConfigured();
+  const projectHost = cfg.hostLabel || null;
+
+  if (!configured) {
+    const errMsg = cfg.usingPublicKeyInSecretSlot
+      ? `${cfg.keySource} holds a public/publishable key (${cfg.keyFormat}). Set your secret key (sb_secret_... or legacy service_role).`
+      : cfg.url && !cfg.validUrl
+      ? 'SUPABASE_URL is not a valid https:// URL.'
+      : strictRequired
+      ? 'Supabase is not configured. Set SUPABASE_URL and SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY).'
+      : null;
+
+    return {
+      ok: !strictRequired && !cfg.usingPublicKeyInSecretSlot && !(cfg.url && !cfg.validUrl),
+      server: 'running',
+      storage: 'local_ephemeral',
+      configured: false,
+      strictRequired,
+      connected: false,
+      database: {
+        status: errMsg ? 'error' : 'unconfigured',
+        latencyMs: Date.now() - started,
+      },
+      keySource: cfg.keySource,
+      keyFormat: cfg.keyFormat,
+      projectHost,
+      error: errMsg,
+      time: new Date().toISOString(),
+    };
+  }
+
+  const client = getSupabaseAdminClient();
+  if (!client) {
+    return {
+      ok: false,
+      server: 'running',
+      storage: 'supabase',
+      configured: true,
+      strictRequired,
+      connected: false,
+      database: { status: 'error', latencyMs: Date.now() - started },
+      keySource: cfg.keySource,
+      keyFormat: cfg.keyFormat,
+      projectHost,
+      error: 'Could not initialize Supabase admin client.',
+      time: new Date().toISOString(),
+    };
+  }
+
+  try {
+    const { data, error, status } = await client
+      .from('ggap_app_state')
+      .select('id, updated_at')
+      .eq('id', 'primary')
+      .maybeSingle();
+
+    const latencyMs = Date.now() - started;
+    if (error) {
+      const errMsg = formatSdkError(error, status);
+      return {
+        ok: false,
+        server: 'running',
+        storage: 'supabase',
+        configured: true,
+        strictRequired,
+        connected: false,
+        database: { status: 'error', latencyMs, httpStatus: status },
+        keySource: cfg.keySource,
+        keyFormat: cfg.keyFormat,
+        projectHost,
+        error: errMsg,
+        time: new Date().toISOString(),
+      };
+    }
+
+    if (hydrationBlocked || !hydratedFromRemote) {
+      await hydrateFromSupabase({ force: true });
+    }
+
+    return {
+      ok: true,
+      server: 'running',
+      storage: 'supabase',
+      configured: true,
+      strictRequired,
+      connected: true,
+      database: {
+        status: 'ok',
+        latencyMs,
+        httpStatus: status,
+        hasStateRecord: Boolean(data?.id),
+      },
+      keySource: cfg.keySource,
+      keyFormat: cfg.keyFormat,
+      projectHost,
+      error: null,
+      time: new Date().toISOString(),
+    };
   } catch (err) {
-    console.warn('Supabase hydrate warning:', (err as Error).message);
+    return {
+      ok: false,
+      server: 'running',
+      storage: 'supabase',
+      configured: true,
+      strictRequired,
+      connected: false,
+      database: { status: 'error', latencyMs: Date.now() - started },
+      keySource: cfg.keySource,
+      keyFormat: cfg.keyFormat,
+      projectHost,
+      error: (err as Error).message || 'Supabase health check failed.',
+      time: new Date().toISOString(),
+    };
+  }
+}
+
+export async function verifySupabaseConnectivity(checkedBy = 'admin'): Promise<{
+  ok: boolean;
+  mode: 'supabase' | 'local_ephemeral';
+  latencyMs: number;
+  readOk: boolean;
+  writeOk: boolean;
+  readBackOk?: boolean;
+  cleanupOk?: boolean;
+  keySource: SupabaseKeySource;
+  keyFormat: SupabaseKeyFormat;
+  hasDatabaseUrl: boolean;
+  availableTables: string[];
+  detail: string;
+  counts?: {
+    businesses: number;
+    users: number;
+    customers: number;
+    invoices: number;
+    payments: number;
+    expenses: number;
+  };
+}> {
+  const started = Date.now();
+  const cfg = getSupabaseConfig();
+  const client = getSupabaseAdminClient();
+  if (!isSupabaseConfigured() || !client) {
+    return {
+      ok: false,
+      mode: 'local_ephemeral',
+      latencyMs: Date.now() - started,
+      readOk: false,
+      writeOk: false,
+      keySource: cfg.keySource,
+      keyFormat: cfg.keyFormat,
+      hasDatabaseUrl: cfg.hasDatabaseUrl,
+      availableTables: [],
+      detail: cfg.usingPublicKeyInSecretSlot
+        ? `${cfg.keySource} contains a public/publishable key (${cfg.keyFormat}). Set your secret key (sb_secret_... or legacy service_role).`
+        : cfg.url && !cfg.validUrl
+        ? 'SUPABASE_URL is not a valid https:// URL.'
+        : 'Supabase environment variables (SUPABASE_URL and SUPABASE_SECRET_KEY) are not configured.',
+    };
+  }
+
+  let availableTables: string[] = [];
+  try {
+    // 0. Inspect exposed public tables via PostgREST OpenAPI metadata (table names only)
+    const specHeaders: Record<string, string> = {
+      apikey: cfg.secretKey,
+      Accept: 'application/openapi+json',
+      ...(cfg.secretKey.startsWith('sb_secret_')
+        ? {}
+        : { Authorization: `Bearer ${cfg.secretKey}` }),
+    };
+    const specRes = await fetchWithTimeout(`${cfg.url}/rest/v1/`, { headers: specHeaders }, 8_000);
+    if (specRes.ok) {
+      const spec = (await specRes.json()) as { paths?: Record<string, unknown> };
+      availableTables = Object.keys(spec.paths || {})
+        .filter((p) => p.startsWith('/') && p.length > 1 && !p.startsWith('/rpc/'))
+        .map((p) => p.slice(1))
+        .sort();
+    }
+
+    // 1. Live READ check on ggap_app_state via official SDK
+    const readRes = await client
+      .from('ggap_app_state')
+      .select('id, updated_at')
+      .eq('id', 'primary')
+      .maybeSingle();
+
+    if (readRes.error) {
+      return {
+        ok: false,
+        mode: 'supabase',
+        latencyMs: Date.now() - started,
+        readOk: false,
+        writeOk: false,
+        keySource: cfg.keySource,
+        keyFormat: cfg.keyFormat,
+        hasDatabaseUrl: cfg.hasDatabaseUrl,
+        availableTables,
+        detail: `Read check failed: ${formatSdkError(readRes.error, readRes.status)}`,
+      };
+    }
+
+    // If read now succeeds while hydration was blocked, immediately hydrate & unlock writes
+    if (hydrationBlocked || !hydratedFromRemote) {
+      await hydrateFromSupabase({ force: true });
+    }
+
+    // 2. Live WRITE -> READ-BACK -> DELETE cleanup test on ggap_health_checks (never touches business records)
+    const testId = `verify-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const insertRes = await client.from('ggap_health_checks').insert({
+      id: testId,
+      checked_at: new Date().toISOString(),
+      checked_by: String(checkedBy || 'admin').slice(0, 80),
+    });
+
+    const db = getDb();
+    const counts = {
+      businesses: db.businesses.length,
+      users: db.users.length,
+      customers: db.customers.length,
+      invoices: db.invoices.length,
+      payments: db.payments.length,
+      expenses: db.expenses.length,
+    };
+
+    if (insertRes.error) {
+      return {
+        ok: false,
+        mode: 'supabase',
+        latencyMs: Date.now() - started,
+        readOk: true,
+        writeOk: false,
+        readBackOk: false,
+        cleanupOk: false,
+        keySource: cfg.keySource,
+        keyFormat: cfg.keyFormat,
+        hasDatabaseUrl: cfg.hasDatabaseUrl,
+        availableTables,
+        detail: `Read succeeded, but test insert failed: ${formatSdkError(insertRes.error, insertRes.status)}`,
+        counts,
+      };
+    }
+
+    const readBackRes = await client
+      .from('ggap_health_checks')
+      .select('id, checked_at')
+      .eq('id', testId)
+      .maybeSingle();
+    const readBackOk = Boolean(!readBackRes.error && readBackRes.data?.id === testId);
+
+    const deleteRes = await client.from('ggap_health_checks').delete().eq('id', testId);
+    const cleanupOk = !deleteRes.error;
+
+    return {
+      ok: readBackOk && cleanupOk,
+      mode: 'supabase',
+      latencyMs: Date.now() - started,
+      readOk: true,
+      writeOk: true,
+      readBackOk,
+      cleanupOk,
+      keySource: cfg.keySource,
+      keyFormat: cfg.keyFormat,
+      hasDatabaseUrl: cfg.hasDatabaseUrl,
+      availableTables,
+      detail: `Supabase PostgreSQL (${cfg.hostLabel}) verified via official SDK: read, insert, read-back, and cleanup succeeded in ${Date.now() - started}ms.`,
+      counts,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      mode: 'supabase',
+      latencyMs: Date.now() - started,
+      readOk: false,
+      writeOk: false,
+      keySource: cfg.keySource,
+      keyFormat: cfg.keyFormat,
+      hasDatabaseUrl: cfg.hasDatabaseUrl,
+      availableTables,
+      detail: `Connectivity error: ${(err as Error).message}`,
+    };
   }
 }
 
 export function getDb(): DatabaseState {
   if (cachedState) return cachedState;
-  try {
-    if (fs.existsSync(DB_PATH)) {
-      const raw = fs.readFileSync(DB_PATH, 'utf8');
-      cachedState = normalizeState(JSON.parse(raw) as Partial<DatabaseState>);
-      return cachedState;
+  if (!isSupabaseConfigured()) {
+    try {
+      if (fs.existsSync(DB_PATH)) {
+        const raw = fs.readFileSync(DB_PATH, 'utf8');
+        cachedState = normalizeState(JSON.parse(raw) as Partial<DatabaseState>);
+        lastConfirmedSnapshotJson = JSON.stringify(cachedState);
+        return cachedState;
+      }
+    } catch {
+      // Fallback to clean admin-only state if local preview file is corrupted
     }
-  } catch {
-    // Fallback to fresh seed if file corrupted
   }
-  const seed = createInitialState();
-  cachedState = normalizeState({
-    settings: seed.settings,
-    users: seed.users.filter((u) => u.role === 'ceo'),
-    rolePermissions: getDefaultRolePermissions(),
-  });
-  saveDb(cachedState);
+  cachedState = buildCleanAdminState();
+  lastConfirmedSnapshotJson = JSON.stringify(cachedState);
+  if (!isSupabaseConfigured() && !isStrictSupabaseRequired()) {
+    writeLocalJsonAtomic(cachedState);
+  }
   return cachedState;
 }
 
 export function saveDb(state: DatabaseState): void {
-  cachedState = state;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  const ctx = saveContextStore.getStore();
+
+  if (hydrationBlocked) {
+    const errMsg =
+      lastStorageError ||
+      'Supabase failed to load on startup. Writes are blocked to protect existing production data.';
+    rollbackToLastConfirmed();
+    const failed = Promise.reject(new Error(errMsg));
+    if (ctx) {
+      ctx.promises.push(failed);
+    } else {
+      failed.catch((e) => console.error('[DB] Blocked background write:', (e as Error).message));
+    }
+    return;
   }
-  fs.writeFileSync(DB_PATH, JSON.stringify(state, null, 2), 'utf8');
-  syncToSupabase(state);
+
+  if (isStrictSupabaseRequired() && !isSupabaseConfigured()) {
+    const errMsg =
+      'Permanent Supabase database is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Render environment variables.';
+    lastStorageError = errMsg;
+    rollbackToLastConfirmed();
+    const failed = Promise.reject(new Error(errMsg));
+    if (ctx) {
+      ctx.promises.push(failed);
+    } else {
+      failed.catch((e) => console.error('[DB] Unconfigured write rejected:', (e as Error).message));
+    }
+    return;
+  }
+
+  cachedState = state;
+  const snapshotJson = JSON.stringify(state);
+
+  if (isSupabaseConfigured()) {
+    const nextVersion = currentStateVersion + 1;
+    const commitPromise = writeQueue
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          await persistSnapshotToSupabase(snapshotJson, nextVersion);
+        } catch (err) {
+          const msg = (err as Error).message || 'Supabase write failed';
+          lastStorageError = msg;
+          console.error('[DB] Supabase commit failed — rolling back in-memory state:', msg);
+          rollbackToLastConfirmed();
+          throw new Error(msg);
+        }
+      });
+    writeQueue = commitPromise.catch(() => undefined);
+
+    if (ctx) {
+      ctx.promises.push(commitPromise);
+    } else {
+      commitPromise.catch(() => undefined);
+    }
+    return;
+  }
+
+  // Local offline preview fallback (never relied on in Render when Supabase is configured)
+  try {
+    writeLocalJsonAtomic(state);
+    lastConfirmedSnapshotJson = snapshotJson;
+    lastSavedAt = new Date().toISOString();
+    lastStorageError = null;
+  } catch (err) {
+    const msg = `Local storage write failed: ${(err as Error).message}`;
+    lastStorageError = msg;
+    rollbackToLastConfirmed();
+    const failed = Promise.reject(new Error(msg));
+    if (ctx) {
+      ctx.promises.push(failed);
+    } else {
+      failed.catch(() => undefined);
+    }
+  }
 }
 
 export function appendAudit(

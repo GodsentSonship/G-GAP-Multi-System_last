@@ -1,11 +1,26 @@
 -- G'GAP Multi-System PostgreSQL Schema (compatible with Supabase & Neon PostgreSQL)
--- Run this in Supabase SQL Editor or Neon console to provision relational tables.
+-- RECOMMENDED: Run supabase/migrations/001_complete_schema_and_rls.sql in Supabase SQL Editor
+-- for the full 40-table schema, indexes, foreign keys, and strict Row Level Security policies.
 
-CREATE TABLE IF NOT EXISTS ggap_app_state (
+CREATE TABLE IF NOT EXISTS public.ggap_app_state (
   id TEXT PRIMARY KEY DEFAULT 'primary',
   payload JSONB NOT NULL,
+  version BIGINT NOT NULL DEFAULT 1,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.ggap_app_state ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE public.ggap_app_state ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.ggap_app_state FROM anon, authenticated;
+
+CREATE TABLE IF NOT EXISTS public.ggap_health_checks (
+  id TEXT PRIMARY KEY DEFAULT 'ping',
+  checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  checked_by TEXT NOT NULL DEFAULT 'system'
+);
+
+ALTER TABLE public.ggap_health_checks ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.ggap_health_checks FROM anon, authenticated;
 
 CREATE TABLE IF NOT EXISTS businesses (
   id TEXT PRIMARY KEY,

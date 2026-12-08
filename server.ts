@@ -5,14 +5,21 @@ import path from 'node:path';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
   appendAudit,
+  awaitRequestSave,
+  checkSupabaseHealth,
   getDb,
   getDefaultRolePermissions,
   getStandardFormSections,
+  getStorageStatus,
+  hasPendingRequestSave,
   hashPassword,
   hydrateFromSupabase,
+  isHydrationBlocked,
+  runWithSaveContext,
   sanitizeUser,
   saveDb,
   verifyPassword,
+  verifySupabaseConnectivity,
 } from './server/store.ts';
 import type { DatabaseState } from './server/store.ts';
 import type {
@@ -52,6 +59,11 @@ function sanitizeRichHtml(raw: unknown): string {
 const PORT = Number(process.env.PORT || 3000);
 const SESSION_SECRET =
   process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+if (process.env.NODE_ENV === 'production' && !process.env.SESSION_SECRET) {
+  console.warn(
+    '[AUTH] WARNING: SESSION_SECRET is not set. Login sessions will reset whenever the server restarts. Set SESSION_SECRET in Render environment variables.'
+  );
+}
 const COOKIE_NAME = 'ggap_session';
 
 interface ResetCodeEntry {
@@ -1456,6 +1468,42 @@ async function startServer() {
     return defaultJsonParser(req, res, next);
   });
 
+  // Self-heal Supabase hydration if a transient failure happened during cold start
+  app.use('/api', async (req, _res, next) => {
+    if (isHydrationBlocked() && req.path !== '/health') {
+      await hydrateFromSupabase();
+    }
+    next();
+  });
+
+  // Durable persistence middleware: await Supabase PostgreSQL commit before returning 2xx on every mutating route
+  app.use('/api', (_req, res, next) => {
+    runWithSaveContext(() => {
+      let flushed = false;
+      const origJson = res.json.bind(res);
+      res.json = ((body: unknown) => {
+        if (flushed || !hasPendingRequestSave() || res.statusCode >= 400) {
+          return origJson(body);
+        }
+        flushed = true;
+        void awaitRequestSave().then((result) => {
+          if (res.headersSent) return;
+          if (!result.ok) {
+            const cleanErr = result.error.replace(/\.+$/, '');
+            res.status(503);
+            origJson({
+              error: `Database save failed: ${cleanErr}. Your change was not saved. Please try again.`,
+            });
+            return;
+          }
+          origJson(body);
+        });
+        return res;
+      }) as typeof res.json;
+      next();
+    });
+  });
+
   function sanitizePassportPhoto(raw: unknown): string | undefined {
     const s = String(raw || '').trim();
     if (!s) return undefined;
@@ -1521,9 +1569,28 @@ async function startServer() {
     });
   });
 
-  // Health check
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, time: new Date().toISOString() });
+  // Health check — performs a safe, read-only Supabase connectivity check (no credentials exposed)
+  app.get('/api/health', async (_req, res) => {
+    const health = await checkSupabaseHealth();
+    res.status(health.ok ? 200 : 503).json(health);
+  });
+
+  // CEO / Administrator database status & live read/write verification endpoints
+  app.get('/api/workspace/system/db-status', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser?.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can inspect database status.' });
+      return;
+    }
+    res.json(getStorageStatus());
+  });
+
+  app.post('/api/workspace/system/db-verify', requireAuth, async (req: AuthedRequest, res) => {
+    if (req.authUser?.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can run database verification.' });
+      return;
+    }
+    const result = await verifySupabaseConnectivity(req.authUser.email);
+    res.status(result.ok ? 200 : 503).json(result);
   });
 
   function normalizeExpiryDate(raw: unknown): string | undefined {

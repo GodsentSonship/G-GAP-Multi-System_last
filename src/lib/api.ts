@@ -134,18 +134,30 @@ export function setStoredToken(token: string | null | undefined): void {
   memoryToken = token || null;
 }
 
+const API_BASE_URL = String(
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const token = getStoredToken();
-  const res = await fetch(url, {
-    credentials: 'include',
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'fetch',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options?.headers || {}),
-    },
-  });
+  const fullUrl = API_BASE_URL && url.startsWith('/') ? `${API_BASE_URL}${url}` : url;
+  let res: Response;
+  try {
+    res = await fetch(fullUrl, {
+      credentials: 'include',
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'fetch',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options?.headers || {}),
+      },
+    });
+  } catch {
+    throw new Error('Could not reach the server. Please check your internet connection and try again.');
+  }
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
     setStoredToken(null);
