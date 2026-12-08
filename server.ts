@@ -5660,13 +5660,45 @@ async function startServer() {
       biz.smsSettings.apiKey &&
       cust?.phone
     ) {
-      const balNow = Math.max(0, total - initPayAmt);
+      const balNow = Math.max(0, Math.round((total - initPayAmt) * 100) / 100);
+      const otherUnpaid = (db.invoices || []).filter(
+        (other) =>
+          other.id !== inv.id &&
+          other.businessId === inv.businessId &&
+          other.customerId === inv.customerId &&
+          other.status !== 'draft' &&
+          Number(other.total || 0) - Number(other.paidAmount || 0) > 0.01
+      );
+      const prevDebt =
+        Math.round(
+          otherUnpaid.reduce(
+            (sum, other) => sum + Math.max(0, Number(other.total || 0) - Number(other.paidAmount || 0)),
+            0
+          ) * 100
+        ) / 100;
+      const totalDebt = Math.round((prevDebt + balNow) * 100) / 100;
+      const prevNums = otherUnpaid.map((o) => o.invoiceNumber);
+      const prevList =
+        prevNums.length > 4
+          ? `${prevNums.slice(0, 4).join(', ')} +${prevNums.length - 4} more`
+          : prevNums.join(', ');
       const baseUrl = getPaymentBaseUrl(biz, req);
+      const payUrl = `${baseUrl}/pay/${encodeURIComponent(inv.id)}`;
       const custName = String(cust.name || inv.customerName || 'Customer').trim();
-      const smsMsg =
-        balNow > 0.01
-          ? `${custName}, your order (${inv.invoiceNumber}) at ${biz.name} has been created. Total: ${biz.currency} ${total.toFixed(2)}, Balance: ${biz.currency} ${balNow.toFixed(2)}. Pay here: ${baseUrl}/pay/${encodeURIComponent(inv.id)}`
-          : `${custName}, thank you! Your order (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is confirmed and paid in full.`;
+      let smsMsg: string;
+      if (prevDebt > 0.01 && balNow > 0.01) {
+        smsMsg = `${custName}, your new invoice (${inv.invoiceNumber}) at ${biz.name} is ${biz.currency} ${total.toFixed(2)} (balance: ${biz.currency} ${balNow.toFixed(2)}). You also have an unpaid previous debt of ${biz.currency} ${prevDebt.toFixed(2)} (${prevList}). Total debt now: ${biz.currency} ${totalDebt.toFixed(2)}. Kindly pay both your old and new balances. Pay here: ${payUrl}`;
+      } else if (prevDebt > 0.01) {
+        const oldestUnpaid = otherUnpaid[otherUnpaid.length - 1];
+        const oldPayUrl = oldestUnpaid
+          ? ` Pay here: ${baseUrl}/pay/${encodeURIComponent(oldestUnpaid.id)}`
+          : '';
+        smsMsg = `${custName}, thank you! Your new invoice (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is paid in full. Reminder: you still have an unpaid previous debt of ${biz.currency} ${prevDebt.toFixed(2)} (${prevList}). Kindly pay your old balance.${oldPayUrl}`;
+      } else if (balNow > 0.01) {
+        smsMsg = `${custName}, your order (${inv.invoiceNumber}) at ${biz.name} has been created. Total: ${biz.currency} ${total.toFixed(2)}, Balance: ${biz.currency} ${balNow.toFixed(2)}. Pay here: ${payUrl}`;
+      } else {
+        smsMsg = `${custName}, thank you! Your order (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is confirmed and paid in full.`;
+      }
       void sendSmsViaGateway(biz, cust.phone, smsMsg);
     }
 
@@ -10820,35 +10852,75 @@ async function dispatchDailyDebtorSmsForBusiness(
   let skippedAlreadySent = 0;
   let skippedNoPhone = 0;
 
+  // Group unpaid invoices per customer so each debtor gets one consolidated SMS
+  const byCustomer = new Map<string, typeof unpaidInvoices>();
   for (const inv of unpaidInvoices) {
-    if (!force && inv.lastDebtorSmsDate === today) {
+    const key = inv.customerId || `name:${String(inv.customerName || '').trim().toLowerCase()}`;
+    const list = byCustomer.get(key) || [];
+    list.push(inv);
+    byCustomer.set(key, list);
+  }
+
+  for (const custInvs of byCustomer.values()) {
+    const unsent = force ? custInvs : custInvs.filter((inv) => inv.lastDebtorSmsDate !== today);
+    if (unsent.length === 0) {
       skippedAlreadySent += 1;
       continue;
     }
-    const cust = (db.customers || []).find((c) => c.id === inv.customerId && c.businessId === biz.id);
+    const primaryInv = custInvs[0];
+    const cust = (db.customers || []).find(
+      (c) => c.id === primaryInv.customerId && c.businessId === biz.id
+    );
     const phone = String(cust?.phone || '').trim();
     if (!phone) {
       skippedNoPhone += 1;
       continue;
     }
-    const dueAmt = Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100;
-    const payLink = `${baseUrl}/pay/${encodeURIComponent(inv.id)}`;
-    const custName = String(cust?.name || inv.customerName || 'Customer').trim();
-    const message = `${custName}, friendly reminder from ${biz.name}: you have a balance of ${biz.currency} ${dueAmt.toFixed(2)} on invoice ${inv.invoiceNumber}. Please pay here: ${payLink}`;
+
+    const totalOwed =
+      Math.round(
+        custInvs.reduce(
+          (sum, inv) => sum + Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)),
+          0
+        ) * 100
+      ) / 100;
+    const sortedByDate = [...custInvs].sort((a, b) =>
+      String(a.issueDate || '').localeCompare(String(b.issueDate || ''))
+    );
+    const latestInv = sortedByDate[sortedByDate.length - 1];
+    const latestDue =
+      Math.round(Math.max(0, Number(latestInv.total || 0) - Number(latestInv.paidAmount || 0)) * 100) /
+      100;
+    const oldDue = Math.round(Math.max(0, totalOwed - latestDue) * 100) / 100;
+    const payLink = `${baseUrl}/pay/${encodeURIComponent(latestInv.id)}`;
+    const custName = String(cust?.name || primaryInv.customerName || 'Customer').trim();
+
+    let message: string;
+    if (custInvs.length === 1) {
+      message = `${custName}, friendly reminder from ${biz.name}: you have a balance of ${biz.currency} ${totalOwed.toFixed(2)} on invoice ${latestInv.invoiceNumber}. Please pay here: ${payLink}`;
+    } else {
+      const nums = sortedByDate.map((i) => i.invoiceNumber);
+      const invList =
+        nums.length > 4 ? `${nums.slice(0, 4).join(', ')} +${nums.length - 4} more` : nums.join(', ');
+      message = `${custName}, friendly reminder from ${biz.name}: you have ${custInvs.length} unpaid invoices (${invList}) totaling ${biz.currency} ${totalOwed.toFixed(2)} (old debt: ${biz.currency} ${oldDue.toFixed(2)}, new ${latestInv.invoiceNumber}: ${biz.currency} ${latestDue.toFixed(2)}). Kindly pay both your old and new balances. Pay here: ${payLink}`;
+    }
 
     const result = await sendSmsViaGateway(biz, phone, message);
     if (result.ok) {
-      inv.lastDebtorSmsDate = today;
+      for (const inv of custInvs) {
+        inv.lastDebtorSmsDate = today;
+      }
       sent += 1;
     } else {
       failed += 1;
     }
   }
 
+  const totalDebtors = byCustomer.size;
   const summary =
-    unpaidInvoices.length === 0
-      ? 'No unpaid debtor invoices today'
-      : `Sent ${sent}/${unpaidInvoices.length} · Skipped ${skippedAlreadySent} already sent${skippedNoPhone > 0 ? ` · ${skippedNoPhone} no phone` : ''}${failed > 0 ? ` · ${failed} failed` : ''}`;
+    totalDebtors === 0
+      ? 'No unpaid debtors today'
+      : `Sent ${sent}/${totalDebtors} debtor(s) · Skipped ${skippedAlreadySent} already sent${skippedNoPhone > 0 ? ` · ${skippedNoPhone} no phone` : ''}${failed > 0 ? ` · ${failed} failed` : ''}`;
 
   if (biz.smsSettings) {
     biz.smsSettings.lastDailyDebtorSmsDate = today;

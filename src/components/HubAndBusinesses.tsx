@@ -1204,8 +1204,35 @@ export function BusinessDetailPage({
   const moneyAccounts = (workspace?.moneyAccounts || []).filter((m) => m.businessId === biz.id);
   const loans = (workspace?.businessLoans || []).filter((l) => l.businessId === biz.id);
 
-  const debtors = invoices.filter((i) => i.total - i.paidAmount > 0.01);
+  const debtors = invoices.filter((i) => i.status !== 'draft' && i.total - i.paidAmount > 0.01);
   const owed = debtors.reduce((s, i) => s + (i.total - i.paidAmount), 0);
+  const groupedDebtors = Array.from(
+    debtors
+      .reduce((map, inv) => {
+        const key = inv.customerId || `name:${inv.customerName.trim().toLowerCase()}`;
+        const bal = Math.round((inv.total - inv.paidAmount) * 100) / 100;
+        const existing = map.get(key);
+        if (!existing) {
+          map.set(key, {
+            key,
+            customerId: inv.customerId,
+            customerName: inv.customerName,
+            invoiceNumbers: [inv.invoiceNumber],
+            oldestDueDate: inv.dueDate,
+            latestInvoiceId: inv.id,
+            totalOwed: bal,
+          });
+        } else {
+          existing.invoiceNumbers.push(inv.invoiceNumber);
+          existing.totalOwed = Math.round((existing.totalOwed + bal) * 100) / 100;
+          if (inv.dueDate && (!existing.oldestDueDate || inv.dueDate < existing.oldestDueDate)) {
+            existing.oldestDueDate = inv.dueDate;
+          }
+        }
+        return map;
+      }, new Map<string, { key: string; customerId: string; customerName: string; invoiceNumbers: string[]; oldestDueDate: string; latestInvoiceId: string; totalOwed: number }>())
+      .values()
+  ).sort((a, b) => b.totalOwed - a.totalOwed);
 
   const monthInvoices = invoices.filter((i) => i.issueDate?.startsWith(currentMonth));
   const monthPayments = payments.filter((p) => p.paymentDate?.startsWith(currentMonth));
@@ -1699,20 +1726,35 @@ export function BusinessDetailPage({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {debtors.length === 0 ? (
+                    {groupedDebtors.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
                           Nobody owes this business right now.
                         </td>
                       </tr>
                     ) : (
-                      (isCeo ? debtors.slice(0, 5) : debtors).map((d) => (
-                        <tr key={d.id} className="hover:bg-muted/30">
-                          <td className="px-4 py-2.5 font-mono text-primary font-medium">{d.invoiceNumber}</td>
-                          <td className="px-4 py-2.5">{d.customerName}</td>
-                          <td className="px-4 py-2.5 text-muted-foreground">{d.dueDate}</td>
+                      (isCeo ? groupedDebtors.slice(0, 5) : groupedDebtors).map((d) => (
+                        <tr
+                          key={d.key}
+                          onClick={() => navigate(`/sales/invoices/${d.latestInvoiceId}`)}
+                          className="hover:bg-muted/30 cursor-pointer"
+                        >
+                          <td className="px-4 py-2.5 font-mono text-xs text-primary font-medium">
+                            {d.invoiceNumbers.length === 1 ? (
+                              d.invoiceNumbers[0]
+                            ) : (
+                              <div>
+                                <span>{d.invoiceNumbers.length} invoices</span>
+                                <div className="text-[11px] font-normal text-muted-foreground truncate max-w-[180px]">
+                                  {d.invoiceNumbers.join(', ')}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 font-medium">{d.customerName}</td>
+                          <td className="px-4 py-2.5 text-muted-foreground">{d.oldestDueDate}</td>
                           <td className="px-4 py-2.5 text-right font-semibold text-destructive tabular-nums">
-                            {formatMoney(d.total - d.paidAmount, biz.currency)}
+                            {formatMoney(d.totalOwed, biz.currency)}
                           </td>
                         </tr>
                       ))

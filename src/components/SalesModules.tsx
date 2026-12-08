@@ -5216,10 +5216,31 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   const payOrigin =
     activeBusiness?.paymentSettings?.paymentLinkBaseUrl?.replace(/\/+$/, '') || window.location.origin;
   const payLink = `${payOrigin}/pay/${inv.id}`;
-  const waReminder = whatsappUrl(
-    cust?.phone,
-    `${inv.customerName}, your order (${inv.invoiceNumber}) at ${activeBusiness?.name} has a balance of ${formatMoney(balance, currency)}. Pay here: ${payLink}`
+  const otherUnpaidInvoices = (workspace?.invoices || []).filter(
+    (other) =>
+      other.id !== inv.id &&
+      other.businessId === inv.businessId &&
+      other.customerId === inv.customerId &&
+      other.status !== 'draft' &&
+      other.total - other.paidAmount > 0.01
   );
+  const previousDebtTotal =
+    Math.round(
+      otherUnpaidInvoices.reduce((s, o) => s + Math.max(0, o.total - o.paidAmount), 0) * 100
+    ) / 100;
+  const combinedDebtTotal = Math.round((previousDebtTotal + balance) * 100) / 100;
+  const prevInvNums = otherUnpaidInvoices.map((o) => o.invoiceNumber);
+  const prevInvList =
+    prevInvNums.length > 4
+      ? `${prevInvNums.slice(0, 4).join(', ')} +${prevInvNums.length - 4} more`
+      : prevInvNums.join(', ');
+  const invoiceReminderMessage =
+    previousDebtTotal > 0.01 && balance > 0.01
+      ? `${inv.customerName}, your new invoice (${inv.invoiceNumber}) at ${activeBusiness?.name} is ${formatMoney(inv.total, currency)} (balance: ${formatMoney(balance, currency)}). You also have an unpaid previous debt of ${formatMoney(previousDebtTotal, currency)} (${prevInvList}). Total debt now: ${formatMoney(combinedDebtTotal, currency)}. Kindly pay both your old and new balances. Pay here: ${payLink}`
+      : previousDebtTotal > 0.01
+      ? `${inv.customerName}, thank you! Invoice ${inv.invoiceNumber} at ${activeBusiness?.name} is paid in full. Reminder: you still have an unpaid previous debt of ${formatMoney(previousDebtTotal, currency)} (${prevInvList}). Kindly pay your old balance.`
+      : `${inv.customerName}, your order (${inv.invoiceNumber}) at ${activeBusiness?.name} has a balance of ${formatMoney(balance, currency)}. Pay here: ${payLink}`;
+  const waReminder = whatsappUrl(cust?.phone, invoiceReminderMessage);
   const discountTotal = inv.discountTotal ?? inv.lines.reduce((s, l) => s + (l.discount || 0), 0);
 
   async function recordPay(e: React.FormEvent) {
@@ -5372,7 +5393,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
                     .sendBusinessSms(activeBusiness.id, {
                       phone: cust.phone,
                       kind: 'invoice',
-                      message: `Hello ${inv.customerName}, invoice ${inv.invoiceNumber} (${formatMoney(balance, currency)}) from ${activeBusiness.name}. Pay easily: ${payLink}`,
+                      message: invoiceReminderMessage,
                     })
                     .then((res) => toast(res.detail))
                     .catch((err) => toast((err as Error).message, 'error'));
@@ -5955,6 +5976,7 @@ export function DebtorsPage() {
   const canBulkSms = user?.role === 'ceo' || user?.role === 'business_manager';
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [sendingBulk, setSendingBulk] = useState(false);
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
   const [bucket, setBucket] = useState<'all' | 'current' | '31_60' | '61_90' | '90_plus'>('all');
   const bizId = activeBusiness?.id || '';
@@ -5965,7 +5987,7 @@ export function DebtorsPage() {
   const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
   const allUnpaid = useMemo(() => {
     return (workspace?.invoices || [])
-      .filter((i) => i.businessId === bizId && i.status !== 'draft' && i.total - i.paidAmount > 0)
+      .filter((i) => i.businessId === bizId && i.status !== 'draft' && i.total - i.paidAmount > 0.01)
       .map((inv) => {
         const dueAmt = Math.round((inv.total - inv.paidAmount) * 100) / 100;
         const dueMs = new Date(`${inv.dueDate}T00:00:00`).getTime();
@@ -5991,24 +6013,98 @@ export function DebtorsPage() {
   const customerOwedMap = useMemo(() => {
     const m = new Map<string, number>();
     for (const row of allUnpaid) {
-      m.set(row.inv.customerId, (m.get(row.inv.customerId) || 0) + row.dueAmt);
+      const key = row.inv.customerId || `name:${row.inv.customerName.trim().toLowerCase()}`;
+      m.set(key, Math.round(((m.get(key) || 0) + row.dueAmt) * 100) / 100);
     }
     return m;
   }, [allUnpaid]);
 
-  const filtered = useMemo(() => {
+  const groupedDebtors = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allUnpaid
-      .filter((r) => bucket === 'all' || r.ageBucket === bucket)
-      .filter((r) => !q || `${r.inv.invoiceNumber} ${r.inv.customerName}`.toLowerCase().includes(q))
-      .sort((a, b) => b.daysPastDue - a.daysPastDue);
+    const bucketRows = allUnpaid.filter((r) => bucket === 'all' || r.ageBucket === bucket);
+    const map = new Map<
+      string,
+      {
+        key: string;
+        customerId: string;
+        customerName: string;
+        rows: typeof allUnpaid;
+        totalOwed: number;
+        totalInvoiced: number;
+        totalPaid: number;
+        maxDaysPastDue: number;
+        oldestDueDate: string;
+        latestRow: (typeof allUnpaid)[number];
+      }
+    >();
+
+    for (const row of bucketRows) {
+      const key = row.inv.customerId || `name:${row.inv.customerName.trim().toLowerCase()}`;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, {
+          key,
+          customerId: row.inv.customerId,
+          customerName: row.inv.customerName,
+          rows: [row],
+          totalOwed: row.dueAmt,
+          totalInvoiced: row.inv.total,
+          totalPaid: row.inv.paidAmount,
+          maxDaysPastDue: row.daysPastDue,
+          oldestDueDate: row.inv.dueDate,
+          latestRow: row,
+        });
+      } else {
+        existing.rows.push(row);
+        existing.totalOwed = Math.round((existing.totalOwed + row.dueAmt) * 100) / 100;
+        existing.totalInvoiced = Math.round((existing.totalInvoiced + row.inv.total) * 100) / 100;
+        existing.totalPaid = Math.round((existing.totalPaid + row.inv.paidAmount) * 100) / 100;
+        if (row.daysPastDue > existing.maxDaysPastDue) existing.maxDaysPastDue = row.daysPastDue;
+        if (row.inv.dueDate && (!existing.oldestDueDate || row.inv.dueDate < existing.oldestDueDate)) {
+          existing.oldestDueDate = row.inv.dueDate;
+        }
+        const curDate = `${row.inv.issueDate || ''}|${row.inv.invoiceNumber}`;
+        const prevDate = `${existing.latestRow.inv.issueDate || ''}|${existing.latestRow.inv.invoiceNumber}`;
+        if (curDate >= prevDate) existing.latestRow = row;
+      }
+    }
+
+    return Array.from(map.values())
+      .map((g) => ({
+        ...g,
+        rows: [...g.rows].sort((a, b) =>
+          `${a.inv.issueDate || ''}|${a.inv.invoiceNumber}`.localeCompare(
+            `${b.inv.issueDate || ''}|${b.inv.invoiceNumber}`
+          )
+        ),
+      }))
+      .filter((g) => {
+        if (!q) return true;
+        const haystack = `${g.customerName} ${g.rows.map((r) => r.inv.invoiceNumber).join(' ')}`.toLowerCase();
+        return haystack.includes(q);
+      })
+      .sort((a, b) => b.maxDaysPastDue - a.maxDaysPastDue || b.totalOwed - a.totalOwed);
   }, [allUnpaid, bucket, search]);
 
-  async function sendSmsReminder(inv: Invoice, phone: string, dueAmt: number) {
+  function buildConsolidatedReminderMsg(group: (typeof groupedDebtors)[number]) {
+    const bizName = activeBusiness?.name || 'our office';
+    const latest = group.latestRow;
+    const payLink = `${payOrigin}/pay/${encodeURIComponent(latest.inv.id)}`;
+    if (group.rows.length === 1) {
+      return `${group.customerName}, friendly reminder from ${bizName}: you have a balance of ${formatMoney(group.totalOwed, currency)} on invoice ${latest.inv.invoiceNumber}. Please pay here: ${payLink}`;
+    }
+    const nums = group.rows.map((r) => r.inv.invoiceNumber);
+    const invList =
+      nums.length > 4 ? `${nums.slice(0, 4).join(', ')} +${nums.length - 4} more` : nums.join(', ');
+    const oldDebt = Math.round(Math.max(0, group.totalOwed - latest.dueAmt) * 100) / 100;
+    return `${group.customerName}, friendly reminder from ${bizName}: you have ${group.rows.length} unpaid invoices (${invList}) totaling ${formatMoney(group.totalOwed, currency)} (old debt: ${formatMoney(oldDebt, currency)}, new ${latest.inv.invoiceNumber}: ${formatMoney(latest.dueAmt, currency)}). Kindly pay both your old and new balances. Pay here: ${payLink}`;
+  }
+
+  async function sendGroupSmsReminder(group: (typeof groupedDebtors)[number], phone: string) {
     if (!activeBusiness) return;
-    setSendingId(inv.id);
+    setSendingId(group.key);
     try {
-      const msg = `${inv.customerName}, friendly reminder from ${activeBusiness.name}: you have a balance of ${formatMoney(dueAmt, currency)} on invoice ${inv.invoiceNumber}. Please pay here: ${payOrigin}/pay/${encodeURIComponent(inv.id)}`;
+      const msg = buildConsolidatedReminderMsg(group);
       const res = await api.sendBusinessSms(activeBusiness.id, {
         phone,
         message: msg,
@@ -6050,7 +6146,7 @@ export function DebtorsPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Debtors &amp; Receivables Aging</h1>
           <p className="text-sm text-muted-foreground">
-            Track unpaid invoices by aging bracket, monitor debt limits, and send payment link reminders.
+            Consolidated unpaid balances per customer — new unpaid invoices automatically add to a customer&apos;s existing debt.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -6070,16 +6166,16 @@ export function DebtorsPage() {
             onClick={() =>
               exportCsv(
                 'debtors-aging',
-                ['Invoice', 'Customer', 'Issue Date', 'Due Date', 'Days Overdue', 'Total', 'Paid', 'Balance'],
-                filtered.map((r) => [
-                  r.inv.invoiceNumber,
-                  r.inv.customerName,
-                  r.inv.issueDate,
-                  r.inv.dueDate,
-                  Math.max(0, r.daysPastDue),
-                  r.inv.total,
-                  r.inv.paidAmount,
-                  r.dueAmt,
+                ['Customer', 'Invoice Count', 'Invoices', 'Oldest Due Date', 'Max Days Overdue', 'Total Invoiced', 'Total Paid', 'Total Owed'],
+                groupedDebtors.map((g) => [
+                  g.customerName,
+                  g.rows.length,
+                  g.rows.map((r) => r.inv.invoiceNumber).join(' | '),
+                  g.oldestDueDate,
+                  Math.max(0, g.maxDaysPastDue),
+                  g.totalInvoiced,
+                  g.totalPaid,
+                  g.totalOwed,
                 ])
               )
             }
@@ -6101,7 +6197,7 @@ export function DebtorsPage() {
             </strong>
             <span className="ml-1.5 text-muted-foreground">
               {autoSmsActive
-                ? 'Every debtor with an unpaid balance gets a daily SMS containing their direct online payment link.'
+                ? 'Each debtor receives one daily SMS combining all their unpaid invoices and a direct payment link.'
                 : 'Activate SMS gateway and debtor reminders in Business → SMS settings to auto-send daily payment links.'}
             </span>
           </span>
@@ -6118,7 +6214,9 @@ export function DebtorsPage() {
         <div className="rounded-lg border border-border bg-card p-4">
           <div className="text-xs text-muted-foreground">Total Receivable</div>
           <div className="mt-1 text-xl font-bold tabular-nums text-destructive">{formatMoney(totals.all, currency)}</div>
-          <div className="text-[11px] text-muted-foreground">{allUnpaid.length} open invoice(s)</div>
+          <div className="text-[11px] text-muted-foreground">
+            {customerOwedMap.size} debtor(s) · {allUnpaid.length} open invoice(s)
+          </div>
         </div>
         <div className="rounded-lg border border-border bg-card p-4">
           <div className="text-xs text-muted-foreground">Current / 0–30d</div>
@@ -6175,7 +6273,7 @@ export function DebtorsPage() {
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {groupedDebtors.length === 0 ? (
         <EmptyState
           icon={CheckCircle2}
           title="No unpaid invoices in this bracket"
@@ -6186,110 +6284,208 @@ export function DebtorsPage() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border bg-muted/40 text-left text-xs uppercase tracking-wider text-muted-foreground">
-                <th className="px-4 py-3">Invoice</th>
+                <th className="px-4 py-3">Invoices</th>
                 <th className="px-4 py-3">Customer &amp; Debt Limit</th>
-                <th className="px-4 py-3">Due Date</th>
+                <th className="px-4 py-3">Oldest Due</th>
                 <th className="px-4 py-3">Aging</th>
-                <th className="px-4 py-3 text-right">Owed</th>
+                <th className="px-4 py-3 text-right">Total Owed</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {filtered.map(({ inv, dueAmt, daysPastDue }) => {
-                const cust = workspace?.customers.find((c) => c.id === inv.customerId);
+              {groupedDebtors.map((group) => {
+                const cust = workspace?.customers.find((c) => c.id === group.customerId);
                 const limit = cust?.debtLimit || activeBusiness?.debtLimit || 0;
-                const custTotal = customerOwedMap.get(inv.customerId) || dueAmt;
-                const utilPct = limit > 0 ? Math.min(100, Math.round((custTotal / limit) * 100)) : 0;
-                const payLink = `${payOrigin}/pay/${inv.id}`;
-                const wa = whatsappUrl(
-                  cust?.phone,
-                  `${inv.customerName}, friendly reminder from ${activeBusiness?.name}: you have a balance of ${formatMoney(dueAmt, currency)} on invoice ${inv.invoiceNumber}. Please pay here: ${payLink}`
-                );
+                const custAllTotal = customerOwedMap.get(group.key) || group.totalOwed;
+                const utilPct = limit > 0 ? Math.min(100, Math.round((custAllTotal / limit) * 100)) : 0;
+                const isMulti = group.rows.length > 1;
+                const isExpanded = Boolean(expandedKeys[group.key]);
+                const oldDebt = Math.round(Math.max(0, group.totalOwed - group.latestRow.dueAmt) * 100) / 100;
+                const wa = whatsappUrl(cust?.phone, buildConsolidatedReminderMsg(group));
                 return (
-                  <tr key={inv.id} className="hover:bg-muted/20">
-                    <td className="px-4 py-3 font-mono text-xs font-semibold text-primary">
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/sales/invoices/${inv.id}`)}
-                        className="hover:underline cursor-pointer"
-                      >
-                        {inv.invoiceNumber}
-                      </button>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="font-medium">{inv.customerName}</div>
-                      {limit > 0 && (
-                        <div className="mt-1 flex items-center gap-2">
-                          <div className="h-1.5 w-24 rounded-full bg-muted overflow-hidden">
-                            <div
-                              className={`h-full ${utilPct >= 100 ? 'bg-destructive' : utilPct >= 75 ? 'bg-amber-500' : 'bg-primary'}`}
-                              style={{ width: `${utilPct}%` }}
-                            />
+                  <React.Fragment key={group.key}>
+                    <tr className="hover:bg-muted/20">
+                      <td className="px-4 py-3 align-top">
+                        {isMulti ? (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                                {group.rows.length} unpaid invoices
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedKeys((prev) => ({
+                                    ...prev,
+                                    [group.key]: !prev[group.key],
+                                  }))
+                                }
+                                className="text-[11px] font-medium text-muted-foreground hover:text-foreground underline cursor-pointer"
+                              >
+                                {isExpanded ? 'Hide breakdown' : 'View breakdown'}
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-[11px] text-primary">
+                              {group.rows.map((r) => (
+                                <button
+                                  key={r.inv.id}
+                                  type="button"
+                                  onClick={() => navigate(`/sales/invoices/${r.inv.id}`)}
+                                  className="hover:underline cursor-pointer"
+                                >
+                                  {r.inv.invoiceNumber}
+                                </button>
+                              ))}
+                            </div>
                           </div>
-                          <span className="text-[11px] text-muted-foreground tabular-nums">
-                            {utilPct}% of {formatMoney(limit, currency)}
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/sales/invoices/${group.latestRow.inv.id}`)}
+                            className="font-mono text-xs font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            {group.latestRow.inv.invoiceNumber}
+                          </button>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 align-top">
+                        <div className="font-medium">{group.customerName}</div>
+                        {cust?.phone && (
+                          <div className="text-[11px] text-muted-foreground">{cust.phone}</div>
+                        )}
+                        {limit > 0 && (
+                          <div className="mt-1 flex items-center gap-2">
+                            <div className="h-1.5 w-24 rounded-full bg-muted overflow-hidden">
+                              <div
+                                className={`h-full ${utilPct >= 100 ? 'bg-destructive' : utilPct >= 75 ? 'bg-amber-500' : 'bg-primary'}`}
+                                style={{ width: `${utilPct}%` }}
+                              />
+                            </div>
+                            <span className="text-[11px] text-muted-foreground tabular-nums">
+                              {utilPct}% of {formatMoney(limit, currency)}
+                            </span>
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 align-top text-xs text-muted-foreground whitespace-nowrap">
+                        {formatDate(group.oldestDueDate)}
+                      </td>
+                      <td className="px-4 py-3 align-top whitespace-nowrap">
+                        {group.maxDaysPastDue > 0 ? (
+                          <span
+                            className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                              group.maxDaysPastDue > 60
+                                ? 'bg-destructive/15 text-destructive'
+                                : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                            }`}
+                          >
+                            {group.maxDaysPastDue}d overdue
                           </span>
+                        ) : (
+                          <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                            Current
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 align-top text-right tabular-nums">
+                        <div className="font-semibold text-destructive">
+                          {formatMoney(group.totalOwed, currency)}
                         </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{formatDate(inv.dueDate)}</td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      {daysPastDue > 0 ? (
-                        <span
-                          className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                            daysPastDue > 60
-                              ? 'bg-destructive/15 text-destructive'
-                              : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                          }`}
-                        >
-                          {daysPastDue}d overdue
-                        </span>
-                      ) : (
-                        <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                          Current
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right font-semibold text-destructive tabular-nums">
-                      {formatMoney(dueAmt, currency)}
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap space-x-2.5 text-xs">
-                      {cust?.phone && activeBusiness?.smsSettings?.enabled && (
+                        {isMulti && (
+                          <div className="text-[11px] text-muted-foreground whitespace-nowrap">
+                            Old: {formatMoney(oldDebt, currency)} + New: {formatMoney(group.latestRow.dueAmt, currency)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 align-top text-right whitespace-nowrap space-x-2.5 text-xs">
+                        {cust?.phone && activeBusiness?.smsSettings?.enabled && (
+                          <button
+                            type="button"
+                            disabled={sendingId === group.key}
+                            onClick={() => void sendGroupSmsReminder(group, cust.phone)}
+                            className="font-medium text-primary hover:underline cursor-pointer disabled:opacity-50"
+                          >
+                            {sendingId === group.key ? 'Sending...' : 'SMS'}
+                          </button>
+                        )}
+                        {wa && (
+                          <a
+                            href={wa}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-medium text-muted-foreground hover:text-primary underline"
+                          >
+                            WhatsApp
+                          </a>
+                        )}
                         <button
                           type="button"
-                          disabled={sendingId === inv.id}
-                          onClick={() => void sendSmsReminder(inv, cust.phone, dueAmt)}
-                          className="font-medium text-primary hover:underline cursor-pointer disabled:opacity-50"
+                          onClick={() => navigate(`/sales/statements?customer=${encodeURIComponent(group.customerId)}`)}
+                          className="font-medium text-muted-foreground hover:text-foreground cursor-pointer"
                         >
-                          {sendingId === inv.id ? 'Sending...' : 'SMS'}
+                          Statement
                         </button>
-                      )}
-                      {wa && (
-                        <a
-                          href={wa}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-medium text-muted-foreground hover:text-primary underline"
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/sales/invoices/${group.latestRow.inv.id}`)}
+                          className="rounded-md bg-primary px-2.5 py-1 font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
                         >
-                          WhatsApp
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/sales/statements?customer=${encodeURIComponent(inv.customerId)}`)}
-                        className="font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-                      >
-                        Statement
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/sales/invoices/${inv.id}`)}
-                        className="rounded-md bg-primary px-2.5 py-1 font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
-                      >
-                        Collect
-                      </button>
-                    </td>
-                  </tr>
+                          Collect
+                        </button>
+                      </td>
+                    </tr>
+                    {isMulti && isExpanded && (
+                      <tr className="bg-muted/25">
+                        <td colSpan={6} className="px-6 py-3">
+                          <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground mb-2">
+                            Unpaid invoice breakdown for {group.customerName}
+                          </div>
+                          <div className="divide-y divide-border/60 rounded-lg border border-border bg-card text-xs">
+                            {group.rows.map((r, rIdx) => {
+                              const isNewest = r.inv.id === group.latestRow.inv.id;
+                              return (
+                                <div
+                                  key={r.inv.id}
+                                  className="flex flex-wrap items-center justify-between gap-3 px-3 py-2"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate(`/sales/invoices/${r.inv.id}`)}
+                                      className="font-mono font-semibold text-primary hover:underline cursor-pointer"
+                                    >
+                                      {r.inv.invoiceNumber}
+                                    </button>
+                                    <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                      {isNewest ? 'New' : `Old #${rIdx + 1}`}
+                                    </span>
+                                    <span className="text-muted-foreground">
+                                      Issued {formatDate(r.inv.issueDate)} · Due {formatDate(r.inv.dueDate)}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-3 tabular-nums">
+                                    <span className="text-muted-foreground">
+                                      Total {formatMoney(r.inv.total, currency)} · Paid {formatMoney(r.inv.paidAmount, currency)}
+                                    </span>
+                                    <span className="font-semibold text-destructive">
+                                      {formatMoney(r.dueAmt, currency)}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate(`/sales/invoices/${r.inv.id}`)}
+                                      className="rounded border border-primary/40 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/5 cursor-pointer"
+                                    >
+                                      Pay / View
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
                 );
               })}
             </tbody>
