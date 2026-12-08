@@ -967,6 +967,8 @@ export interface GlobalSettings {
   email: string;
   address: string;
   ghanaPostGps: string;
+  logoUrl?: string;
+  logoUpdatedAt?: string;
 }
 
 export interface InvoiceRequest {

@@ -60,11 +60,23 @@ const NAV_ITEMS = [
   { label: 'Location', to: '/location' },
 ];
 
-export function PublicLayout({ children }: { children: React.ReactNode }) {
+export function PublicLayout({
+  children,
+  hideSignIn = false,
+}: {
+  children: React.ReactNode;
+  hideSignIn?: boolean;
+}) {
   const { path, navigate, publicSite, user } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
   const settings = publicSite?.settings;
   const groupName = settings?.groupName || "G'GAP Multi-System";
+  const isPaymentLinkPage =
+    hideSignIn ||
+    path.startsWith('/pay/') ||
+    path.startsWith('/invoice/') ||
+    path.startsWith('/qr-pay/') ||
+    path.startsWith('/receipt/');
   const waHref = whatsappUrl(
     settings?.phone || '0556804408',
     `Hello ${groupName}, I would like to make an enquiry.`
@@ -91,23 +103,35 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             className="flex min-w-0 items-center gap-3 text-left cursor-pointer"
             aria-label={`${groupName} home`}
           >
-            <span className="flex size-10 sm:size-11 shrink-0 items-center justify-center border border-primary text-lg font-bold text-primary">
-              G
-            </span>
+            {publicSite?.settings?.logoUrl ? (
+              <span className="flex size-10 sm:size-11 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-white p-1">
+                <img
+                  src={publicSite.settings.logoUrl}
+                  alt={`${groupName} logo`}
+                  className="size-full object-contain"
+                />
+              </span>
+            ) : (
+              <span className="flex size-10 sm:size-11 shrink-0 items-center justify-center border border-primary text-lg font-bold text-primary">
+                G
+              </span>
+            )}
             <span className="truncate text-sm font-bold leading-snug text-primary sm:text-base">
               {groupName}
             </span>
           </button>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => navigate(user ? '/hub' : '/auth')}
-              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-3.5 py-2 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 cursor-pointer shrink-0"
-            >
-              {user ? 'Open Hub' : 'Sign in'}
-              <ArrowUpRight className="size-3.5" aria-hidden="true" />
-            </button>
+            {!isPaymentLinkPage && (
+              <button
+                type="button"
+                onClick={() => navigate(user ? '/hub' : '/auth')}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-3.5 py-2 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 cursor-pointer shrink-0"
+              >
+                {user ? 'Open Hub' : 'Sign in'}
+                <ArrowUpRight className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-foreground hover:bg-secondary lg:hidden cursor-pointer"
@@ -175,9 +199,11 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             <button type="button" onClick={() => navigate('/location')} className="hover:text-primary cursor-pointer py-1">
               Find us
             </button>
-            <button type="button" onClick={() => navigate('/auth')} className="hover:text-primary cursor-pointer py-1">
-              Staff Portal
-            </button>
+            {!isPaymentLinkPage && (
+              <button type="button" onClick={() => navigate('/auth')} className="hover:text-primary cursor-pointer py-1">
+                Staff Portal
+              </button>
+            )}
           </div>
         </div>
         <div className="mx-auto max-w-7xl border-t border-border px-6 py-5 text-xs text-muted-foreground sm:px-8 lg:px-12">

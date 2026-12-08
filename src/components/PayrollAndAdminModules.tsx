@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BadgeCent,
   Briefcase,
@@ -1421,6 +1421,39 @@ export function UsersAccessPage() {
   );
 }
 
+async function resizeGlobalLogoToPng(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read logo file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () =>
+        reject(new Error('Unsupported image format. Please upload a PNG, JPG, or WebP logo.'));
+      img.onload = () => {
+        const size = 512;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not process logo image.'));
+          return;
+        }
+        ctx.clearRect(0, 0, size, size);
+        const scale = Math.min(size / img.width, size / img.height);
+        const drawW = Math.max(1, Math.round(img.width * scale));
+        const drawH = Math.max(1, Math.round(img.height * scale));
+        const dx = Math.round((size - drawW) / 2);
+        const dy = Math.round((size - drawH) / 2);
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export function GlobalSettingsPage() {
   const { workspace, user, refreshWorkspace, refreshPublic, toast } = useApp();
   const s = workspace?.settings;
@@ -1433,18 +1466,72 @@ export function GlobalSettingsPage() {
     email: s?.email || 'godsentbuz@gmail.com',
     address: s?.address || '',
     ghanaPostGps: s?.ghanaPostGps || 'CF-1003-1003',
+    logoUrl: s?.logoUrl || '',
   });
+  const [logoBusy, setLogoBusy] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement>(null);
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoreCandidate, setRestoreCandidate] = useState<Record<string, unknown> | null>(null);
   const [restoreFileName, setRestoreFileName] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!s) return;
+    setForm({
+      groupName: s.groupName || "G'GAP Multi-System",
+      heroEyebrow: s.heroEyebrow || "Welcome to G'GAP",
+      heroIntro: s.heroIntro || '',
+      sharedPurpose: s.sharedPurpose || 'Customer satisfaction. Our priority.',
+      phone: s.phone || '0556804408',
+      email: s.email || 'godsentbuz@gmail.com',
+      address: s.address || '',
+      ghanaPostGps: s.ghanaPostGps || 'CF-1003-1003',
+      logoUrl: s.logoUrl || '',
+    });
+  }, [
+    s?.groupName,
+    s?.heroEyebrow,
+    s?.heroIntro,
+    s?.sharedPurpose,
+    s?.phone,
+    s?.email,
+    s?.address,
+    s?.ghanaPostGps,
+    s?.logoUrl,
+  ]);
+
+  async function handleGlobalLogoFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!/^image\/(png|jpeg|jpg|webp)$/i.test(file.type)) {
+      toast('Please upload a PNG, JPG, or WebP logo image.', 'error');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast('Logo file must be 10MB or smaller.', 'error');
+      e.target.value = '';
+      return;
+    }
+    setLogoBusy(true);
+    try {
+      const pngDataUrl = await resizeGlobalLogoToPng(file);
+      setForm((prev) => ({ ...prev, logoUrl: pngDataUrl }));
+      toast('Logo ready — click Save Settings below to apply it everywhere.');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to process logo.', 'error');
+    } finally {
+      setLogoBusy(false);
+      if (logoInputRef.current) logoInputRef.current.value = '';
+    }
+  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
     try {
       await api.updateGlobalSettings(form);
       await Promise.all([refreshWorkspace(), refreshPublic()]);
-      toast('Global settings & public website updated.');
+      toast('Global settings & app logo updated.');
     } catch (err) {
       toast((err as Error).message, 'error');
     }
@@ -1511,6 +1598,63 @@ export function GlobalSettingsPage() {
         </p>
       </div>
       <form onSubmit={save} className="rounded-xl border border-border bg-card p-6 space-y-4">
+        {/* Global App Logo — browser title bar, public header, and mobile/desktop shortcut icon */}
+        <div className="rounded-lg border border-border bg-muted/25 p-4 flex flex-col sm:flex-row items-start sm:items-center gap-4">
+          <div className="size-20 shrink-0 rounded-xl border border-border bg-white p-1.5 flex items-center justify-center overflow-hidden shadow-xs">
+            {form.logoUrl ? (
+              <img
+                src={form.logoUrl}
+                alt={`${form.groupName || "G'GAP"} global logo`}
+                className="size-full object-contain rounded-lg"
+              />
+            ) : (
+              <span className="flex size-full items-center justify-center rounded-lg bg-primary text-2xl font-bold text-[#c8f542]">
+                G
+              </span>
+            )}
+          </div>
+          <div className="space-y-2 min-w-0 flex-1">
+            <div>
+              <p className="text-sm font-semibold text-foreground">Global Application Logo</p>
+              <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                Used as the browser title bar icon, public website header logo, and app icon when
+                saved as a shortcut on mobile devices or desktop computers (auto-sized to 512×512 PNG).
+              </p>
+            </div>
+            <input
+              ref={logoInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              disabled={logoBusy || user?.role !== 'ceo'}
+              onChange={(e) => void handleGlobalLogoFile(e)}
+              className="hidden"
+            />
+            {user?.role === 'ceo' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={logoBusy}
+                  onClick={() => logoInputRef.current?.click()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-secondary cursor-pointer disabled:opacity-60"
+                >
+                  <Upload className="size-3.5" />
+                  {logoBusy ? 'Processing logo…' : form.logoUrl ? 'Change logo' : 'Upload logo'}
+                </button>
+                {form.logoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setForm((prev) => ({ ...prev, logoUrl: '' }))}
+                    className="inline-flex h-9 items-center gap-1 rounded-md px-2.5 text-xs font-medium text-destructive hover:bg-destructive/10 cursor-pointer"
+                  >
+                    <Trash2 className="size-3.5" />
+                    Remove
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block space-y-1 text-sm">
             <span className="font-medium">Group Name</span>

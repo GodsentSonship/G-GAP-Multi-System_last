@@ -651,10 +651,10 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                   onMouseLeave={compact ? hideHoverTip : undefined}
                   className="flex min-w-0 items-center gap-2.5 text-left cursor-pointer group"
                 >
-                  {activeBusiness?.logoUrl ? (
+                  {activeBusiness?.logoUrl || workspace?.settings?.logoUrl ? (
                     <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-white p-1 shadow-[0_2px_10px_rgba(0,0,0,0.28)] ring-2 ring-[#c8f542]/70 transition-transform duration-200 group-hover:scale-105">
                       <img
-                        src={activeBusiness.logoUrl}
+                        src={activeBusiness?.logoUrl || workspace?.settings?.logoUrl}
                         alt={bizName}
                         className="size-full rounded-full object-contain"
                       />

@@ -1557,15 +1557,65 @@ async function startServer() {
     return list.length > 0 ? list : undefined;
   }
 
+  const parseRasterDataUrl = (raw?: string | null): { mime: string; buf: Buffer } | null => {
+    const val = String(raw || '').trim();
+    const match = val.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) return null;
+    const mime = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+    try {
+      const buf = Buffer.from(match[2], 'base64');
+      if (buf.length === 0 || buf.length > 2 * 1024 * 1024) return null;
+      return { mime, buf };
+    } catch {
+      return null;
+    }
+  };
+
+  app.get('/api/public/global-logo', (_req, res) => {
+    const db = getDb();
+    const parsed = parseRasterDataUrl(db.settings?.logoUrl);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (parsed) {
+      res.setHeader('Content-Type', parsed.mime);
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.send(parsed.buf);
+      return;
+    }
+    // Crisp default brand mark fallback when no custom global logo is uploaded yet
+    const fallbackSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="36" fill="#1b5e3a"/><text x="96" y="132" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="112" font-weight="700" fill="#c8f542">G</text></svg>`;
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.send(fallbackSvg);
+  });
+
   app.get('/manifest.webmanifest', (_req, res) => {
+    const db = getDb();
+    const settings = db.settings;
+    const groupName = String(settings?.groupName || "G'GAP Multi-System").trim();
+    const shortName = groupName.length > 16 ? groupName.split(/\s+/)[0].slice(0, 16) : groupName;
+    const parsed = parseRasterDataUrl(settings?.logoUrl);
+    const ver = encodeURIComponent(String(settings?.logoUpdatedAt || '1'));
+    const iconUrl = `/api/public/global-logo?v=${ver}`;
+    const icons = parsed
+      ? [
+          { src: iconUrl, sizes: '192x192', type: parsed.mime, purpose: 'any' },
+          { src: iconUrl, sizes: '512x512', type: parsed.mime, purpose: 'any' },
+          { src: iconUrl, sizes: '512x512', type: parsed.mime, purpose: 'maskable' },
+        ]
+      : [{ src: iconUrl, sizes: 'any', type: 'image/svg+xml', purpose: 'any' }];
+
+    res.setHeader('Cache-Control', 'no-cache');
     res.type('application/manifest+json').json({
-      name: "G'GAP Multi-System",
-      short_name: "G'GAP",
-      description: 'Multi-business operations platform for Ghanaian enterprises.',
+      name: groupName,
+      short_name: shortName || "G'GAP",
+      description:
+        String(settings?.tagline || settings?.sharedPurpose || '').trim() ||
+        'Multi-business operations platform for Ghanaian enterprises.',
       start_url: '/',
       display: 'standalone',
       background_color: '#f4f7f5',
       theme_color: '#1b5e3a',
+      icons,
     });
   });
 
@@ -8929,6 +8979,21 @@ async function startServer() {
     if (b.email !== undefined) db.settings.email = String(b.email).trim();
     if (b.address !== undefined) db.settings.address = String(b.address).trim();
     if (b.ghanaPostGps !== undefined) db.settings.ghanaPostGps = String(b.ghanaPostGps).trim();
+    if (b.logoUrl !== undefined) {
+      const nextLogo = String(b.logoUrl || '').trim();
+      if (!nextLogo) {
+        db.settings.logoUrl = '';
+        db.settings.logoUpdatedAt = String(Date.now());
+      } else {
+        const parsed = parseRasterDataUrl(nextLogo);
+        if (!parsed) {
+          res.status(400).json({ error: 'Global logo must be a valid PNG, JPG, or WebP image (max 2MB).' });
+          return;
+        }
+        db.settings.logoUrl = nextLogo;
+        db.settings.logoUpdatedAt = String(Date.now());
+      }
+    }
     appendAudit(db, req.authUser!, 'updated global settings', db.settings.groupName, 'Website & group profile');
     saveDb(db);
     res.json(db.settings);

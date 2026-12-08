@@ -70,6 +70,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  // Keep browser title bar favicon, iOS/Android home-screen icon, and desktop shortcut manifest synced with Global Settings
+  const globalSettings = workspace?.settings || publicSite?.settings;
+  const globalLogoUrl = globalSettings?.logoUrl || '';
+  const globalLogoVer = globalSettings?.logoUpdatedAt || (globalLogoUrl ? 'custom' : 'default');
+  const globalGroupName = globalSettings?.groupName || "G'GAP Multi-System";
+
+  useEffect(() => {
+    const setLink = (rel: string, href: string, extra?: Record<string, string>) => {
+      let el = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+      if (!el) {
+        el = document.createElement('link');
+        el.rel = rel;
+        document.head.appendChild(el);
+      }
+      el.href = href;
+      if (extra) {
+        for (const [k, v] of Object.entries(extra)) {
+          el.setAttribute(k, v);
+        }
+      }
+    };
+
+    const serverIconUrl = `/api/public/global-logo?v=${encodeURIComponent(globalLogoVer)}`;
+    const tabIconHref = globalLogoUrl.startsWith('data:image/') ? globalLogoUrl : serverIconUrl;
+    setLink('icon', tabIconHref);
+    setLink('shortcut icon', tabIconHref);
+    setLink('apple-touch-icon', serverIconUrl, { sizes: '180x180' });
+    setLink('manifest', `/manifest.webmanifest?v=${encodeURIComponent(globalLogoVer)}`);
+
+    const shortTitle =
+      globalGroupName.length > 16 ? globalGroupName.split(/\s+/)[0].slice(0, 16) : globalGroupName;
+    const appleTitle = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]');
+    if (appleTitle) appleTitle.content = shortTitle || "G'GAP";
+  }, [globalLogoUrl, globalLogoVer, globalGroupName]);
+
   const navigate = useCallback((to: string, opts?: { replace?: boolean }) => {
     if (opts?.replace) {
       window.history.replaceState({}, '', to);

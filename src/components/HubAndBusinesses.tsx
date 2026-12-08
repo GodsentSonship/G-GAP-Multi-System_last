@@ -793,12 +793,23 @@ export function BusinessesListPage() {
             return (
               <div key={biz.id} className="rounded-xl border border-border bg-card p-5 space-y-3">
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-primary">{INDUSTRY_LABELS[biz.industry]}</p>
-                    <h2 className="truncate text-lg font-semibold">{biz.name}</h2>
-                    <p className="text-xs text-muted-foreground">
-                      {biz.address || 'Ekumfi'} · TIN {biz.taxId || '—'}
-                    </p>
+                  <div className="flex items-start gap-3 min-w-0">
+                    {biz.logoUrl && (
+                      <div className="size-12 shrink-0 rounded-xl border border-border bg-white p-1 flex items-center justify-center overflow-hidden shadow-xs">
+                        <img
+                          src={biz.logoUrl}
+                          alt={`${biz.name} logo`}
+                          className="size-full object-contain rounded-lg"
+                        />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-primary">{INDUSTRY_LABELS[biz.industry]}</p>
+                      <h2 className="truncate text-lg font-semibold">{biz.name}</h2>
+                      <p className="text-xs text-muted-foreground">
+                        {biz.address || 'Ekumfi'} · TIN {biz.taxId || '—'}
+                      </p>
+                    </div>
                   </div>
                   <StatusLabel status={biz.status} />
                 </div>
@@ -1379,25 +1390,35 @@ export function BusinessDetailPage({
       {/* Header matching Business Settings layout */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex items-center gap-2.5">
-              <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground shadow-xs">
-                <HeaderIcon className="size-4.5" />
+          <div className="flex items-start gap-4 min-w-0">
+            {biz.logoUrl ? (
+              <div className="size-16 sm:size-20 shrink-0 rounded-2xl border border-border bg-white p-1.5 flex items-center justify-center overflow-hidden shadow-xs">
+                <img
+                  src={biz.logoUrl}
+                  alt={`${biz.name} logo`}
+                  className="size-full object-contain rounded-xl"
+                />
               </div>
-              <span className="text-xs font-bold uppercase tracking-wider text-primary">
+            ) : (
+              <div className="grid size-14 sm:size-16 shrink-0 place-items-center rounded-2xl bg-primary text-primary-foreground shadow-xs">
+                <HeaderIcon className="size-7" />
+              </div>
+            )}
+            <div className="space-y-1 min-w-0">
+              <span className="inline-block text-xs font-bold uppercase tracking-wider text-primary">
                 {INDUSTRY_LABELS[biz.industry]}
               </span>
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
+                {biz.name}
+              </h1>
+              <p className="text-sm text-muted-foreground">
+                {INDUSTRY_LABELS[biz.industry]} · {biz.currency} · {biz.region}
+                {biz.district ? `, ${biz.district}` : ''}
+              </p>
+              {biz.slogan && (
+                <p className="text-xs italic text-muted-foreground">&ldquo;{biz.slogan}&rdquo;</p>
+              )}
             </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
-              {biz.name}
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              {INDUSTRY_LABELS[biz.industry]} · {biz.currency} · {biz.region}
-              {biz.district ? `, ${biz.district}` : ''}
-            </p>
-            {biz.slogan && (
-              <p className="text-xs italic text-muted-foreground">&ldquo;{biz.slogan}&rdquo;</p>
-            )}
           </div>
 
           <div className="flex flex-col items-end gap-3">
