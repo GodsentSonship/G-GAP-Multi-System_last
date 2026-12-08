@@ -1450,6 +1450,9 @@ let lastHydrationAttemptAt = 0;
 let lastLoggedHydrationError: string | null = null;
 let lastSavedAt: string | null = null;
 let lastStorageError: string | null = null;
+let lastRelationalSyncError: string | null = null;
+let syncedBusinessIds: Set<string> = new Set();
+let syncedCustomerIds: Set<string> = new Set();
 const HYDRATION_RETRY_COOLDOWN_MS = 15_000;
 
 function getSupabaseConfig() {
@@ -1594,6 +1597,161 @@ async function parseSupabaseError(res: globalThis.Response): Promise<string> {
   }
 }
 
+function toIsoTimestamp(val?: string | null): string {
+  if (val) {
+    const ms = Date.parse(val);
+    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function isMissingTableError(err: { code?: string; message?: string } | null | undefined, status?: number): boolean {
+  if (!err) return false;
+  return status === 404 || err.code === '42P01' || err.code === 'PGRST205';
+}
+
+/**
+ * Mirrors `businesses` and `customers` from the atomic application state into
+ * the normalized `public.businesses` and `public.customers` Supabase tables so
+ * records are directly queryable in Supabase Table Editor and SQL.
+ */
+async function syncBusinessesAndCustomersToSupabase(
+  state: DatabaseState,
+  options?: { isInitialBackfill?: boolean }
+): Promise<void> {
+  const client = getSupabaseAdminClient();
+  if (!client) return;
+
+  const isInitialBackfill = Boolean(options?.isInitialBackfill);
+  const nowIso = new Date().toISOString();
+  const businesses = Array.isArray(state.businesses) ? state.businesses : [];
+  const customers = Array.isArray(state.customers) ? state.customers : [];
+  const validBizIds = new Set(businesses.map((b) => b.id));
+
+  // 1. Upsert businesses first (required for public.customers.business_id FK)
+  if (businesses.length > 0) {
+    const bizRows = businesses.map((b) => {
+      const safeSms = b.smsSettings ? { ...b.smsSettings, apiKey: undefined } : {};
+      const safePay = b.paymentSettings
+        ? { ...b.paymentSettings, paystackSecretKey: undefined }
+        : {};
+      return {
+        id: b.id,
+        name: b.name,
+        trading_name: b.tradingName || '',
+        industry: b.industry || 'other',
+        registration_number: b.registrationNumber || '',
+        tax_id: b.taxId || '',
+        phone: b.phone || '',
+        email: b.email || '',
+        address: b.address || '',
+        region: b.region || 'Central',
+        district: b.district || '',
+        ghana_post_gps: b.ghanaPostGps || '',
+        website: b.website || '',
+        logo_url: b.logoUrl || '',
+        currency: b.currency || 'GHS',
+        financial_year_start: b.financialYearStart || '2026-01-01',
+        slogan: b.slogan || '',
+        mission_statement: b.missionStatement || '',
+        vision_statement: b.visionStatement || '',
+        description: b.description || '',
+        status: b.status || 'active',
+        sav_price_per_sqft: Number.isFinite(Number(b.savPricePerSqft)) ? Number(b.savPricePerSqft) : 3.5,
+        flexy_price_per_sqft: Number.isFinite(Number(b.flexyPricePerSqft)) ? Number(b.flexyPricePerSqft) : 4.0,
+        sav_price_per_sqft_designer: Number.isFinite(Number(b.savPricePerSqftDesigner))
+          ? Number(b.savPricePerSqftDesigner)
+          : 2.6,
+        flexy_price_per_sqft_designer: Number.isFinite(Number(b.flexyPricePerSqftDesigner))
+          ? Number(b.flexyPricePerSqftDesigner)
+          : 3.0,
+        production_cost_percent: Number.isFinite(Number(b.productionCostPercent))
+          ? Number(b.productionCostPercent)
+          : 74,
+        production_cost_breakdown: Array.isArray(b.productionCostBreakdown)
+          ? b.productionCostBreakdown
+          : [],
+        sms_settings: safeSms,
+        payment_settings: safePay,
+        debt_limit: Number.isFinite(Number(b.debtLimit)) ? Number(b.debtLimit) : 200,
+        created_at: toIsoTimestamp(b.createdAt),
+        updated_at: nowIso,
+      };
+    });
+
+    const bizRes = await client.from('businesses').upsert(bizRows, { onConflict: 'id' });
+    if (bizRes.error) {
+      const msg = `public.businesses sync failed: ${formatSdkError(bizRes.error, bizRes.status)}`;
+      lastRelationalSyncError = msg;
+      console.error(`[DB] ${msg}`);
+      if (isInitialBackfill || isMissingTableError(bizRes.error, bizRes.status)) return;
+      throw new Error(msg);
+    }
+  }
+
+  // 2. Upsert customers (in batches of 200)
+  const validCustomers = customers.filter((c) => validBizIds.has(c.businessId));
+  for (let i = 0; i < validCustomers.length; i += 200) {
+    const chunk = validCustomers.slice(i, i + 200).map((c) => ({
+      id: c.id,
+      business_id: c.businessId,
+      name: c.name,
+      phone: c.phone || '',
+      email: c.email || '',
+      address: c.address || '',
+      ghana_post_gps: c.ghanaPostGps || '',
+      customer_type: c.customerType || c.partyType || 'regular',
+      debt_limit: Number.isFinite(Number(c.debtLimit)) ? Number(c.debtLimit) : 200,
+      balance: Number.isFinite(Number(c.balance)) ? Number(c.balance) : 0,
+      created_at: toIsoTimestamp(c.createdAt),
+    }));
+    const custRes = await client.from('customers').upsert(chunk, { onConflict: 'id' });
+    if (custRes.error) {
+      const msg = `public.customers sync failed: ${formatSdkError(custRes.error, custRes.status)}`;
+      lastRelationalSyncError = msg;
+      console.error(`[DB] ${msg}`);
+      if (isInitialBackfill || isMissingTableError(custRes.error, custRes.status)) return;
+      throw new Error(msg);
+    }
+  }
+
+  // 3. Delete only records that were explicitly removed in-app since last sync
+  const currentCustomerIds = new Set(validCustomers.map((c) => c.id));
+  const currentBusinessIds = new Set(businesses.map((b) => b.id));
+
+  if (!isInitialBackfill) {
+    const removedCustomerIds = Array.from(syncedCustomerIds).filter(
+      (id) => !currentCustomerIds.has(id)
+    );
+    if (removedCustomerIds.length > 0) {
+      const delCust = await client.from('customers').delete().in('id', removedCustomerIds);
+      if (delCust.error && !isMissingTableError(delCust.error, delCust.status)) {
+        const msg = `public.customers delete sync failed: ${formatSdkError(delCust.error, delCust.status)}`;
+        lastRelationalSyncError = msg;
+        console.error(`[DB] ${msg}`);
+        throw new Error(msg);
+      }
+    }
+
+    const removedBusinessIds = Array.from(syncedBusinessIds).filter(
+      (id) => !currentBusinessIds.has(id)
+    );
+    if (removedBusinessIds.length > 0) {
+      const delBiz = await client.from('businesses').delete().in('id', removedBusinessIds);
+      if (delBiz.error && !isMissingTableError(delBiz.error, delBiz.status)) {
+        const msg = `public.businesses delete sync failed: ${formatSdkError(delBiz.error, delBiz.status)}`;
+        lastRelationalSyncError = msg;
+        console.error(`[DB] ${msg}`);
+        throw new Error(msg);
+      }
+    }
+  }
+
+  syncedBusinessIds = currentBusinessIds;
+  syncedCustomerIds = currentCustomerIds;
+  lastRelationalSyncError = null;
+}
+
 async function persistSnapshotToSupabase(snapshotJson: string, nextVersion: number): Promise<void> {
   const cfg = getSupabaseConfig();
   if (!cfg.url || !cfg.validUrl || !cfg.secretKey) {
@@ -1626,6 +1784,7 @@ async function persistSnapshotToSupabase(snapshotJson: string, nextVersion: numb
       );
 
       if (!error) {
+        await syncBusinessesAndCustomersToSupabase(payloadObj);
         currentStateVersion = nextVersion;
         lastConfirmedSnapshotJson = snapshotJson;
         lastSavedAt = new Date().toISOString();
@@ -1645,6 +1804,7 @@ async function persistSnapshotToSupabase(snapshotJson: string, nextVersion: numb
           { onConflict: 'id' }
         );
         if (!fallback.error) {
+          await syncBusinessesAndCustomersToSupabase(payloadObj);
           currentStateVersion = nextVersion;
           lastConfirmedSnapshotJson = snapshotJson;
           lastSavedAt = new Date().toISOString();
@@ -1784,6 +1944,12 @@ export async function hydrateFromSupabase(options?: { force?: boolean }): Promis
         lastHydratedAt = new Date().toISOString();
         lastStorageError = null;
         lastLoggedHydrationError = null;
+        await syncBusinessesAndCustomersToSupabase(cachedState, { isInitialBackfill: true }).catch(
+          (syncErr) => {
+            lastRelationalSyncError = (syncErr as Error).message || 'Initial relational sync failed.';
+            console.warn('[DB] Initial relational backfill warning:', lastRelationalSyncError);
+          }
+        );
         console.log(
           `[DB] Connected to Supabase PostgreSQL via SDK (${cfg.hostLabel}, ${cfg.keySource}/${cfg.keyFormat}). Loaded ${cachedState.businesses.length} businesses, ${cachedState.users.length} users, ${cachedState.customers.length} customers, ${cachedState.invoices.length} invoices.`
         );
@@ -1841,6 +2007,9 @@ export async function checkSupabaseHealth(): Promise<{
     latencyMs: number;
     httpStatus?: number;
     hasStateRecord?: boolean;
+    businessesTableCount?: number | null;
+    customersTableCount?: number | null;
+    relationalSyncError?: string | null;
   };
   keySource: SupabaseKeySource;
   keyFormat: SupabaseKeyFormat;
@@ -1930,6 +2099,11 @@ export async function checkSupabaseHealth(): Promise<{
       await hydrateFromSupabase({ force: true });
     }
 
+    const [bizCountRes, custCountRes] = await Promise.all([
+      client.from('businesses').select('id', { count: 'exact', head: true }),
+      client.from('customers').select('id', { count: 'exact', head: true }),
+    ]);
+
     return {
       ok: true,
       server: 'running',
@@ -1942,6 +2116,12 @@ export async function checkSupabaseHealth(): Promise<{
         latencyMs,
         httpStatus: status,
         hasStateRecord: Boolean(data?.id),
+        businessesTableCount: bizCountRes.error ? null : (bizCountRes.count ?? 0),
+        customersTableCount: custCountRes.error ? null : (custCountRes.count ?? 0),
+        relationalSyncError:
+          lastRelationalSyncError ||
+          (bizCountRes.error ? formatSdkError(bizCountRes.error, bizCountRes.status) : null) ||
+          (custCountRes.error ? formatSdkError(custCountRes.error, custCountRes.status) : null),
       },
       keySource: cfg.keySource,
       keyFormat: cfg.keyFormat,
