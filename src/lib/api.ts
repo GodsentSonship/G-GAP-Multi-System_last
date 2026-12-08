@@ -34,6 +34,7 @@ import type {
   MomoJournalEntry,
   MoneyAccount,
   PayItem,
+  PayePaymentRecord,
   Payment,
   PayrollRun,
   PrintJob,
@@ -93,6 +94,7 @@ export interface WorkspaceData {
   archivedJournalEntries?: JournalEntry[];
   employees: Employee[];
   payrollRuns: PayrollRun[];
+  payePayments?: PayePaymentRecord[];
   payItems?: PayItem[];
   staffLoans?: StaffLoan[];
   savingsWithdrawals?: SavingsWithdrawalRequest[];
@@ -760,6 +762,26 @@ export const api = {
         body: JSON.stringify(body),
       }
     ),
+  recordPayePayment: (body: {
+    businessId: string;
+    payrollRunId?: string;
+    periodLabel: string;
+    amount: number;
+    paymentDate: string;
+    paymentMethod: 'bank_transfer' | 'momo' | 'cash' | 'cheque';
+    moneyAccountId?: string;
+    reference: string;
+    notes?: string;
+  }) =>
+    request<{
+      payment: PayePaymentRecord;
+      expense: ExpenseRecord;
+      journalEntry: JournalEntry;
+      payrollRun: PayrollRun | null;
+    }>('/api/workspace/paye-payments', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateUserAccess: (id: string, body: Record<string, unknown>) =>
     request<SafeUser>(`/api/workspace/users/${encodeURIComponent(id)}`, {
       method: 'PATCH',

@@ -38,6 +38,7 @@ import type {
   Invoice,
   JournalEntry,
   LedgerAccount,
+  PayePaymentRecord,
   PayrollRun,
   PrintJobStatus,
   RolePermissionConfig,
@@ -3664,6 +3665,7 @@ async function startServer() {
       archivedJournalEntries: byBiz(db.archivedJournalEntries || []),
       employees: byBiz(db.employees),
       payrollRuns: byBiz(db.payrollRuns),
+      payePayments: byBiz(db.payePayments || []),
       payItems: byBiz(db.payItems || []),
       staffLoans: byBiz(db.staffLoans || []),
       savingsWithdrawals: byBiz(db.savingsWithdrawals || []),
@@ -4347,6 +4349,7 @@ async function startServer() {
     if (db.payItems) db.payItems = filterOut(db.payItems);
     if (db.staffLoans) db.staffLoans = filterOut(db.staffLoans);
     if (db.savingsWithdrawals) db.savingsWithdrawals = filterOut(db.savingsWithdrawals);
+    if (db.payePayments) db.payePayments = filterOut(db.payePayments);
     if (db.savingsDeposits) db.savingsDeposits = filterOut(db.savingsDeposits);
     if (db.savingsBankByBusiness && Object.prototype.hasOwnProperty.call(db.savingsBankByBusiness, bizId)) {
       delete db.savingsBankByBusiness[bizId];
@@ -7459,11 +7462,14 @@ async function startServer() {
       basicSalary: Math.max(0, Number(req.body.basicSalary || 0)),
       allowances: Math.max(0, Number(req.body.allowances || 0)),
       ssnitMember: Boolean(req.body.ssnitMember ?? true),
+      onProbation: Boolean(req.body.onProbation ?? false),
+      probationEndDate: String(req.body.probationEndDate || '').trim() || undefined,
       payoutMethod: (req.body.payoutMethod === 'bank' ? 'bank' : 'momo') as 'momo' | 'bank',
       momoNetwork: String(req.body.momoNetwork || 'MTN').trim(),
       momoNumber: String(req.body.momoNumber || phone).trim(),
       bankName: String(req.body.bankName || '').trim(),
       bankAccount: String(req.body.bankAccount || '').trim(),
+      savingsDeduction: Math.max(0, Number(req.body.savingsDeduction || 0)),
       savingsBalance: Math.max(0, Number(req.body.savingsBalance || 0)),
       loanBalance: Math.max(0, Number(req.body.loanBalance || 0)),
       status: 'active' as const,
@@ -7496,6 +7502,11 @@ async function startServer() {
     if (b.savingsDeduction !== undefined) emp.savingsDeduction = Math.max(0, Number(b.savingsDeduction) || 0);
     if (b.savingsBalance !== undefined) emp.savingsBalance = Math.max(0, Number(b.savingsBalance) || 0);
     if (b.ssnitMember !== undefined) emp.ssnitMember = Boolean(b.ssnitMember);
+    if (b.onProbation !== undefined) emp.onProbation = Boolean(b.onProbation);
+    if (b.probationEndDate !== undefined) {
+      const endStr = String(b.probationEndDate || '').trim();
+      emp.probationEndDate = endStr || undefined;
+    }
     if (b.payoutMethod === 'momo' || b.payoutMethod === 'bank') emp.payoutMethod = b.payoutMethod;
     if (b.momoNetwork !== undefined) emp.momoNetwork = String(b.momoNetwork).trim();
     if (b.momoNumber !== undefined) emp.momoNumber = String(b.momoNumber).trim();
@@ -7596,10 +7607,14 @@ async function startServer() {
       const loanDeduction = activeLoans
         .filter((ln) => ln.employeeId === e.id)
         .reduce((s, ln) => s + Math.min(ln.monthlyDeduction, ln.balanceRemaining), 0);
+      // Employee savings is ALWAYS deducted — including for employees on probation
       const employeeSavings = Math.max(0, Math.round((e.savingsDeduction || 0) * 100) / 100);
       const otherDeductions = Math.round((extraDeductions + loanDeduction) * 100) / 100;
-      const ssnitEmployee = e.ssnitMember ? Math.round(e.basicSalary * 0.055 * 100) / 100 : 0;
-      const ssnitEmployer = e.ssnitMember ? Math.round(e.basicSalary * 0.13 * 100) / 100 : 0;
+      // Employees on probation are exempt from SSNIT (both employee 5.5% and employer 13%)
+      const onProbation = Boolean(e.onProbation);
+      const ssnitEligible = Boolean(e.ssnitMember) && !onProbation;
+      const ssnitEmployee = ssnitEligible ? Math.round(e.basicSalary * 0.055 * 100) / 100 : 0;
+      const ssnitEmployer = ssnitEligible ? Math.round(e.basicSalary * 0.13 * 100) / 100 : 0;
       const gross = Math.round((e.basicSalary + e.allowances + extraAllowances) * 100) / 100;
       const taxable = Math.max(0, gross - ssnitEmployee);
       const paye = computeGraPaye(taxable);
@@ -7611,6 +7626,7 @@ async function startServer() {
         employeeId: e.id,
         fullName: e.fullName,
         staffNumber: e.staffNumber,
+        onProbation,
         gross,
         ssnitEmployee,
         ssnitEmployer,
@@ -7630,8 +7646,11 @@ async function startServer() {
       totalSsnitEmployee: items.reduce((s, i) => s + i.ssnitEmployee, 0),
       totalSsnitEmployer: items.reduce((s, i) => s + i.ssnitEmployer, 0),
       totalPaye: items.reduce((s, i) => s + i.paye, 0),
+      totalSavings: items.reduce((s, i) => s + (i.employeeSavings || 0), 0),
       totalNet: items.reduce((s, i) => s + i.netPay, 0),
       savingsCredited: false,
+      payeStatus: items.reduce((s, i) => s + i.paye, 0) > 0 ? 'unpaid' : 'paid',
+      payePaidAmount: 0,
       status: 'approved',
       items,
     };
@@ -7665,6 +7684,178 @@ async function startServer() {
     appendAudit(db, req.authUser!, 'updated payroll run', run.monthLabel, `Status: ${run.status}`);
     saveDb(db);
     res.json(run);
+  });
+
+  // ── CEO-Only PAYE Tax Payment Remittance (reflects directly in the books) ──
+  app.post('/api/workspace/paye-payments', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO is authorized to record PAYE tax payments.' });
+      return;
+    }
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    if (!businessId || !assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+
+    const amount = Math.round(Number(b.amount || 0) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Please enter a valid positive PAYE payment amount.' });
+      return;
+    }
+
+    const payrollRunId = String(b.payrollRunId || '').trim() || undefined;
+    let linkedRun: PayrollRun | null = null;
+    if (payrollRunId) {
+      linkedRun = db.payrollRuns.find((r) => r.id === payrollRunId && r.businessId === businessId) || null;
+      if (!linkedRun) {
+        res.status(404).json({ error: 'Selected payroll run was not found for this business.' });
+        return;
+      }
+    }
+
+    const periodLabel = String(b.periodLabel || linkedRun?.monthLabel || '').trim().slice(0, 120);
+    if (!periodLabel) {
+      res.status(400).json({ error: 'Tax period / month label is required.' });
+      return;
+    }
+
+    const paymentDate = String(b.paymentDate || new Date().toISOString().slice(0, 10)).trim().slice(0, 20);
+    const rawMethod = String(b.paymentMethod || 'bank_transfer').trim();
+    const paymentMethod: PayePaymentRecord['paymentMethod'] =
+      rawMethod === 'momo' || rawMethod === 'cash' || rawMethod === 'cheque'
+        ? rawMethod
+        : 'bank_transfer';
+
+    const reference = String(b.reference || '').trim().slice(0, 120);
+    if (!reference) {
+      res.status(400).json({ error: 'GRA receipt or payment reference number is required.' });
+      return;
+    }
+    const notes = String(b.notes || '').trim().slice(0, 400);
+
+    const requestedAccountId = String(b.moneyAccountId || '').trim();
+    const moneyAccount =
+      (requestedAccountId
+        ? db.moneyAccounts.find((m) => m.id === requestedAccountId && m.businessId === businessId)
+        : undefined) ||
+      db.moneyAccounts.find((m) => m.businessId === businessId && (paymentMethod === 'cash' ? m.kind === 'cash' : paymentMethod === 'momo' ? m.kind === 'momo' : m.kind === 'bank')) ||
+      db.moneyAccounts.find((m) => m.businessId === businessId);
+
+    const nowIso = new Date().toISOString();
+    const payId = `paye-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const expId = `exp-paye-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const jeId = `je-paye-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const jeNo = `JV-${new Date().getFullYear()}-${String(db.journalEntries.length + 1).padStart(4, '0')}`;
+
+    // 1. Deduct from selected money account balance
+    if (moneyAccount) {
+      moneyAccount.balance = Math.max(0, Math.round((moneyAccount.balance - amount) * 100) / 100);
+    }
+
+    // 2. Record in Expenses (appears in Expenses, Cashflow, Monthly Reports, Profit & Loss)
+    const expDesc = `GRA PAYE Tax Remittance — ${periodLabel} (Ref: ${reference})${notes ? ` · ${notes}` : ''}`;
+    const expense = {
+      id: expId,
+      businessId,
+      date: paymentDate,
+      category: 'PAYE Tax Remittance (GRA)',
+      description: expDesc,
+      amount,
+      accountCode: '2110',
+      moneyAccountId: moneyAccount?.id || requestedAccountId || 'acc-bank',
+      vendor: 'Ghana Revenue Authority (GRA)',
+      source: 'paye_payment' as const,
+      sourceId: payId,
+      reference,
+      createdAt: nowIso,
+    };
+    db.expenses.unshift(expense);
+
+    // 3. Update Ledger Accounts balances if present
+    const creditAccountLabel =
+      moneyAccount?.kind === 'bank' || paymentMethod === 'bank_transfer' || paymentMethod === 'cheque'
+        ? '1020 Bank accounts'
+        : moneyAccount?.kind === 'momo' || paymentMethod === 'momo'
+        ? '1030 Mobile money wallets'
+        : '1000 Cash on hand';
+    const creditCode = creditAccountLabel.slice(0, 4);
+
+    const payeLedger =
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '2110') ||
+      db.ledgerAccounts.find((a) => a.businessId === businessId && /paye|tax/i.test(a.name));
+    if (payeLedger) {
+      payeLedger.balance =
+        payeLedger.type === 'liability'
+          ? Math.max(0, Math.round((payeLedger.balance - amount) * 100) / 100)
+          : Math.round((payeLedger.balance + amount) * 100) / 100;
+    }
+    const cashOrBankLedger =
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === creditCode) ||
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '1000');
+    if (cashOrBankLedger) {
+      cashOrBankLedger.balance = Math.max(0, Math.round((cashOrBankLedger.balance - amount) * 100) / 100);
+    }
+
+    // 4. Post Double-Entry Journal Voucher (linked to expense so auto-post won't double-post it)
+    const journalEntry: JournalEntry = {
+      id: jeId,
+      businessId,
+      entryNo: jeNo,
+      entryDate: paymentDate,
+      debitAccount: '2110 PAYE tax payable (GRA)',
+      creditAccount: creditAccountLabel,
+      amount,
+      memo: `CEO recorded GRA PAYE payment for ${periodLabel} · Ref: ${reference}${notes ? ` · ${notes}` : ''}`,
+      sourceType: 'expense',
+      sourceId: expId,
+      recordedBy: req.authUser!.fullName,
+      createdAt: nowIso,
+    };
+    db.journalEntries.unshift(journalEntry);
+
+    // 5. Save PAYE Payment record
+    const payment: PayePaymentRecord = {
+      id: payId,
+      businessId,
+      payrollRunId: linkedRun?.id,
+      periodLabel,
+      amount,
+      paymentDate,
+      paymentMethod,
+      moneyAccountId: moneyAccount?.id || '',
+      moneyAccountName: moneyAccount?.name || creditAccountLabel,
+      reference,
+      notes: notes || undefined,
+      expenseId: expId,
+      journalEntryId: jeId,
+      journalEntryNo: jeNo,
+      recordedById: req.authUser!.id,
+      recordedByName: req.authUser!.fullName,
+      createdAt: nowIso,
+    };
+    if (!db.payePayments) db.payePayments = [];
+    db.payePayments.unshift(payment);
+
+    // 6. Update linked Payroll Run status if applicable
+    if (linkedRun) {
+      const prevPaid = Number(linkedRun.payePaidAmount || 0);
+      const nextPaid = Math.round((prevPaid + amount) * 100) / 100;
+      linkedRun.payePaidAmount = nextPaid;
+      linkedRun.payePaidDate = paymentDate;
+      linkedRun.payePaymentRef = reference;
+      linkedRun.payePaidBy = req.authUser!.fullName;
+      linkedRun.payeStatus = nextPaid >= Math.max(0, Number(linkedRun.totalPaye || 0) - 0.01) ? 'paid' : 'partial';
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'recorded PAYE tax payment',
+      `${periodLabel} — GHS ${amount.toFixed(2)}`,
+      `Ref: ${reference} · Voucher: ${jeNo} · Posted to Expenses & General Ledger`
+    );
+    saveDb(db);
+    res.status(201).json({ payment, expense, journalEntry, payrollRun: linkedRun });
   });
 
   // ── Allowances & Deductions (Pay Items) ────────────────────────────────
@@ -8633,6 +8824,7 @@ async function startServer() {
     }
     if (scope === 'payroll' || scope === 'all_transactions' || isFullWipe) {
       db.payrollRuns = [];
+      db.payePayments = [];
       db.staffLoans = [];
       db.savingsWithdrawals = [];
       db.savingsDeposits = [];

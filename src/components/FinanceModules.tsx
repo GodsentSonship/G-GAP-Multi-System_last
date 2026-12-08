@@ -19,6 +19,7 @@ import {
   FileSearch,
   Info,
   Landmark,
+  Lock,
   Pencil,
   Plus,
   Receipt,
@@ -32,6 +33,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
+import { PayePaymentModal } from './PayePaymentModal';
 import {
   computePayeClient,
   exportCsv,
@@ -1143,12 +1145,15 @@ const PAYE_BANDS: { label: string; limit: number; rate: number }[] = [
 ];
 
 export function GraTaxesPage() {
-  const { workspace, activeBusiness } = useApp();
+  const { user, workspace, activeBusiness } = useApp();
+  const isCeo = user?.role === 'ceo';
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const invoices = (workspace?.invoices || []).filter((i) => i.businessId === bizId);
   const payrollRuns = (workspace?.payrollRuns || []).filter((r) => r.businessId === bizId);
+  const payePayments = (workspace?.payePayments || []).filter((p) => p.businessId === bizId);
 
+  const [showPayeModal, setShowPayeModal] = useState(false);
   const [calcGross, setCalcGross] = useState('3500');
   const [ssnitMember, setSsnitMember] = useState(true);
 
@@ -1175,6 +1180,8 @@ export function GraTaxesPage() {
   const vatBase = totalSales + nhil + getfund + covid;
   const vat = vatBase * 0.15;
   const totalPayePayroll = payrollRuns.reduce((s, r) => s + Number(r.totalPaye || 0), 0);
+  const totalPayePaid = payePayments.reduce((s, p) => s + Number(p.amount || 0), 0);
+  const totalPayeOutstanding = Math.max(0, Math.round((totalPayePayroll - totalPayePaid) * 100) / 100);
   const totalSsnitPayroll = payrollRuns.reduce(
     (s, r) => s + Number(r.totalSsnitEmployee || 0) + Number(r.totalSsnitEmployer || 0),
     0
@@ -1246,7 +1253,10 @@ export function GraTaxesPage() {
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="text-xs font-medium text-muted-foreground">PAYE (from Payroll)</div>
           <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(totalPayePayroll, currency)}</div>
-          <div className="text-xs text-muted-foreground">Due 15th of next month</div>
+          <div className="text-xs text-muted-foreground">
+            Paid: <span className="font-medium text-emerald-700 dark:text-emerald-400">{formatMoney(totalPayePaid, currency)}</span>
+            {' · '}Bal: <span className="font-medium text-foreground">{formatMoney(totalPayeOutstanding, currency)}</span>
+          </div>
         </div>
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="text-xs font-medium text-muted-foreground">SSNIT Combined (18.5%)</div>
@@ -1265,6 +1275,100 @@ export function GraTaxesPage() {
           <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(vat, currency)}</div>
           <div className="text-xs text-muted-foreground">On levy-inclusive taxable base</div>
         </div>
+      </div>
+
+      {/* CEO-Only GRA PAYE Payment & Remittance Register */}
+      <div className="rounded-xl border border-border bg-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold flex items-center gap-2">
+              <ShieldCheck className="size-4 text-primary" />
+              PAYE Tax Payments Register (Posted to Books)
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Every recorded PAYE remittance automatically creates an expense, updates the paid-from
+              account balance, and posts a double-entry journal voucher.
+            </p>
+          </div>
+          {isCeo ? (
+            <button
+              type="button"
+              onClick={() => setShowPayeModal(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+            >
+              <Plus className="size-3.5" />
+              Record PAYE Payment
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+              <Lock className="size-3.5" />
+              CEO only can record PAYE payments
+            </span>
+          )}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-lg border border-border bg-muted/30 p-3">
+            <div className="text-[11px] text-muted-foreground">Total PAYE Assessed (Payroll)</div>
+            <div className="text-lg font-semibold tabular-nums">
+              {formatMoney(totalPayePayroll, currency)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+            <div className="text-[11px] text-muted-foreground">Total PAYE Paid to GRA</div>
+            <div className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+              {formatMoney(totalPayePaid, currency)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border bg-muted/30 p-3">
+            <div className="text-[11px] text-muted-foreground">Outstanding PAYE Balance</div>
+            <div className="text-lg font-semibold tabular-nums">
+              {formatMoney(totalPayeOutstanding, currency)}
+            </div>
+          </div>
+        </div>
+
+        {payePayments.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-xs text-muted-foreground">
+            No GRA PAYE payments have been recorded for this business yet.
+            {isCeo ? ' Click "Record PAYE Payment" above once PAYE is remitted.' : ''}
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border border-border">
+            <table className="w-full text-xs">
+              <thead className="bg-muted/50 text-muted-foreground">
+                <tr>
+                  <th className="px-3.5 py-2 text-left font-medium">Payment Date</th>
+                  <th className="px-3.5 py-2 text-left font-medium">Tax Period</th>
+                  <th className="px-3.5 py-2 text-left font-medium">GRA Receipt / Ref</th>
+                  <th className="px-3.5 py-2 text-left font-medium">Account / Method</th>
+                  <th className="px-3.5 py-2 text-left font-medium">Journal Voucher</th>
+                  <th className="px-3.5 py-2 text-left font-medium">Recorded By</th>
+                  <th className="px-3.5 py-2 text-right font-medium">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {payePayments.map((p) => (
+                  <tr key={p.id}>
+                    <td className="px-3.5 py-2.5 tabular-nums">{p.paymentDate}</td>
+                    <td className="px-3.5 py-2.5 font-medium text-foreground">{p.periodLabel}</td>
+                    <td className="px-3.5 py-2.5 font-mono text-foreground">{p.reference}</td>
+                    <td className="px-3.5 py-2.5 text-muted-foreground">
+                      {p.moneyAccountName || p.paymentMethod.replace('_', ' ')}
+                    </td>
+                    <td className="px-3.5 py-2.5 font-mono text-emerald-700 dark:text-emerald-400">
+                      {p.journalEntryNo || 'Posted'}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-muted-foreground">{p.recordedByName}</td>
+                    <td className="px-3.5 py-2.5 text-right font-semibold tabular-nums text-foreground">
+                      {formatMoney(p.amount, currency)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Interactive Graduated PAYE Calculator */}
@@ -1360,6 +1464,14 @@ export function GraTaxesPage() {
           </table>
         </div>
       </div>
+
+      <PayePaymentModal
+        key={showPayeModal ? 'tax-paye-open' : 'tax-paye-closed'}
+        open={showPayeModal}
+        businessId={bizId}
+        currency={currency}
+        onClose={() => setShowPayeModal(false)}
+      />
     </div>
   );
 }

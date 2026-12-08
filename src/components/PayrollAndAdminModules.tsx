@@ -18,6 +18,7 @@ import { ROLE_LABELS, formatDateTime, formatMoney } from '../lib/format';
 import { compressImageToAvatarDataUrl } from '../lib/catalog';
 import type { ApprenticeshipProgramme, Employee, PayrollRun, UserRoleCode, Vacancy } from '../types/ggap';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
+import { PayePaymentModal } from './PayePaymentModal';
 
 export function EmployeesPage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
@@ -392,13 +393,15 @@ export function EmployeesPage() {
 }
 
 export function PayrollRunsPage() {
-  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const { user, workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const bizId = activeBusiness?.id || '';
   const runs = (workspace?.payrollRuns || []).filter((r) => r.businessId === bizId);
   const [monthLabel, setMonthLabel] = useState('December 2026');
   const [running, setRunning] = useState(false);
   const [confirmDuplicate, setConfirmDuplicate] = useState(false);
   const [markPaidTarget, setMarkPaidTarget] = useState<PayrollRun | null>(null);
+  const [payeTargetRun, setPayeTargetRun] = useState<PayrollRun | null>(null);
 
   async function runPayrollInternal(force: boolean) {
     setRunning(true);
@@ -488,12 +491,43 @@ export function PayrollRunsPage() {
                       {run.monthLabel} →
                     </button>
                     <StatusLabel status={run.status} />
+                    {run.totalPaye > 0 && (
+                      <span
+                        className={`inline-block rounded-xs px-2 py-0.5 text-[11px] font-semibold ${
+                          run.payeStatus === 'paid'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : run.payeStatus === 'partial'
+                              ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                              : 'bg-muted text-muted-foreground'
+                        }`}
+                      >
+                        {run.payeStatus === 'paid'
+                          ? `PAYE Paid${run.payePaymentRef ? ` · ${run.payePaymentRef}` : ''}`
+                          : run.payeStatus === 'partial'
+                            ? `PAYE Partial (${formatMoney(run.payePaidAmount || 0)} / ${formatMoney(run.totalPaye)})`
+                            : 'PAYE Unpaid'}
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-muted-foreground">
-                    Run date: {run.runDate} · {run.staffCount} staff
+                    Run date: {run.runDate} · {run.staffCount} staff · Total PAYE:{' '}
+                    {formatMoney(run.totalPaye)}
+                    {run.payePaidDate && run.payeStatus === 'paid'
+                      ? ` · Remitted ${run.payePaidDate}`
+                      : ''}
                   </div>
                 </div>
-                <div className="flex items-center gap-4">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {isCeo && run.totalPaye > 0 && run.payeStatus !== 'paid' && (
+                    <button
+                      type="button"
+                      onClick={() => setPayeTargetRun(run)}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md bg-emerald-700 px-3 text-xs font-medium text-white hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ShieldCheck className="size-3.5" />
+                      Record PAYE Paid
+                    </button>
+                  )}
                   {run.status !== 'paid' && (
                     <button
                       type="button"
@@ -503,7 +537,7 @@ export function PayrollRunsPage() {
                       Mark as Paid
                     </button>
                   )}
-                  <div className="text-right tabular-nums">
+                  <div className="text-right tabular-nums pl-1">
                     <div className="text-xs text-muted-foreground">Total Net Payout</div>
                     <div className="text-lg font-bold text-primary">{formatMoney(run.totalNet)}</div>
                   </div>
@@ -517,6 +551,7 @@ export function PayrollRunsPage() {
                       <th className="px-4 py-2.5 text-right">Gross</th>
                       <th className="px-4 py-2.5 text-right">SSNIT (5.5%)</th>
                       <th className="px-4 py-2.5 text-right">PAYE</th>
+                      <th className="px-4 py-2.5 text-right">Savings</th>
                       <th className="px-4 py-2.5 text-right">Net Pay</th>
                     </tr>
                   </thead>
@@ -526,10 +561,24 @@ export function PayrollRunsPage() {
                         <td className="px-4 py-2.5 font-medium">
                           {item.fullName}{' '}
                           <span className="font-mono text-xs text-muted-foreground">({item.staffNumber})</span>
+                          {item.onProbation && (
+                            <span className="ml-2 inline-block rounded-xs bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                              Probation · No SSNIT
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.gross)}</td>
-                        <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.ssnitEmployee)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums">
+                          {item.onProbation ? (
+                            <span className="text-xs text-muted-foreground">Exempt (0.00)</span>
+                          ) : (
+                            formatMoney(item.ssnitEmployee)
+                          )}
+                        </td>
                         <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.paye)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums">
+                          {formatMoney(item.employeeSavings || 0)}
+                        </td>
                         <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-primary">
                           {formatMoney(item.netPay)}
                         </td>
@@ -568,12 +617,22 @@ export function PayrollRunsPage() {
         onCancel={() => setMarkPaidTarget(null)}
         onConfirm={() => void confirmMarkPaid()}
       />
+      <PayePaymentModal
+        key={payeTargetRun?.id || 'closed'}
+        open={Boolean(payeTargetRun)}
+        businessId={bizId}
+        currency={activeBusiness?.currency || 'GHS'}
+        initialRun={payeTargetRun}
+        onClose={() => setPayeTargetRun(null)}
+      />
     </div>
   );
 }
 
 export function PayrollRunDetailPage({ runId }: { runId: string }) {
-  const { workspace, activeBusiness, navigate } = useApp();
+  const { user, workspace, activeBusiness, navigate } = useApp();
+  const isCeo = user?.role === 'ceo';
+  const [showPayeModal, setShowPayeModal] = useState(false);
   const run = workspace?.payrollRuns.find((r) => r.id === runId);
   const runBiz = workspace?.businesses.find((b) => b.id === run?.businessId) || activeBusiness;
 
@@ -585,9 +644,12 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
     );
   }
 
+  const totalSavings =
+    run.totalSavings ?? run.items.reduce((s, i) => s + Number(i.employeeSavings || 0), 0);
+
   return (
     <div className="space-y-6">
-      <div className="no-print flex items-center justify-between">
+      <div className="no-print flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => navigate('/payroll/runs')}
@@ -595,14 +657,26 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
         >
           ← Back to payroll runs
         </button>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium cursor-pointer"
-        >
-          <Printer className="size-3.5" />
-          Print payroll schedule
-        </button>
+        <div className="flex items-center gap-2">
+          {isCeo && run.totalPaye > 0 && run.payeStatus !== 'paid' && (
+            <button
+              type="button"
+              onClick={() => setShowPayeModal(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-emerald-700 px-3 text-xs font-medium text-white hover:bg-emerald-800 cursor-pointer"
+            >
+              <ShieldCheck className="size-3.5" />
+              Record PAYE Paid
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium cursor-pointer"
+          >
+            <Printer className="size-3.5" />
+            Print payroll schedule
+          </button>
+        </div>
       </div>
 
       <div className="rounded-xl border border-border bg-card p-6 space-y-5">
@@ -623,12 +697,33 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
               <p className="text-xs text-muted-foreground">
                 Run Date: {run.runDate} · Staff Count: {run.staffCount} · Status: {run.status}
               </p>
+              {run.totalPaye > 0 && (
+                <p className="mt-1 text-xs font-medium">
+                  GRA PAYE Status:{' '}
+                  <span
+                    className={
+                      run.payeStatus === 'paid'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : run.payeStatus === 'partial'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-muted-foreground'
+                    }
+                  >
+                    {run.payeStatus === 'paid'
+                      ? `Paid on ${run.payePaidDate || '—'} (Ref: ${run.payePaymentRef || '—'} · By ${run.payePaidBy || 'CEO'})`
+                      : run.payeStatus === 'partial'
+                        ? `Partially paid (${formatMoney(run.payePaidAmount || 0)} of ${formatMoney(run.totalPaye)})`
+                        : 'Unpaid'}
+                  </span>
+                </p>
+              )}
             </div>
           </div>
           <div className="text-right text-sm tabular-nums space-y-0.5">
             <div>Gross: {formatMoney(run.totalGross)}</div>
             <div>Total PAYE: {formatMoney(run.totalPaye)}</div>
             <div>Employer SSNIT (13%): {formatMoney(run.totalSsnitEmployer)}</div>
+            <div>Total Savings Deducted: {formatMoney(totalSavings)}</div>
             <div className="text-lg font-bold text-primary">Total Net: {formatMoney(run.totalNet)}</div>
           </div>
         </div>
@@ -642,6 +737,7 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
                 <th className="px-4 py-2.5 text-right">SSNIT (5.5%)</th>
                 <th className="px-4 py-2.5 text-right">SSNIT Er (13%)</th>
                 <th className="px-4 py-2.5 text-right">GRA PAYE</th>
+                <th className="px-4 py-2.5 text-right">Savings</th>
                 <th className="px-4 py-2.5 text-right">Net Pay</th>
               </tr>
             </thead>
@@ -649,12 +745,21 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
               {run.items.map((item) => (
                 <tr key={item.employeeId}>
                   <td className="px-4 py-2.5 font-medium">
-                    {item.fullName} <span className="font-mono text-xs text-muted-foreground">({item.staffNumber})</span>
+                    {item.fullName}{' '}
+                    <span className="font-mono text-xs text-muted-foreground">({item.staffNumber})</span>
+                    {item.onProbation && (
+                      <span className="ml-2 inline-block rounded-xs bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                        Probation · No SSNIT
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.gross)}</td>
                   <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.ssnitEmployee)}</td>
                   <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.ssnitEmployer)}</td>
                   <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.paye)}</td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">
+                    {formatMoney(item.employeeSavings || 0)}
+                  </td>
                   <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-primary">{formatMoney(item.netPay)}</td>
                 </tr>
               ))}
@@ -662,6 +767,15 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
           </table>
         </div>
       </div>
+
+      <PayePaymentModal
+        key={showPayeModal ? run.id : 'detail-closed'}
+        open={showPayeModal}
+        businessId={run.businessId}
+        currency={runBiz?.currency || 'GHS'}
+        initialRun={run}
+        onClose={() => setShowPayeModal(false)}
+      />
     </div>
   );
 }

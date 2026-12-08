@@ -558,7 +558,7 @@ export interface ExpenseRecord {
   accountCode: string;
   moneyAccountId: string;
   vendor: string;
-  source?: 'manual' | 'supplier_payment' | 'purchase_order' | 'daily_closing';
+  source?: 'manual' | 'supplier_payment' | 'purchase_order' | 'daily_closing' | 'paye_payment';
   sourceId?: string;
   reference?: string;
   createdAt: string;
@@ -578,6 +578,8 @@ export interface Employee {
   basicSalary: number;
   allowances: number;
   ssnitMember: boolean;
+  onProbation?: boolean;
+  probationEndDate?: string;
   ssnitNumber?: string;
   tinNumber?: string;
   ghanaCardNumber?: string;
@@ -683,13 +685,20 @@ export interface PayrollRun {
   totalSsnitEmployee: number;
   totalSsnitEmployer: number;
   totalPaye: number;
+  totalSavings?: number;
   totalNet: number;
   savingsCredited?: boolean;
+  payeStatus?: 'unpaid' | 'partial' | 'paid';
+  payePaidAmount?: number;
+  payePaidDate?: string;
+  payePaymentRef?: string;
+  payePaidBy?: string;
   status: 'draft' | 'approved' | 'paid';
   items: {
     employeeId: string;
     fullName: string;
     staffNumber: string;
+    onProbation?: boolean;
     gross: number;
     ssnitEmployee: number;
     ssnitEmployer: number;
@@ -698,6 +707,26 @@ export interface PayrollRun {
     otherDeductions?: number;
     netPay: number;
   }[];
+}
+
+export interface PayePaymentRecord {
+  id: string;
+  businessId: string;
+  payrollRunId?: string;
+  periodLabel: string;
+  amount: number;
+  paymentDate: string;
+  paymentMethod: 'bank_transfer' | 'momo' | 'cash' | 'cheque';
+  moneyAccountId: string;
+  moneyAccountName?: string;
+  reference: string;
+  notes?: string;
+  expenseId?: string;
+  journalEntryId?: string;
+  journalEntryNo?: string;
+  recordedById: string;
+  recordedByName: string;
+  createdAt: string;
 }
 
 export interface ServiceReview {

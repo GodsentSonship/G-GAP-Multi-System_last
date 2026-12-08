@@ -1041,6 +1041,8 @@ export function EmployeesDirectoryView() {
     bankName: '',
     bankAccount: '',
     ssnitMember: true,
+    onProbation: false,
+    probationEndDate: '',
   });
   const [creatingEmp, setCreatingEmp] = useState(false);
 
@@ -1061,6 +1063,8 @@ export function EmployeesDirectoryView() {
     bankName: '',
     bankAccount: '',
     ssnitMember: true,
+    onProbation: false,
+    probationEndDate: '',
     status: 'active' as Employee['status'],
   });
   const [savingEmp, setSavingEmp] = useState(false);
@@ -1106,8 +1110,11 @@ export function EmployeesDirectoryView() {
         bankName: newForm.bankName.trim(),
         bankAccount: newForm.bankAccount.trim(),
         ssnitMember: newForm.ssnitMember,
+        onProbation: newForm.onProbation,
+        probationEndDate: newForm.onProbation ? newForm.probationEndDate : '',
+        savingsDeduction: Math.max(0, Number(newForm.savingsDeduction || 0)),
       });
-      if (Number(newForm.savingsDeduction || 0) > 0 && created?.id) {
+      if (created?.id && Number(newForm.savingsDeduction || 0) > 0 && !created.savingsDeduction) {
         await api.updateEmployee(created.id, {
           savingsDeduction: Number(newForm.savingsDeduction || 0),
         });
@@ -1130,6 +1137,8 @@ export function EmployeesDirectoryView() {
         bankName: '',
         bankAccount: '',
         ssnitMember: true,
+        onProbation: false,
+        probationEndDate: '',
       });
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to create employee.', 'error');
@@ -1155,8 +1164,29 @@ export function EmployeesDirectoryView() {
       bankName: emp.bankName || '',
       bankAccount: emp.bankAccount || '',
       ssnitMember: Boolean(emp.ssnitMember),
+      onProbation: Boolean(emp.onProbation),
+      probationEndDate: emp.probationEndDate || '',
       status: emp.status || 'active',
     });
+  };
+
+  const handleToggleProbation = async (emp: Employee) => {
+    const nextProbation = !emp.onProbation;
+    try {
+      await api.updateEmployee(emp.id, {
+        onProbation: nextProbation,
+        ...(nextProbation ? {} : { probationEndDate: '' }),
+      });
+      await refreshWorkspace();
+      toast(
+        nextProbation
+          ? `${emp.fullName} set to Probation (SSNIT paused; savings still deducted).`
+          : `${emp.fullName} confirmed off Probation (SSNIT active if enrolled).`,
+        'success'
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Failed to update probation status.', 'error');
+    }
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -1179,6 +1209,8 @@ export function EmployeesDirectoryView() {
         bankName: editForm.bankName.trim(),
         bankAccount: editForm.bankAccount.trim(),
         ssnitMember: editForm.ssnitMember,
+        onProbation: editForm.onProbation,
+        probationEndDate: editForm.onProbation ? editForm.probationEndDate : '',
         status: editForm.status,
       });
       await refreshWorkspace();
@@ -1583,6 +1615,17 @@ export function EmployeesDirectoryView() {
                           {emp.phone && (
                             <p className="mt-0.5 text-xs text-muted-foreground">{emp.phone}</p>
                           )}
+                          {emp.onProbation && (
+                            <p className="mt-1 inline-flex items-center gap-1 rounded-xs bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                              On probation · No SSNIT
+                              {emp.probationEndDate ? ` (ends ${emp.probationEndDate})` : ''}
+                            </p>
+                          )}
+                          {Number(emp.savingsDeduction || 0) > 0 && (
+                            <p className="mt-0.5 text-[11px] text-muted-foreground">
+                              Monthly savings deduction: {formatCedi(emp.savingsDeduction || 0, currency)}
+                            </p>
+                          )}
                           {missingPayout && (
                             <p className="mt-1 text-xs font-medium text-red-600 dark:text-red-400">
                               Bank/MoMo details missing — salary can&apos;t be paid
@@ -1633,6 +1676,19 @@ export function EmployeesDirectoryView() {
                             {linkedUser.active
                               ? 'Login active · Lock'
                               : 'Login locked · Unlock'}
+                          </button>
+                        )}
+                        {isManager && (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleProbation(emp)}
+                            className={`transition cursor-pointer ${
+                              emp.onProbation
+                                ? 'text-amber-700 hover:opacity-80 dark:text-amber-300'
+                                : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            {emp.onProbation ? 'End probation' : 'Set probation'}
                           </button>
                         )}
                         {isManager && (
@@ -1789,14 +1845,50 @@ export function EmployeesDirectoryView() {
                 />
               </div>
             </div>
-            <label className="inline-flex items-center gap-2 text-xs text-foreground">
-              <input
-                type="checkbox"
-                checked={newForm.ssnitMember}
-                onChange={(e) => setNewForm((p) => ({ ...p, ssnitMember: e.target.checked }))}
-              />
-              SSNIT contributor (5.5% employee / 13% employer)
-            </label>
+            <div className="space-y-2.5 rounded-xs border border-border bg-muted/30 p-3">
+              <label className="flex items-start gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newForm.onProbation}
+                  onChange={(e) => setNewForm((p) => ({ ...p, onProbation: e.target.checked }))}
+                  className="mt-0.5"
+                />
+                <span>
+                  On probation{' '}
+                  <span className="font-normal text-muted-foreground">
+                    (No SSNIT is deducted or paid during probation; employee savings is still deducted)
+                  </span>
+                </span>
+              </label>
+              {newForm.onProbation && (
+                <div className="pl-5">
+                  <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+                    Probation end date (optional)
+                  </label>
+                  <input
+                    type="date"
+                    value={newForm.probationEndDate}
+                    onChange={(e) =>
+                      setNewForm((p) => ({ ...p, probationEndDate: e.target.value }))
+                    }
+                    className="h-8 w-48 rounded-xs border border-border bg-background px-2.5 text-xs"
+                  />
+                </div>
+              )}
+              <label
+                className={`flex items-center gap-2 text-xs cursor-pointer ${
+                  newForm.onProbation ? 'text-muted-foreground' : 'text-foreground'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={newForm.ssnitMember}
+                  onChange={(e) => setNewForm((p) => ({ ...p, ssnitMember: e.target.checked }))}
+                />
+                SSNIT contributor (5.5% employee / 13% employer)
+                {newForm.onProbation ? ' — paused while on probation' : ''}
+              </label>
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1988,14 +2080,50 @@ export function EmployeesDirectoryView() {
                 />
               </div>
             </div>
-            <label className="inline-flex items-center gap-2 text-xs text-foreground">
-              <input
-                type="checkbox"
-                checked={editForm.ssnitMember}
-                onChange={(e) => setEditForm((p) => ({ ...p, ssnitMember: e.target.checked }))}
-              />
-              SSNIT contributor (5.5% employee / 13% employer)
-            </label>
+            <div className="space-y-2.5 rounded-xs border border-border bg-muted/30 p-3">
+              <label className="flex items-start gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editForm.onProbation}
+                  onChange={(e) => setEditForm((p) => ({ ...p, onProbation: e.target.checked }))}
+                  className="mt-0.5"
+                />
+                <span>
+                  On probation{' '}
+                  <span className="font-normal text-muted-foreground">
+                    (No SSNIT is deducted or paid during probation; employee savings is still deducted)
+                  </span>
+                </span>
+              </label>
+              {editForm.onProbation && (
+                <div className="pl-5">
+                  <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+                    Probation end date (optional)
+                  </label>
+                  <input
+                    type="date"
+                    value={editForm.probationEndDate}
+                    onChange={(e) =>
+                      setEditForm((p) => ({ ...p, probationEndDate: e.target.value }))
+                    }
+                    className="h-8 w-48 rounded-xs border border-border bg-background px-2.5 text-xs"
+                  />
+                </div>
+              )}
+              <label
+                className={`flex items-center gap-2 text-xs cursor-pointer ${
+                  editForm.onProbation ? 'text-muted-foreground' : 'text-foreground'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={editForm.ssnitMember}
+                  onChange={(e) => setEditForm((p) => ({ ...p, ssnitMember: e.target.checked }))}
+                />
+                SSNIT contributor (5.5% employee / 13% employer)
+                {editForm.onProbation ? ' — paused while on probation' : ''}
+              </label>
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -2217,6 +2345,14 @@ export function EmployeesDirectoryView() {
                   <p className="font-mono text-[11px] text-muted-foreground">
                     Staff No: {viewingFileEmp.staffNumber} · Hired: {viewingFileEmp.hireDate || '—'}
                   </p>
+                  {viewingFileEmp.onProbation && (
+                    <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                      Status: On Probation (SSNIT paused · Savings still deducted)
+                      {viewingFileEmp.probationEndDate
+                        ? ` · Ends ${viewingFileEmp.probationEndDate}`
+                        : ''}
+                    </p>
+                  )}
                   {viewingFileEmp.onboardingCompletedAt ? (
                     <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
                       Onboarding submitted:{' '}

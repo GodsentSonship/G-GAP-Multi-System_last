@@ -42,6 +42,7 @@ import type {
   MomoJournalEntry,
   MoneyAccount,
   PayItem,
+  PayePaymentRecord,
   Payment,
   PayrollRun,
   PrintJob,
@@ -90,6 +91,7 @@ export interface DatabaseState {
   archivedJournalEntries: JournalEntry[];
   employees: Employee[];
   payrollRuns: PayrollRun[];
+  payePayments?: PayePaymentRecord[];
   payItems?: PayItem[];
   staffLoans?: StaffLoan[];
   savingsWithdrawals?: SavingsWithdrawalRequest[];
@@ -1407,6 +1409,7 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     archivedJournalEntries: Array.isArray(parsed.archivedJournalEntries) ? parsed.archivedJournalEntries : [],
     employees: Array.isArray(parsed.employees) ? parsed.employees : [],
     payrollRuns: Array.isArray(parsed.payrollRuns) ? parsed.payrollRuns : [],
+    payePayments: Array.isArray(parsed.payePayments) ? parsed.payePayments : [],
     payItems: Array.isArray(parsed.payItems) ? parsed.payItems : [],
     staffLoans: Array.isArray(parsed.staffLoans) ? parsed.staffLoans : [],
     savingsWithdrawals: Array.isArray(parsed.savingsWithdrawals) ? parsed.savingsWithdrawals : [],
