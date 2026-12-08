@@ -430,6 +430,11 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  completeOnboarding: (body: Record<string, unknown>) =>
+    request<{ user: SafeUser; employee: Employee | null }>('/api/workspace/onboarding', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   createBusiness: (body: Record<string, unknown>) =>
     request<Business>('/api/workspace/businesses', {
       method: 'POST',
@@ -748,10 +753,13 @@ export const api = {
     password?: string;
     linkEmployeeId?: string | null;
   }) =>
-    request<{ user: SafeUser; temporaryPassword?: string }>('/api/workspace/users', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    request<{ user: SafeUser; temporaryPassword?: string; smsSent?: boolean; smsDetail?: string }>(
+      '/api/workspace/users',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
   updateUserAccess: (id: string, body: Record<string, unknown>) =>
     request<SafeUser>(`/api/workspace/users/${encodeURIComponent(id)}`, {
       method: 'PATCH',

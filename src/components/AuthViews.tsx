@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, ArrowLeft, CheckCircle2, Eye, EyeOff, Lock, ShieldCheck, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
+import { EmployeeOnboardingForm } from './EmployeeOnboardingForm';
 
 function PasswordResetFlow({
   initialEmail = '',
@@ -772,84 +773,7 @@ export function AuthPage() {
 }
 
 export function OnboardingPage() {
-  const { user, navigate, refreshWorkspace, toast } = useApp();
-  const [phone, setPhone] = useState(user?.phone || '');
-  const [region, setRegion] = useState(user?.region || 'Central');
-  const [district, setDistrict] = useState(user?.district || 'Ekumfi');
-  const [gps, setGps] = useState(user?.ghanaPostGps || '');
-  const [saving, setSaving] = useState(false);
-
-  async function saveProfile(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      await api.updateProfile({ phone, region, district, ghanaPostGps: gps });
-      await refreshWorkspace();
-      toast('Profile completed!');
-      navigate('/hub', { replace: true });
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-sidebar px-4 py-10">
-      <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl">
-        <h1 className="text-2xl font-semibold">Complete your profile</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Welcome, {user?.fullName}. Add your contact and Ghana Post GPS details.
-        </p>
-        <form onSubmit={saveProfile} className="mt-5 space-y-4">
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium">Phone number</span>
-            <input
-              required
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="024 000 0000"
-              className="h-11 w-full rounded-md border border-input bg-background px-3"
-            />
-          </label>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block space-y-1 text-sm">
-              <span className="font-medium">Region</span>
-              <input
-                value={region}
-                onChange={(e) => setRegion(e.target.value)}
-                className="h-11 w-full rounded-md border border-input bg-background px-3"
-              />
-            </label>
-            <label className="block space-y-1 text-sm">
-              <span className="font-medium">District</span>
-              <input
-                value={district}
-                onChange={(e) => setDistrict(e.target.value)}
-                className="h-11 w-full rounded-md border border-input bg-background px-3"
-              />
-            </label>
-          </div>
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium">Ghana Post GPS</span>
-            <input
-              value={gps}
-              onChange={(e) => setGps(e.target.value)}
-              placeholder="e.g. CF-1003-1003"
-              className="h-11 w-full rounded-md border border-input bg-background px-3 font-mono"
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={saving}
-            className="min-h-[44px] w-full rounded-md bg-primary text-sm font-medium text-primary-foreground cursor-pointer"
-          >
-            {saving ? 'Saving...' : 'Continue to workspace'}
-          </button>
-        </form>
-      </div>
-    </div>
-  );
+  return <EmployeeOnboardingForm />;
 }
 
 export function RecoverAccessPage() {

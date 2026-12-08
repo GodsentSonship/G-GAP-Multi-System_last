@@ -235,7 +235,11 @@ export function PeopleAccessPage() {
         password: '',
         linkEmployeeId: '',
       });
-      toast(`${res.user.fullName} added to People & Access.`);
+      toast(
+        res.smsSent
+          ? `${res.user.fullName} added — login SMS sent with email, temp password & app link.`
+          : `${res.user.fullName} added. ${res.smsDetail ? `SMS: ${res.smsDetail}` : ''}`
+      );
       if (res.temporaryPassword) {
         setIssuedCreds({
           fullName: res.user.fullName,

@@ -121,6 +121,10 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
   if (!user) return null;
 
+  if (user.needsOnboarding && user.role !== 'ceo') {
+    return <OnboardingPage />;
+  }
+
   const allowed = canAccessPath(user.role, workspace?.rolePermissions, path);
   if (!allowed) {
     const reqKey = getRequiredPermissionForPath(path);

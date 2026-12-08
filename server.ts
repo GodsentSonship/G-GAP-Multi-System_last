@@ -3825,6 +3825,184 @@ async function startServer() {
     res.json({ user: sanitizeUser(user) });
   });
 
+  app.post('/api/workspace/onboarding', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = db.users.find((u) => u.id === req.authUser!.id);
+    if (!user) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+    const b = (req.body || {}) as Record<string, unknown>;
+    const str = (key: string, max = 300) => String(b[key] ?? '').trim().slice(0, max);
+
+    const fullName = str('fullName', 140) || user.fullName;
+    const phone = str('phone', 40);
+    if (!phone) {
+      res.status(400).json({ error: 'Phone number is required.' });
+      return;
+    }
+
+    const payoutMethod: 'momo' | 'bank' = b.payoutMethod === 'bank' ? 'bank' : 'momo';
+    const momoNetwork = str('momoNetwork', 40) || 'MTN';
+    const momoNumber = str('momoNumber', 40);
+    const momoAccountName = str('momoAccountName', 140) || fullName;
+    const bankName = str('bankName', 120);
+    const bankBranch = str('bankBranch', 120);
+    const bankAccount = str('bankAccount', 60);
+    const bankAccountName = str('bankAccountName', 140) || fullName;
+
+    if (payoutMethod === 'momo' && !momoNumber) {
+      res.status(400).json({ error: 'Mobile Money number is required for MoMo payout.' });
+      return;
+    }
+    if (payoutMethod === 'bank' && (!bankName || !bankAccount)) {
+      res.status(400).json({ error: 'Bank name and account number are required for Bank payout.' });
+      return;
+    }
+
+    let cleanedPhoto: string | undefined = user.avatarUrl;
+    if (b.passportPhotoUrl !== undefined) {
+      const rawPhoto = String(b.passportPhotoUrl || '').trim();
+      if (!rawPhoto) {
+        cleanedPhoto = undefined;
+      } else {
+        const valid = sanitizeProfileAvatar(rawPhoto);
+        if (!valid) {
+          res.status(400).json({
+            error: 'Invalid passport picture. Upload a PNG, JPG, or WEBP image under 2 MB.',
+          });
+          return;
+        }
+        cleanedPhoto = valid;
+      }
+    }
+
+    const newPassword = String(b.newPassword || '').trim();
+    if (newPassword) {
+      if (newPassword.length < 6) {
+        res.status(400).json({ error: 'New password must be at least 6 characters.' });
+        return;
+      }
+      user.passwordHash = hashPassword(newPassword);
+    }
+
+    const region = str('region', 80) || user.region || 'Central';
+    const district = str('district', 100) || user.district || '';
+    const ghanaPostGps = str('ghanaPostGps', 40);
+    const ssnitNumber = str('ssnitNumber', 60);
+
+    // Update user account profile
+    user.fullName = fullName;
+    user.phone = phone;
+    user.region = region;
+    user.district = district;
+    user.ghanaPostGps = ghanaPostGps;
+    user.payoutMethod = payoutMethod;
+    user.momoNetwork = momoNetwork;
+    user.momoNumber = momoNumber || phone;
+    user.bankName = bankName;
+    user.bankAccount = bankAccount;
+    user.bankAccountName = bankAccountName;
+    if (cleanedPhoto !== undefined) user.avatarUrl = cleanedPhoto;
+    user.needsOnboarding = false;
+
+    // Create or update linked Employee File record
+    const targetBizId = user.businessId || db.businesses[0]?.id || '';
+    let emp =
+      db.employees.find((e) => e.userId === user.id) ||
+      db.employees.find(
+        (e) => e.email && e.email.trim().toLowerCase() === user.email.trim().toLowerCase()
+      ) ||
+      null;
+
+    const nowIso = new Date().toISOString();
+    const roleLabel = user.role
+      .replace(/_/g, ' ')
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+    if (!emp && targetBizId) {
+      const nextNum = db.employees.length + 1;
+      emp = {
+        id: `emp-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        businessId: targetBizId,
+        userId: user.id,
+        staffNumber: `EMP-${new Date().getFullYear()}-${String(nextNum).padStart(4, '0')}`,
+        fullName,
+        phone,
+        email: user.email,
+        jobTitle: str('jobTitle', 120) || roleLabel,
+        employmentType: 'full_time',
+        hireDate: nowIso.slice(0, 10),
+        basicSalary: 0,
+        allowances: 0,
+        ssnitMember: Boolean(ssnitNumber),
+        payoutMethod,
+        momoNetwork,
+        momoNumber: momoNumber || phone,
+        bankName,
+        bankAccount,
+        savingsBalance: 0,
+        loanBalance: 0,
+        status: 'active',
+      };
+      db.employees.unshift(emp);
+    }
+
+    if (emp) {
+      emp.userId = user.id;
+      emp.fullName = fullName;
+      emp.phone = phone;
+      emp.email = user.email;
+      emp.ssnitNumber = ssnitNumber;
+      emp.ssnitMember = Boolean(ssnitNumber) || emp.ssnitMember;
+      emp.tinNumber = str('tinNumber', 60);
+      emp.ghanaCardNumber = str('ghanaCardNumber', 60);
+      if (cleanedPhoto !== undefined) emp.passportPhotoUrl = cleanedPhoto;
+      emp.dateOfBirth = str('dateOfBirth', 30);
+      emp.gender = str('gender', 30);
+      emp.maritalStatus = str('maritalStatus', 40);
+      emp.nationality = str('nationality', 60) || 'Ghanaian';
+      emp.hometown = str('hometown', 100);
+      emp.residentialAddress = str('residentialAddress', 240);
+      emp.region = region;
+      emp.district = district;
+      emp.ghanaPostGps = ghanaPostGps;
+      emp.languagesSpoken = str('languagesSpoken', 180);
+      emp.payoutMethod = payoutMethod;
+      emp.momoNetwork = momoNetwork;
+      emp.momoNumber = momoNumber || phone;
+      emp.momoAccountName = momoAccountName;
+      emp.bankName = bankName;
+      emp.bankBranch = bankBranch;
+      emp.bankAccount = bankAccount;
+      emp.bankAccountName = bankAccountName;
+      emp.highestQualification = str('highestQualification', 120);
+      emp.institution = str('institution', 160);
+      emp.yearCompleted = str('yearCompleted', 20);
+      emp.previousExperience = str('previousExperience', 1000);
+      emp.skills = str('skills', 400);
+      emp.emergencyContactName = str('emergencyContactName', 140);
+      emp.emergencyContactRelation = str('emergencyContactRelation', 80);
+      emp.emergencyContactPhone = str('emergencyContactPhone', 40);
+      emp.emergencyContactAddress = str('emergencyContactAddress', 240);
+      emp.guarantorName = str('guarantorName', 140);
+      emp.guarantorRelation = str('guarantorRelation', 100);
+      emp.guarantorPhone = str('guarantorPhone', 40);
+      emp.guarantorAddress = str('guarantorAddress', 240);
+      emp.onboardingCompletedAt = nowIso;
+    }
+
+    appendAudit(
+      db,
+      user,
+      'completed employee onboarding',
+      user.fullName,
+      emp ? `Updated employee file (${emp.staffNumber})` : 'Completed onboarding profile'
+    );
+    saveDb(db);
+    res.json({ user: sanitizeUser(user), employee: emp });
+  });
+
   // Businesses
   app.post('/api/workspace/businesses', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
@@ -7758,7 +7936,7 @@ async function startServer() {
   });
 
   // Recruitment, Users, Settings, Reviews
-  app.post('/api/workspace/users', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/workspace/users', requireAuth, async (req: AuthedRequest, res) => {
     const db = getDb();
     if (req.authUser!.role !== 'ceo') {
       res.status(403).json({ error: 'Only CEO / Administrator can add team members.' });
@@ -7816,7 +7994,7 @@ async function startServer() {
       branchId: null,
       departmentId: null,
       active: true,
-      needsOnboarding: false,
+      needsOnboarding: role !== 'ceo',
       payoutMethod: 'momo',
       momoNetwork: 'MTN',
       momoNumber: phone,
@@ -7845,16 +8023,14 @@ async function startServer() {
       newUser.fullName,
       `Email: ${newUser.email}, Role: ${newUser.role}`
     );
-    const inviteOrg =
-      (businessId ? db.businesses.find((bz) => bz.id === businessId)?.name : undefined) ||
-      db.settings.groupName ||
-      "G'GAP Group";
-    const loginUrl = `${getPaymentBaseUrl(undefined, req)}/auth`;
+    const assignedBiz = businessId ? db.businesses.find((bz) => bz.id === businessId) : undefined;
+    const inviteOrg = assignedBiz?.name || db.settings.groupName || "G'GAP Group";
+    const loginUrl = `${getPaymentBaseUrl(assignedBiz, req)}/auth`;
     const inviteParagraphs = [
       `Hello ${newUser.fullName},`,
       `You have been invited to join ${inviteOrg} on the G'GAP Multi-Business Portal.`,
       `Sign in at: ${loginUrl}`,
-      `For security, please change your temporary password immediately after signing in via your Profile page.`,
+      `After signing in, please complete your employee file form and update your temporary password.`,
     ];
     void sendTransactionalEmail(db, {
       businessId: businessId || db.businesses[0]?.id || '',
@@ -7879,10 +8055,32 @@ async function startServer() {
       sensitive: true,
       redactedPreview: `Staff invitation email issued for role ${role.replace(/_/g, ' ')} (password redacted).`,
     }).then(() => saveDb(db));
+
+    // Send SMS invitation with Email, Temporary Password & sign-in link
+    let smsSent = false;
+    let smsDetail = 'No phone number provided for SMS.';
+    if (phone) {
+      const smsBiz =
+        (assignedBiz?.smsSettings?.enabled && assignedBiz.smsSettings.apiKey
+          ? assignedBiz
+          : undefined) ||
+        db.businesses.find((bz) => bz.smsSettings?.enabled && bz.smsSettings.apiKey);
+      if (smsBiz) {
+        const smsText = `${newUser.fullName}, welcome to ${inviteOrg}! Your login details — Email: ${newUser.email}, Temp Password: ${finalPassword}. Open the app here: ${loginUrl}`;
+        const smsRes = await sendSmsViaGateway(smsBiz, phone, smsText);
+        smsSent = smsRes.ok;
+        smsDetail = smsRes.detail;
+      } else {
+        smsDetail = 'SMS gateway is not active yet in Business → SMS settings.';
+      }
+    }
+
     saveDb(db);
     res.status(201).json({
       user: sanitizeUser(newUser),
       ...(generatedPassword ? { temporaryPassword: generatedPassword } : {}),
+      smsSent,
+      smsDetail,
     });
   });
 

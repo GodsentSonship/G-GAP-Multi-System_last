@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Coins,
+  FileText,
   HandCoins,
   Landmark,
   Pencil,
@@ -8,6 +9,7 @@ import {
   Printer,
   SlidersHorizontal,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -982,6 +984,7 @@ export function EmployeesDirectoryView() {
 
   const [hrTab, setHrTab] = useState<'resignation' | 'leave'>('resignation');
   const [search, setSearch] = useState('');
+  const [viewingFileEmp, setViewingFileEmp] = useState<Employee | null>(null);
 
   const employees = useMemo(
     () => (workspace?.employees || []).filter((e) => e.businessId === bizId),
@@ -1561,17 +1564,32 @@ export function EmployeesDirectoryView() {
                     className="border-b border-border/80 align-middle last:border-b-0"
                   >
                     <td className="py-4 pr-4">
-                      <p className="font-semibold uppercase tracking-wide text-foreground">
-                        {emp.fullName}
-                      </p>
-                      {emp.phone && (
-                        <p className="mt-0.5 text-xs text-muted-foreground">{emp.phone}</p>
-                      )}
-                      {missingPayout && (
-                        <p className="mt-1 text-xs font-medium text-red-600 dark:text-red-400">
-                          Bank/MoMo details missing — salary can&apos;t be paid
-                        </p>
-                      )}
+                      <div className="flex items-center gap-3">
+                        {emp.passportPhotoUrl || linkedUser?.avatarUrl ? (
+                          <img
+                            src={emp.passportPhotoUrl || linkedUser?.avatarUrl}
+                            alt={emp.fullName}
+                            className="size-10 shrink-0 rounded-md border border-border object-cover"
+                          />
+                        ) : (
+                          <div className="flex size-10 shrink-0 items-center justify-center rounded-md border border-border bg-muted text-muted-foreground">
+                            <User className="size-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-semibold uppercase tracking-wide text-foreground">
+                            {emp.fullName}
+                          </p>
+                          {emp.phone && (
+                            <p className="mt-0.5 text-xs text-muted-foreground">{emp.phone}</p>
+                          )}
+                          {missingPayout && (
+                            <p className="mt-1 text-xs font-medium text-red-600 dark:text-red-400">
+                              Bank/MoMo details missing — salary can&apos;t be paid
+                            </p>
+                          )}
+                        </div>
+                      </div>
                     </td>
                     <td className="py-4 px-3 text-sm text-foreground">{emp.staffNumber}</td>
                     <td className="py-4 px-3 text-sm text-foreground">{emp.jobTitle}</td>
@@ -1595,39 +1613,49 @@ export function EmployeesDirectoryView() {
                       </span>
                     </td>
                     <td className="py-4 pl-3 text-right whitespace-nowrap">
-                      {isManager && (
-                        <div className="inline-flex items-center gap-4 text-xs font-semibold">
-                          {linkedUser && !isSelf && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleLogin(emp)}
-                              className="text-foreground transition hover:text-primary"
-                            >
-                              {linkedUser.active
-                                ? 'Login active · Lock'
-                                : 'Login locked · Unlock'}
-                            </button>
-                          )}
+                      <div className="inline-flex items-center gap-4 text-xs font-semibold">
+                        {(isManager || isSelf) && (
+                          <button
+                            type="button"
+                            onClick={() => setViewingFileEmp(emp)}
+                            className="inline-flex items-center gap-1 text-primary transition hover:opacity-80 cursor-pointer"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            File
+                          </button>
+                        )}
+                        {isManager && linkedUser && !isSelf && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleLogin(emp)}
+                            className="text-foreground transition hover:text-primary cursor-pointer"
+                          >
+                            {linkedUser.active
+                              ? 'Login active · Lock'
+                              : 'Login locked · Unlock'}
+                          </button>
+                        )}
+                        {isManager && (
                           <button
                             type="button"
                             onClick={() => openEditEmployee(emp)}
-                            className="text-foreground transition hover:text-primary"
+                            className="text-foreground transition hover:text-primary cursor-pointer"
                           >
                             Edit
                           </button>
-                          {!isSelf && (
-                            <button
-                              type="button"
-                              onClick={() => setDeletingEmp(emp)}
-                              title={`Delete ${emp.fullName}`}
-                              aria-label={`Delete ${emp.fullName}`}
-                              className="text-red-600 transition hover:opacity-75 dark:text-red-400"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          )}
-                        </div>
-                      )}
+                        )}
+                        {isManager && !isSelf && (
+                          <button
+                            type="button"
+                            onClick={() => setDeletingEmp(emp)}
+                            title={`Delete ${emp.fullName}`}
+                            aria-label={`Delete ${emp.fullName}`}
+                            className="text-red-600 transition hover:opacity-75 dark:text-red-400 cursor-pointer"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -2152,6 +2180,347 @@ export function EmployeesDirectoryView() {
               </button>
             </div>
           </form>
+        </ModalShell>
+      )}
+
+      {/* Employee File viewer modal */}
+      {viewingFileEmp && (
+        <ModalShell
+          title="Employee File"
+          subtitle={`${viewingFileEmp.staffNumber} · ${activeBusiness?.name || ''}`}
+          onClose={() => setViewingFileEmp(null)}
+          maxWidth="max-w-3xl"
+        >
+          <div className="space-y-5 text-xs">
+            {/* Header strip with passport photo */}
+            <div className="flex flex-col gap-4 rounded-md border border-border bg-muted/25 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-4">
+                <div className="flex size-24 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-background">
+                  {viewingFileEmp.passportPhotoUrl ? (
+                    <img
+                      src={viewingFileEmp.passportPhotoUrl}
+                      alt={viewingFileEmp.fullName}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <User className="size-8 text-muted-foreground/60" />
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <p className="text-base font-bold uppercase tracking-wide text-foreground">
+                    {viewingFileEmp.fullName}
+                  </p>
+                  <p className="text-xs font-medium text-foreground">
+                    {viewingFileEmp.jobTitle || 'Staff'} ·{' '}
+                    {formatEmploymentType(viewingFileEmp.employmentType)}
+                  </p>
+                  <p className="font-mono text-[11px] text-muted-foreground">
+                    Staff No: {viewingFileEmp.staffNumber} · Hired: {viewingFileEmp.hireDate || '—'}
+                  </p>
+                  {viewingFileEmp.onboardingCompletedAt ? (
+                    <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                      Onboarding submitted:{' '}
+                      {new Date(viewingFileEmp.onboardingCompletedAt).toLocaleDateString('en-GH', {
+                        year: 'numeric',
+                        month: 'short',
+                        day: 'numeric',
+                      })}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                      Onboarding form not yet submitted by employee
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 self-start rounded-xs border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted print:hidden cursor-pointer sm:self-center"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print file
+              </button>
+            </div>
+
+            {/* 1. Personal & Identity */}
+            <div className="space-y-2">
+              <h3 className="border-b border-border pb-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                1. Personal &amp; Identity Details
+              </h3>
+              <dl className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-3">
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Phone</dt>
+                  <dd className="font-medium text-foreground">{viewingFileEmp.phone || '—'}</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Email</dt>
+                  <dd className="font-medium text-foreground break-all">
+                    {viewingFileEmp.email || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Ghana Card No.</dt>
+                  <dd className="font-mono font-medium text-foreground">
+                    {viewingFileEmp.ghanaCardNumber || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Date of Birth</dt>
+                  <dd className="font-medium text-foreground">
+                    {viewingFileEmp.dateOfBirth || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Gender</dt>
+                  <dd className="font-medium text-foreground">{viewingFileEmp.gender || '—'}</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Marital Status</dt>
+                  <dd className="font-medium text-foreground">
+                    {viewingFileEmp.maritalStatus || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Nationality</dt>
+                  <dd className="font-medium text-foreground">
+                    {viewingFileEmp.nationality || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Hometown</dt>
+                  <dd className="font-medium text-foreground">{viewingFileEmp.hometown || '—'}</dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">GhanaPost GPS</dt>
+                  <dd className="font-mono font-medium text-foreground">
+                    {viewingFileEmp.ghanaPostGps || '—'}
+                  </dd>
+                </div>
+                <div className="sm:col-span-2">
+                  <dt className="text-[11px] text-muted-foreground">Residential Address</dt>
+                  <dd className="font-medium text-foreground">
+                    {viewingFileEmp.residentialAddress || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Region / District</dt>
+                  <dd className="font-medium text-foreground">
+                    {[viewingFileEmp.region, viewingFileEmp.district].filter(Boolean).join(' · ') ||
+                      '—'}
+                  </dd>
+                </div>
+                <div className="sm:col-span-3">
+                  <dt className="text-[11px] text-muted-foreground">Languages Spoken</dt>
+                  <dd className="font-medium text-foreground">
+                    {viewingFileEmp.languagesSpoken || '—'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            {/* 2. Statutory & Payment */}
+            <div className="space-y-2">
+              <h3 className="border-b border-border pb-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                2. Statutory &amp; Salary Payment Details
+              </h3>
+              <dl className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-3">
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">SSNIT Number</dt>
+                  <dd className="font-mono font-medium text-foreground">
+                    {viewingFileEmp.ssnitNumber || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">GRA TIN Number</dt>
+                  <dd className="font-mono font-medium text-foreground">
+                    {viewingFileEmp.tinNumber || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Payout Method</dt>
+                  <dd className="font-medium uppercase text-foreground">
+                    {viewingFileEmp.payoutMethod === 'bank' ? 'Bank Account' : 'Mobile Money (MoMo)'}
+                  </dd>
+                </div>
+                {viewingFileEmp.payoutMethod === 'bank' ? (
+                  <>
+                    <div>
+                      <dt className="text-[11px] text-muted-foreground">Bank Name</dt>
+                      <dd className="font-medium text-foreground">
+                        {viewingFileEmp.bankName || '—'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[11px] text-muted-foreground">Branch</dt>
+                      <dd className="font-medium text-foreground">
+                        {viewingFileEmp.bankBranch || '—'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[11px] text-muted-foreground">Account Number</dt>
+                      <dd className="font-mono font-medium text-foreground">
+                        {viewingFileEmp.bankAccount || '—'}
+                      </dd>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <dt className="text-[11px] text-muted-foreground">Account Holder Name</dt>
+                      <dd className="font-medium text-foreground">
+                        {viewingFileEmp.bankAccountName || '—'}
+                      </dd>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <dt className="text-[11px] text-muted-foreground">MoMo Network</dt>
+                      <dd className="font-medium text-foreground">
+                        {viewingFileEmp.momoNetwork || '—'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[11px] text-muted-foreground">MoMo Number</dt>
+                      <dd className="font-mono font-medium text-foreground">
+                        {viewingFileEmp.momoNumber || '—'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[11px] text-muted-foreground">Registered Name</dt>
+                      <dd className="font-medium text-foreground">
+                        {viewingFileEmp.momoAccountName || '—'}
+                      </dd>
+                    </div>
+                  </>
+                )}
+              </dl>
+            </div>
+
+            {/* 3. Education & Experience */}
+            <div className="space-y-2">
+              <h3 className="border-b border-border pb-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                3. Education, Qualifications &amp; Experience
+              </h3>
+              <dl className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-3">
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Highest Qualification</dt>
+                  <dd className="font-medium text-foreground">
+                    {viewingFileEmp.highestQualification || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Institution</dt>
+                  <dd className="font-medium text-foreground">
+                    {viewingFileEmp.institution || '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[11px] text-muted-foreground">Year Completed</dt>
+                  <dd className="font-medium text-foreground">
+                    {viewingFileEmp.yearCompleted || '—'}
+                  </dd>
+                </div>
+                <div className="sm:col-span-3">
+                  <dt className="text-[11px] text-muted-foreground">Key Skills</dt>
+                  <dd className="font-medium text-foreground">{viewingFileEmp.skills || '—'}</dd>
+                </div>
+                <div className="sm:col-span-3">
+                  <dt className="text-[11px] text-muted-foreground">Previous Work Experience</dt>
+                  <dd className="whitespace-pre-line font-medium text-foreground">
+                    {viewingFileEmp.previousExperience || '—'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            {/* 4. Emergency Contact & Guarantor */}
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+              <div className="space-y-2">
+                <h3 className="border-b border-border pb-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  4. Emergency Contact (Next of Kin)
+                </h3>
+                <dl className="space-y-1.5">
+                  <div>
+                    <dt className="text-[11px] text-muted-foreground">Name</dt>
+                    <dd className="font-medium text-foreground">
+                      {viewingFileEmp.emergencyContactName || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-muted-foreground">Relationship</dt>
+                    <dd className="font-medium text-foreground">
+                      {viewingFileEmp.emergencyContactRelation || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-muted-foreground">Phone</dt>
+                    <dd className="font-medium text-foreground">
+                      {viewingFileEmp.emergencyContactPhone || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-muted-foreground">Address</dt>
+                    <dd className="font-medium text-foreground">
+                      {viewingFileEmp.emergencyContactAddress || '—'}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+              <div className="space-y-2">
+                <h3 className="border-b border-border pb-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  5. Referee / Guarantor
+                </h3>
+                <dl className="space-y-1.5">
+                  <div>
+                    <dt className="text-[11px] text-muted-foreground">Name</dt>
+                    <dd className="font-medium text-foreground">
+                      {viewingFileEmp.guarantorName || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-muted-foreground">Relationship / Occupation</dt>
+                    <dd className="font-medium text-foreground">
+                      {viewingFileEmp.guarantorRelation || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-muted-foreground">Phone</dt>
+                    <dd className="font-medium text-foreground">
+                      {viewingFileEmp.guarantorPhone || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-muted-foreground">Address</dt>
+                    <dd className="font-medium text-foreground">
+                      {viewingFileEmp.guarantorAddress || '—'}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-border pt-3 print:hidden">
+              {isManager && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewingFileEmp;
+                    setViewingFileEmp(null);
+                    openEditEmployee(target);
+                  }}
+                  className="rounded-xs border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+                >
+                  Edit payroll record
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setViewingFileEmp(null)}
+                className="rounded-xs bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </ModalShell>
       )}
 
