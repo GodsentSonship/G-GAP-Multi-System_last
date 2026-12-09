@@ -21,6 +21,7 @@ import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitive
 import { PayePaymentModal } from './PayePaymentModal';
 import { SsnitPaymentModal } from './SsnitPaymentModal';
 import { CagdPayrollSchedule } from './CagdPayrollSchedule';
+import { PayslipDocument } from './PayslipDocument';
 
 export function EmployeesPage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
@@ -407,6 +408,10 @@ export function PayrollRunsPage() {
   const [deleteTarget, setDeleteTarget] = useState<PayrollRun | null>(null);
   const [payeTargetRun, setPayeTargetRun] = useState<PayrollRun | null>(null);
   const [ssnitTargetRun, setSsnitTargetRun] = useState<PayrollRun | null>(null);
+  const [payslipPreview, setPayslipPreview] = useState<{
+    run: PayrollRun;
+    item: PayrollRun['items'][number];
+  } | null>(null);
 
   async function runPayrollInternal(force: boolean) {
     setRunning(true);
@@ -482,7 +487,8 @@ export function PayrollRunsPage() {
       );
 
       return (
-    <div className="space-y-6">
+    <>
+    <div className={`space-y-6 ${payslipPreview ? 'print:hidden' : ''}`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
@@ -684,6 +690,7 @@ export function PayrollRunsPage() {
                       <th className="px-4 py-2.5 text-right">PAYE</th>
                       <th className="px-4 py-2.5 text-right">Savings</th>
                       <th className="px-4 py-2.5 text-right">Net Pay</th>
+                      <th className="px-4 py-2.5 text-right">Payslip</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
@@ -712,6 +719,16 @@ export function PayrollRunsPage() {
                         </td>
                         <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-primary">
                           {formatMoney(item.netPay)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setPayslipPreview({ run, item })}
+                            className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
+                          >
+                            <Printer className="size-3" />
+                            Payslip
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -782,6 +799,63 @@ export function PayrollRunsPage() {
         onClose={() => setSsnitTargetRun(null)}
       />
     </div>
+
+    {payslipPreview && (
+      <div
+        className="payslip-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Payslip ${payslipPreview.item.fullName}`}
+        onClick={() => setPayslipPreview(null)}
+      >
+        <div
+          className="payslip-modal-shell max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-sm border border-border bg-card p-5 shadow-xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3 print:hidden">
+            <div>
+              <h2 className="text-base font-semibold text-foreground">
+                Payslip · {payslipPreview.run.monthLabel}
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                {payslipPreview.item.fullName} ({payslipPreview.item.staffNumber})
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 cursor-pointer"
+              >
+                <Printer className="size-3.5" />
+                Print Payslip (A4)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPayslipPreview(null)}
+                className="inline-flex items-center rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+          <PayslipDocument
+            run={payslipPreview.run}
+            item={payslipPreview.item}
+            allRuns={workspace?.payrollRuns || []}
+            business={
+              workspace?.businesses.find((b) => b.id === payslipPreview.run.businessId) ||
+              activeBusiness
+            }
+            settings={workspace?.settings}
+            employee={(workspace?.employees || []).find(
+              (e) => e.id === payslipPreview.item.employeeId
+            )}
+          />
+        </div>
+      </div>
+    )}
+    </>
   );
 }
 
@@ -794,10 +868,12 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
   const [confirmPay, setConfirmPay] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [selectedPayslipEmpId, setSelectedPayslipEmpId] = useState<string>('');
 
   const run = workspace?.payrollRuns.find((r) => r.id === runId);
   const runBiz = workspace?.businesses.find((b) => b.id === run?.businessId) || activeBusiness;
   const bizEmployees = (workspace?.employees || []).filter((e) => e.businessId === run?.businessId);
+  const selectedPayslipItem = run?.items.find((i) => i.employeeId === selectedPayslipEmpId) || null;
 
   if (!run) {
     return (
@@ -845,7 +921,8 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
   }
 
   return (
-    <div className="space-y-5">
+    <>
+    <div className={`space-y-5 ${selectedPayslipItem ? 'print:hidden' : ''}`}>
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
@@ -884,6 +961,19 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
               Pay SSNIT (18.5%)
             </button>
           )}
+          <select
+            value={selectedPayslipEmpId}
+            onChange={(e) => setSelectedPayslipEmpId(e.target.value)}
+            aria-label="View staff payslip"
+            className="h-[38px] rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground cursor-pointer"
+          >
+            <option value="">Employee Payslip...</option>
+            {run.items.map((item) => (
+              <option key={item.employeeId} value={item.employeeId}>
+                {item.fullName} ({item.staffNumber})
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             onClick={() => window.print()}
@@ -952,11 +1042,64 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
         onClose={() => setShowSsnitModal(false)}
       />
     </div>
+
+    {selectedPayslipItem && (
+      <div
+        className="payslip-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Payslip ${selectedPayslipItem.fullName}`}
+        onClick={() => setSelectedPayslipEmpId('')}
+      >
+        <div
+          className="payslip-modal-shell max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-sm border border-border bg-card p-5 shadow-xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3 print:hidden">
+            <div>
+              <h2 className="text-base font-semibold text-foreground">
+                Payslip · {run.monthLabel}
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                {selectedPayslipItem.fullName} ({selectedPayslipItem.staffNumber})
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 cursor-pointer"
+              >
+                <Printer className="size-3.5" />
+                Print Payslip (A4)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedPayslipEmpId('')}
+                className="inline-flex items-center rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+          <PayslipDocument
+            run={run}
+            item={selectedPayslipItem}
+            allRuns={workspace?.payrollRuns || []}
+            business={runBiz}
+            settings={workspace?.settings}
+            employee={bizEmployees.find((e) => e.id === selectedPayslipItem.employeeId)}
+          />
+        </div>
+      </div>
+    )}
+    </>
   );
 }
 
 export function MyPayslipPage() {
   const { workspace, activeBusiness, user } = useApp();
+  const [selectedRunId, setSelectedRunId] = useState<string>('');
   const runs = workspace?.payrollRuns || [];
   const emailLower = (user?.email || '').trim().toLowerCase();
   const nameUpper = (user?.fullName || '').trim().toUpperCase();
@@ -969,12 +1112,14 @@ export function MyPayslipPage() {
   );
   const myEmpIds = new Set(myEmps.map((e) => e.id));
   const myStaffNos = new Set(myEmps.map((e) => e.staffNumber).filter(Boolean));
-  const latestRun = runs.find(
+  const matchingRuns = runs.filter(
     (r) =>
       (r.status === 'approved' || r.status === 'paid') &&
       r.items.some((i) => myEmpIds.has(i.employeeId) || (i.staffNumber && myStaffNos.has(i.staffNumber)))
   );
-  const mySlip = latestRun?.items.find(
+  const activeRun =
+    matchingRuns.find((r) => r.id === selectedRunId) || matchingRuns[0];
+  const mySlip = activeRun?.items.find(
     (i) => myEmpIds.has(i.employeeId) || (i.staffNumber && myStaffNos.has(i.staffNumber))
   );
   const myEmp =
@@ -982,76 +1127,57 @@ export function MyPayslipPage() {
     myEmps.find((e) => e.businessId === activeBusiness?.id) ||
     myEmps[0];
   const slipBiz =
-    workspace?.businesses.find((b) => b.id === (latestRun?.businessId || myEmp?.businessId)) ||
+    workspace?.businesses.find((b) => b.id === (activeRun?.businessId || myEmp?.businessId)) ||
     activeBusiness;
 
   return (
-    <div className="max-w-2xl space-y-5">
-      <div className="flex items-center justify-between">
+    <div className="space-y-5">
+      <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">My Payslip</h1>
-          <p className="text-sm text-muted-foreground">Latest monthly earnings and statutory deductions.</p>
+          <p className="text-sm text-muted-foreground">Latest monthly earnings, statutory deductions, and YTD summary.</p>
         </div>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="no-print inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium cursor-pointer"
-        >
-          <Printer className="size-3.5" />
-          Print payslip
-        </button>
+        {activeRun && mySlip && (
+          <div className="flex flex-wrap items-center gap-2">
+            {matchingRuns.length > 1 && (
+              <select
+                value={activeRun.id}
+                onChange={(e) => setSelectedRunId(e.target.value)}
+                aria-label="Select payslip period"
+                className="h-[38px] rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground"
+              >
+                {matchingRuns.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.monthLabel} ({r.status})
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 cursor-pointer"
+            >
+              <Printer className="size-3.5" />
+              Print payslip (A4)
+            </button>
+          </div>
+        )}
       </div>
 
-      {!mySlip || !latestRun ? (
+      {!mySlip || !activeRun ? (
         <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
           No payslip generated yet.
         </div>
       ) : (
-        <div className="rounded-xl border border-border bg-card p-6 space-y-5">
-          <div className="flex justify-between border-b border-border pb-4">
-            <div className="flex items-start gap-3">
-              {slipBiz?.logoUrl && (
-                <img
-                  src={slipBiz.logoUrl}
-                  alt={`${slipBiz.name} logo`}
-                  className="size-12 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
-                />
-              )}
-              <div>
-                <div className="text-xs uppercase tracking-wider text-primary font-semibold">
-                  {slipBiz?.name || "G'GAP Multi-System"} Payslip
-                </div>
-                <h2 className="text-xl font-semibold mt-1">{mySlip.fullName}</h2>
-                <p className="text-xs text-muted-foreground font-mono">
-                  {mySlip.staffNumber} · {myEmp?.jobTitle}
-                </p>
-              </div>
-            </div>
-            <div className="text-right">
-              <div className="text-xs text-muted-foreground">Pay Period</div>
-              <div className="font-semibold">{latestRun.monthLabel}</div>
-            </div>
-          </div>
-
-          <div className="space-y-2 text-sm tabular-nums">
-            <div className="flex justify-between py-1">
-              <span>Basic Salary + Allowances (Gross)</span>
-              <span className="font-medium">{formatMoney(mySlip.gross)}</span>
-            </div>
-            <div className="flex justify-between py-1 text-muted-foreground">
-              <span>SSNIT Employee Contribution (5.5%)</span>
-              <span>-{formatMoney(mySlip.ssnitEmployee)}</span>
-            </div>
-            <div className="flex justify-between py-1 text-muted-foreground">
-              <span>GRA PAYE Income Tax</span>
-              <span>-{formatMoney(mySlip.paye)}</span>
-            </div>
-            <div className="flex justify-between border-t border-border pt-3 text-lg font-bold text-primary">
-              <span>Net Pay</span>
-              <span>{formatMoney(mySlip.netPay)}</span>
-            </div>
-          </div>
-        </div>
+        <PayslipDocument
+          run={activeRun}
+          item={mySlip}
+          allRuns={runs}
+          business={slipBiz}
+          settings={workspace?.settings}
+          employee={myEmp}
+        />
       )}
     </div>
   );

@@ -15,8 +15,9 @@ import {
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { formatMoney } from '../lib/format';
-import type { Employee, PayItem, StaffLoan } from '../types/ggap';
+import type { Business, Employee, PayItem, PayrollRun, StaffLoan } from '../types/ggap';
 import { ConfirmDialog } from './UiPrimitives';
+import { PayslipDocument } from './PayslipDocument';
 
 function formatCedi(amount: number, currency?: string): string {
   const value = Number(amount || 0);
@@ -102,33 +103,20 @@ function ModalShell({
   );
 }
 
-interface PayslipRow {
-  runId: string;
-  businessId: string;
-  businessName: string;
-  businessCurrency?: string;
-  businessLogoUrl?: string;
-  businessAddress?: string;
-  period: string;
-  runDate: string;
-  status: 'approved' | 'paid';
-  fullName: string;
-  staffNumber: string;
-  gross: number;
-  ssnitEmployee: number;
-  paye: number;
-  employeeSavings: number;
-  otherDeductions: number;
-  netPay: number;
+interface PayslipEntry {
+  run: PayrollRun;
+  item: PayrollRun['items'][number];
+  business?: Business;
+  employee?: Employee;
 }
 
 function MyPayslipsCard() {
   const { workspace, activeBusiness, user } = useApp();
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency;
-  const [printingSlip, setPrintingSlip] = useState<PayslipRow | null>(null);
+  const [printingSlip, setPrintingSlip] = useState<PayslipEntry | null>(null);
 
-  const myPayslips = useMemo<PayslipRow[]>(() => {
+  const myPayslips = useMemo<PayslipEntry[]>(() => {
     if (!user || !workspace) return [];
     const allMyEmployees = findMyEmployees(workspace.employees || [], user);
     if (allMyEmployees.length === 0) return [];
@@ -140,45 +128,40 @@ function MyPayslipsCard() {
       (r) => r.status === 'approved' || r.status === 'paid'
     );
 
-    const rows: PayslipRow[] = [];
+    const rows: PayslipEntry[] = [];
     for (const run of runs) {
       const item = run.items.find(
         (i) => myEmpIds.has(i.employeeId) || (i.staffNumber && myStaffNos.has(i.staffNumber))
       );
       if (item) {
         const slipBiz = bizMap.get(run.businessId);
+        const emp =
+          allMyEmployees.find((e) => e.id === item.employeeId) ||
+          allMyEmployees.find((e) => e.businessId === run.businessId) ||
+          allMyEmployees[0];
         rows.push({
-          runId: run.id,
-          businessId: run.businessId,
-          businessName: slipBiz?.name || activeBusiness?.name || "G'GAP",
-          businessCurrency: slipBiz?.currency || currency,
-          businessLogoUrl: slipBiz?.logoUrl,
-          businessAddress: slipBiz?.address,
-          period: run.monthLabel,
-          runDate: run.runDate,
-          status: run.status as 'approved' | 'paid',
-          fullName: item.fullName,
-          staffNumber: item.staffNumber,
-          gross: Number(item.gross || 0),
-          ssnitEmployee: Number(item.ssnitEmployee || 0),
-          paye: Number(item.paye || 0),
-          employeeSavings: Number(item.employeeSavings || 0),
-          otherDeductions: Number(item.otherDeductions || 0),
-          netPay: Number(item.netPay || 0),
+          run,
+          item,
+          business: slipBiz,
+          employee: emp,
         });
       }
     }
     rows.sort((a, b) => {
-      if (a.businessId === bizId && b.businessId !== bizId) return -1;
-      if (b.businessId === bizId && a.businessId !== bizId) return 1;
-      return b.runDate.localeCompare(a.runDate);
+      if (a.run.businessId === bizId && b.run.businessId !== bizId) return -1;
+      if (b.run.businessId === bizId && a.run.businessId !== bizId) return 1;
+      return b.run.runDate.localeCompare(a.run.runDate);
     });
     return rows;
-  }, [workspace, bizId, activeBusiness, currency, user]);
+  }, [workspace, bizId, user]);
 
   return (
     <>
-      <div className="rounded-xs border border-border bg-card p-6">
+      <div
+        className={`rounded-xs border border-border bg-card p-6 ${
+          printingSlip ? 'print:hidden' : ''
+        }`}
+      >
         <h2 className="text-base font-semibold text-foreground">My payslips</h2>
 
         <div className="mt-5 overflow-x-auto">
@@ -203,49 +186,53 @@ function MyPayslipsCard() {
                   </td>
                 </tr>
               ) : (
-                myPayslips.map((slip) => (
-                  <tr key={slip.runId} className="border-b border-border/70 last:border-b-0">
-                    <td className="py-3.5 pr-4 font-medium text-foreground">
-                      <span>{slip.period}</span>
-                      <span className="ml-2 inline-block rounded-xs bg-muted px-1.5 py-0.5 text-[11px] capitalize text-muted-foreground">
-                        {slip.status}
-                      </span>
-                      {slip.businessId !== bizId && (
-                        <span className="block text-[11px] font-normal text-muted-foreground">
-                          {slip.businessName}
+                myPayslips.map((entry) => {
+                  const slipCur = entry.business?.currency || currency;
+                  const slipBizName = entry.business?.name || activeBusiness?.name || "G'GAP";
+                  return (
+                    <tr key={entry.run.id} className="border-b border-border/70 last:border-b-0">
+                      <td className="py-3.5 pr-4 font-medium text-foreground">
+                        <span>{entry.run.monthLabel}</span>
+                        <span className="ml-2 inline-block rounded-xs bg-muted px-1.5 py-0.5 text-[11px] capitalize text-muted-foreground">
+                          {entry.run.status}
                         </span>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-4 tabular-nums text-foreground">
-                      {formatCedi(slip.gross, slip.businessCurrency)}
-                    </td>
-                    <td className="py-3.5 px-4 tabular-nums text-foreground">
-                      {formatCedi(slip.ssnitEmployee, slip.businessCurrency)}
-                    </td>
-                    <td className="py-3.5 px-4 tabular-nums text-foreground">
-                      {formatCedi(slip.paye, slip.businessCurrency)}
-                    </td>
-                    <td className="py-3.5 px-4 tabular-nums text-foreground">
-                      {formatCedi(slip.employeeSavings, slip.businessCurrency)}
-                    </td>
-                    <td className="py-3.5 px-4 tabular-nums text-foreground">
-                      {formatCedi(slip.otherDeductions, slip.businessCurrency)}
-                    </td>
-                    <td className="py-3.5 pl-4 text-right font-semibold tabular-nums text-foreground">
-                      {formatCedi(slip.netPay, slip.businessCurrency)}
-                    </td>
-                    <td className="py-3.5 pl-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setPrintingSlip(slip)}
-                        className="inline-flex items-center gap-1 rounded-xs border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted"
-                      >
-                        <Printer className="h-3.5 w-3.5" />
-                        Print
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                        {entry.run.businessId !== bizId && (
+                          <span className="block text-[11px] font-normal text-muted-foreground">
+                            {slipBizName}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 tabular-nums text-foreground">
+                        {formatCedi(entry.item.gross, slipCur)}
+                      </td>
+                      <td className="py-3.5 px-4 tabular-nums text-foreground">
+                        {formatCedi(entry.item.onProbation ? 0 : entry.item.ssnitEmployee, slipCur)}
+                      </td>
+                      <td className="py-3.5 px-4 tabular-nums text-foreground">
+                        {formatCedi(entry.item.paye, slipCur)}
+                      </td>
+                      <td className="py-3.5 px-4 tabular-nums text-foreground">
+                        {formatCedi(entry.item.employeeSavings || 0, slipCur)}
+                      </td>
+                      <td className="py-3.5 px-4 tabular-nums text-foreground">
+                        {formatCedi(entry.item.otherDeductions || 0, slipCur)}
+                      </td>
+                      <td className="py-3.5 pl-4 text-right font-semibold tabular-nums text-foreground">
+                        {formatCedi(entry.item.netPay, slipCur)}
+                      </td>
+                      <td className="py-3.5 pl-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setPrintingSlip(entry)}
+                          className="inline-flex items-center gap-1 rounded-xs border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+                        >
+                          <Printer className="h-3.5 w-3.5" />
+                          View / Print
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -253,89 +240,57 @@ function MyPayslipsCard() {
       </div>
 
       {printingSlip && (
-        <ModalShell
-          title={`Payslip · ${printingSlip.period}`}
-          subtitle={printingSlip.businessName || activeBusiness?.name || "G'GAP"}
-          onClose={() => setPrintingSlip(null)}
-          maxWidth="max-w-md"
+        <div
+          className="payslip-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Payslip ${printingSlip.run.monthLabel}`}
+          onClick={() => setPrintingSlip(null)}
         >
-          <div className="space-y-4 text-sm">
-            {(printingSlip.businessLogoUrl || activeBusiness?.logoUrl) && (
-              <div className="flex items-center gap-3 pb-1">
-                <img
-                  src={printingSlip.businessLogoUrl || activeBusiness?.logoUrl}
-                  alt={`${printingSlip.businessName} logo`}
-                  className="size-11 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
-                />
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-primary">
-                    {printingSlip.businessName}
-                  </p>
-                  {(printingSlip.businessAddress || activeBusiness?.address) && (
-                    <p className="text-[11px] text-muted-foreground">
-                      {printingSlip.businessAddress || activeBusiness?.address}
-                    </p>
-                  )}
-                </div>
-              </div>
-            )}
-            <div className="flex items-center justify-between border-b border-border pb-3">
+          <div
+            className="payslip-modal-shell max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-sm border border-border bg-card p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3 print:hidden">
               <div>
-                <p className="font-semibold uppercase text-foreground">{printingSlip.fullName}</p>
-                <p className="text-xs text-muted-foreground">Staff no: {printingSlip.staffNumber}</p>
+                <h2 className="text-base font-semibold text-foreground">
+                  Payslip · {printingSlip.run.monthLabel}
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  {printingSlip.item.fullName} ({printingSlip.item.staffNumber}) ·{' '}
+                  {printingSlip.business?.name || activeBusiness?.name}
+                </p>
               </div>
-              <div className="text-right">
-                <p className="text-xs text-muted-foreground">Run date: {printingSlip.runDate}</p>
-                <span className="mt-1 inline-block rounded-xs bg-primary px-2 py-0.5 text-[11px] font-medium capitalize text-primary-foreground">
-                  {printingSlip.status}
-                </span>
-              </div>
-            </div>
-            <div className="space-y-2">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Gross earnings</span>
-                <span className="font-medium tabular-nums">{formatCedi(printingSlip.gross, currency)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">SSNIT (Employee 5.5%)</span>
-                <span className="tabular-nums">- {formatCedi(printingSlip.ssnitEmployee, currency)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">PAYE income tax</span>
-                <span className="tabular-nums">- {formatCedi(printingSlip.paye, currency)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Employee savings</span>
-                <span className="tabular-nums">- {formatCedi(printingSlip.employeeSavings, currency)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Other deductions</span>
-                <span className="tabular-nums">- {formatCedi(printingSlip.otherDeductions, currency)}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-xs bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  Print payslip (A4)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintingSlip(null)}
+                  className="inline-flex items-center gap-1 rounded-xs border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Close
+                </button>
               </div>
             </div>
-            <div className="flex items-center justify-between border-t border-border pt-3 text-base font-bold text-foreground">
-              <span>Net pay</span>
-              <span className="tabular-nums">{formatCedi(printingSlip.netPay, currency)}</span>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 print:hidden">
-              <button
-                type="button"
-                onClick={() => setPrintingSlip(null)}
-                className="rounded-xs border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 rounded-xs bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
-              >
-                <Printer className="h-3.5 w-3.5" />
-                Print payslip
-              </button>
-            </div>
+
+            <PayslipDocument
+              run={printingSlip.run}
+              item={printingSlip.item}
+              allRuns={workspace?.payrollRuns || []}
+              business={printingSlip.business || activeBusiness}
+              settings={workspace?.settings}
+              employee={printingSlip.employee}
+            />
           </div>
-        </ModalShell>
+        </div>
       )}
     </>
   );
@@ -343,20 +298,168 @@ function MyPayslipsCard() {
 
 // ─── 1. My Payslip (/payroll/my-payslip) ────────────────────────────────────
 export function MyPayslipView() {
+  const { workspace, activeBusiness, user } = useApp();
+  const bizId = activeBusiness?.id || '';
+  const [selectedRunId, setSelectedRunId] = useState<string>('');
+
+  const myPayslips = useMemo<PayslipEntry[]>(() => {
+    if (!user || !workspace) return [];
+    const allMyEmployees = findMyEmployees(workspace.employees || [], user);
+    if (allMyEmployees.length === 0) return [];
+    const myEmpIds = new Set(allMyEmployees.map((e) => e.id));
+    const myStaffNos = new Set(allMyEmployees.map((e) => e.staffNumber).filter(Boolean));
+    const bizMap = new Map((workspace.businesses || []).map((b) => [b.id, b]));
+
+    const runs = (workspace.payrollRuns || []).filter(
+      (r) => r.status === 'approved' || r.status === 'paid'
+    );
+
+    const rows: PayslipEntry[] = [];
+    for (const run of runs) {
+      const item = run.items.find(
+        (i) => myEmpIds.has(i.employeeId) || (i.staffNumber && myStaffNos.has(i.staffNumber))
+      );
+      if (item) {
+        const slipBiz = bizMap.get(run.businessId);
+        const emp =
+          allMyEmployees.find((e) => e.id === item.employeeId) ||
+          allMyEmployees.find((e) => e.businessId === run.businessId) ||
+          allMyEmployees[0];
+        rows.push({ run, item, business: slipBiz, employee: emp });
+      }
+    }
+    rows.sort((a, b) => {
+      if (a.run.businessId === bizId && b.run.businessId !== bizId) return -1;
+      if (b.run.businessId === bizId && a.run.businessId !== bizId) return 1;
+      return b.run.runDate.localeCompare(a.run.runDate);
+    });
+    return rows;
+  }, [workspace, bizId, user]);
+
+  const activeEntry =
+    myPayslips.find((entry) => entry.run.id === selectedRunId) || myPayslips[0] || null;
+
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">My payslip</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Your own approved and paid payslips — no one else&apos;s.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">My payslip</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Your own approved and paid payslips — formatted for A4 printing.
+          </p>
+        </div>
+
+        {activeEntry && (
+          <div className="flex flex-wrap items-center gap-2">
+            {myPayslips.length > 1 && (
+              <select
+                value={activeEntry.run.id}
+                onChange={(e) => setSelectedRunId(e.target.value)}
+                aria-label="Select pay period"
+                className="h-9 rounded-xs border border-border bg-card px-3 text-xs font-medium text-foreground"
+              >
+                {myPayslips.map((entry) => (
+                  <option key={entry.run.id} value={entry.run.id}>
+                    {entry.run.monthLabel} ({entry.run.status})
+                    {entry.run.businessId !== bizId && entry.business?.name
+                      ? ` · ${entry.business.name}`
+                      : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xs bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 cursor-pointer"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Print payslip (A4)
+            </button>
+          </div>
+        )}
       </div>
 
-      <MyPayslipsCard />
+      {activeEntry ? (
+        <PayslipDocument
+          run={activeEntry.run}
+          item={activeEntry.item}
+          allRuns={workspace?.payrollRuns || []}
+          business={activeEntry.business || activeBusiness}
+          settings={workspace?.settings}
+          employee={activeEntry.employee}
+        />
+      ) : (
+        <div className="rounded-xs border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+          No approved or paid payslips yet. Payslips appear here once the administrator approves the payroll.
+        </div>
+      )}
 
-      <p className="text-sm text-muted-foreground">
-        Payslips appear here once the administrator approves the payroll.
-      </p>
+      {myPayslips.length > 0 && (
+        <div className="rounded-xs border border-border bg-card p-5 print:hidden">
+          <h2 className="text-sm font-semibold text-foreground">All my payslip periods</h2>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[640px] border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-border text-left text-xs font-medium text-muted-foreground">
+                  <th className="pb-2.5 pr-4">Period</th>
+                  <th className="pb-2.5 px-4 text-right">Gross</th>
+                  <th className="pb-2.5 px-4 text-right">SSNIT</th>
+                  <th className="pb-2.5 px-4 text-right">PAYE</th>
+                  <th className="pb-2.5 px-4 text-right">Net pay</th>
+                  <th className="pb-2.5 pl-4 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {myPayslips.map((entry) => {
+                  const slipCur = entry.business?.currency || activeBusiness?.currency;
+                  const isSelected = activeEntry?.run.id === entry.run.id;
+                  return (
+                    <tr
+                      key={entry.run.id}
+                      className={`border-b border-border/60 last:border-b-0 ${
+                        isSelected ? 'bg-muted/40' : ''
+                      }`}
+                    >
+                      <td className="py-2.5 pr-4 font-medium text-foreground">
+                        {entry.run.monthLabel}
+                        <span className="ml-2 rounded-xs bg-muted px-1.5 py-0.5 text-[11px] capitalize text-muted-foreground">
+                          {entry.run.status}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums">
+                        {formatCedi(entry.item.gross, slipCur)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums">
+                        {formatCedi(entry.item.onProbation ? 0 : entry.item.ssnitEmployee, slipCur)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums">
+                        {formatCedi(entry.item.paye, slipCur)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-semibold tabular-nums">
+                        {formatCedi(entry.item.netPay, slipCur)}
+                      </td>
+                      <td className="py-2.5 pl-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRunId(entry.run.id)}
+                          className={`rounded-xs border px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                            isSelected
+                              ? 'border-primary bg-primary text-primary-foreground'
+                              : 'border-border text-foreground hover:bg-muted'
+                          }`}
+                        >
+                          {isSelected ? 'Viewing' : 'View'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -8096,15 +8096,43 @@ async function startServer() {
       (ln) => ln.businessId === businessId && ln.status === 'approved' && ln.balanceRemaining > 0
     );
     const items = staff.map((e) => {
-      const extraAllowances = activePayItems
-        .filter((pi) => pi.kind === 'allowance' && (pi.appliesTo === 'all' || pi.appliesTo === e.id))
-        .reduce((s, pi) => s + (pi.basis === 'percent_basic' ? (e.basicSalary * pi.value) / 100 : pi.value), 0);
-      const extraDeductions = activePayItems
-        .filter((pi) => pi.kind === 'deduction' && (pi.appliesTo === 'all' || pi.appliesTo === e.id))
-        .reduce((s, pi) => s + (pi.basis === 'percent_basic' ? (e.basicSalary * pi.value) / 100 : pi.value), 0);
-      const loanDeduction = activeLoans
-        .filter((ln) => ln.employeeId === e.id)
-        .reduce((s, ln) => s + Math.min(ln.monthlyDeduction, ln.balanceRemaining), 0);
+      const allowancePayItems = activePayItems.filter(
+        (pi) => pi.kind === 'allowance' && (pi.appliesTo === 'all' || pi.appliesTo === e.id)
+      );
+      const deductionPayItems = activePayItems.filter(
+        (pi) => pi.kind === 'deduction' && (pi.appliesTo === 'all' || pi.appliesTo === e.id)
+      );
+      const earningsBreakdown: Array<{ label: string; amount: number; hours?: number; rate?: number }> = [
+        { label: 'Basic Salary', amount: Math.round((e.basicSalary || 0) * 100) / 100 },
+      ];
+      if (Number(e.allowances || 0) > 0) {
+        earningsBreakdown.push({
+          label: 'Fixed Allowances',
+          amount: Math.round(Number(e.allowances || 0) * 100) / 100,
+        });
+      }
+      let extraAllowances = 0;
+      for (const pi of allowancePayItems) {
+        const amt = Math.round((pi.basis === 'percent_basic' ? (e.basicSalary * pi.value) / 100 : pi.value) * 100) / 100;
+        extraAllowances += amt;
+        if (amt > 0) {
+          earningsBreakdown.push({ label: pi.name, amount: amt });
+        }
+      }
+      let extraDeductions = 0;
+      const customDeductionRows: Array<{ label: string; amount: number }> = [];
+      for (const pi of deductionPayItems) {
+        const amt = Math.round((pi.basis === 'percent_basic' ? (e.basicSalary * pi.value) / 100 : pi.value) * 100) / 100;
+        extraDeductions += amt;
+        if (amt > 0) {
+          customDeductionRows.push({ label: pi.name, amount: amt });
+        }
+      }
+      const loanDeduction = Math.round(
+        activeLoans
+          .filter((ln) => ln.employeeId === e.id)
+          .reduce((s, ln) => s + Math.min(ln.monthlyDeduction, ln.balanceRemaining), 0) * 100
+      ) / 100;
       // Employee savings is ALWAYS deducted — including for employees on probation
       const employeeSavings = Math.max(0, Math.round((e.savingsDeduction || 0) * 100) / 100);
       const otherDeductions = Math.round((extraDeductions + loanDeduction) * 100) / 100;
@@ -8121,6 +8149,19 @@ async function startServer() {
         0,
         Math.round((gross - ssnitEmployee - paye - employeeSavings - otherDeductions) * 100) / 100
       );
+      const deductionsBreakdown: Array<{ label: string; amount: number }> = [
+        { label: 'GRA PAYE Tax', amount: paye },
+        { label: onProbation ? 'SSNIT (Exempt on Probation)' : 'SSNIT (Employee 5.5%)', amount: ssnitEmployee },
+      ];
+      if (employeeSavings > 0) {
+        deductionsBreakdown.push({ label: 'Employee Savings', amount: employeeSavings });
+      }
+      if (loanDeduction > 0) {
+        deductionsBreakdown.push({ label: 'Staff Loan Repayment', amount: loanDeduction });
+      }
+      for (const row of customDeductionRows) {
+        deductionsBreakdown.push(row);
+      }
       const payoutAccount =
         e.payoutMethod === 'bank'
           ? [e.bankName, e.bankAccount].filter(Boolean).join(' · ') || 'Bank'
@@ -8141,8 +8182,11 @@ async function startServer() {
         ssnitEmployer,
         paye,
         employeeSavings,
+        loanDeduction,
         otherDeductions,
         netPay,
+        earningsBreakdown,
+        deductionsBreakdown,
       };
     });
     const totalPaye = Math.round(items.reduce((s, i) => s + i.paye, 0) * 100) / 100;

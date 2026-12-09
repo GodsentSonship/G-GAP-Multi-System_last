@@ -766,8 +766,19 @@ export interface PayrollRun {
     ssnitEmployer: number;
     paye: number;
     employeeSavings?: number;
+    loanDeduction?: number;
     otherDeductions?: number;
     netPay: number;
+    earningsBreakdown?: Array<{
+      label: string;
+      amount: number;
+      hours?: number;
+      rate?: number;
+    }>;
+    deductionsBreakdown?: Array<{
+      label: string;
+      amount: number;
+    }>;
   }[];
 }
 
