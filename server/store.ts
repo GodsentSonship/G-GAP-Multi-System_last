@@ -50,6 +50,7 @@ import type {
   PayePaymentRecord,
   Payment,
   PayrollRun,
+  PriceSampleList,
   SsnitPaymentRecord,
   PrintJob,
   PublicInquiry,
@@ -81,6 +82,7 @@ export interface DatabaseState {
   supplierPayments: SupplierPayment[];
   items: CatalogItem[];
   quotations: Quotation[];
+  priceSamples?: PriceSampleList[];
   invoices: Invoice[];
   invoiceRequests: InvoiceRequest[];
   payments: Payment[];
@@ -787,6 +789,7 @@ function createInitialState(): DatabaseState {
         notes: 'Converted to print job JOB-2026-0004.',
       },
     ],
+    priceSamples: [],
     invoices: [
       {
         id: 'de96b4d5-2d36-42af-9ab7-6e545ef772be',
@@ -1400,6 +1403,7 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     supplierPayments: Array.isArray(parsed.supplierPayments) ? parsed.supplierPayments : [],
     items: Array.isArray(parsed.items) ? parsed.items : [],
     quotations: Array.isArray(parsed.quotations) ? parsed.quotations : [],
+    priceSamples: Array.isArray(parsed.priceSamples) ? parsed.priceSamples : [],
     invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
     invoiceRequests: Array.isArray(parsed.invoiceRequests) ? parsed.invoiceRequests : [],
     payments: Array.isArray(parsed.payments) ? parsed.payments : [],

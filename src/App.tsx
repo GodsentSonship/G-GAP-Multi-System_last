@@ -16,6 +16,7 @@ import {
   ApplyVacancyPage,
   ApprenticeshipDocPage,
   PublicOfferPage,
+  PublicPriceSamplePage,
   PublicQrPayPage,
   PublicQuotationPage,
   PublicReceiptPage,
@@ -44,6 +45,11 @@ import {
   StatementsPage,
   SuppliersPage,
 } from './components/SalesModules';
+import {
+  NewSamplePriceListPage,
+  SamplePriceDetailPage,
+  SamplePricesListPage,
+} from './components/SamplePricesPage';
 import {
   MomoBalancesPage,
   PrintJobsPage,
@@ -228,6 +234,10 @@ function AppRouter() {
     const quoteId = path.split('/')[2] || '';
     return <PublicQuotationPage quoteId={quoteId} />;
   }
+  if (path.startsWith('/price-samples/')) {
+    const sampleId = path.replace('/price-samples/', '');
+    return <PublicPriceSamplePage sampleId={sampleId} />;
+  }
 
   // Auth Routes
   if (path === '/auth' || path === '/login') return <AuthPage />;
@@ -251,6 +261,12 @@ function AppRouter() {
     if (path === '/sales/customers') return <CustomersPage />;
     if (path === '/sales/suppliers') return <SuppliersPage />;
     if (path === '/sales/items') return <ItemsPage />;
+    if (path === '/sales/sample-prices') return <SamplePricesListPage />;
+    if (path === '/sales/sample-prices/new') return <NewSamplePriceListPage />;
+    if (path.startsWith('/sales/sample-prices/')) {
+      const sampleId = path.replace('/sales/sample-prices/', '');
+      return <SamplePriceDetailPage sampleId={sampleId} />;
+    }
     if (path === '/sales/quotations') return <QuotationsPage />;
     if (path === '/sales/quotations/new') return <NewQuotationPage />;
     if (path.startsWith('/sales/quotations/')) {

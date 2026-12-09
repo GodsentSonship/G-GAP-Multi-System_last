@@ -39,6 +39,7 @@ export const PERMISSION_SECTIONS: PermissionSectionDef[] = [
       { key: '/sales/customers', label: 'Customers', description: 'View and manage customer records', parentKey: 'sales' },
       { key: '/sales/suppliers', label: 'Suppliers', description: 'View and manage supplier profiles', parentKey: 'sales' },
       { key: '/sales/items', label: 'Products & Services', description: 'Catalog items, pricing, and bulk upload', parentKey: 'sales' },
+      { key: '/sales/sample-prices', label: 'Send Sample Prices', description: 'Select sample prices and share price lists via WhatsApp or SMS', parentKey: 'sales' },
       { key: '/sales/quotations', label: 'Quotations', description: 'Create and convert price quotations', parentKey: 'sales' },
       { key: '/sales/invoices', label: 'Invoices', description: 'Create, print, and manage invoices', parentKey: 'sales' },
       { key: '/sales/payments', label: 'Payments', description: 'Record customer receipts and payments', parentKey: 'sales' },

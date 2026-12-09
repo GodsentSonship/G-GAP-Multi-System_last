@@ -377,6 +377,35 @@ export interface Quotation {
   notes: string;
 }
 
+export interface PriceSampleItem {
+  itemId: string | null;
+  code?: string;
+  name: string;
+  category?: string;
+  unit: string;
+  unitPrice: number;
+  designerUnitPrice?: number;
+  notes?: string;
+}
+
+export interface PriceSampleList {
+  id: string;
+  businessId: string;
+  sampleNumber: string;
+  title: string;
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  pricingTier: 'standard' | 'designer';
+  items: PriceSampleItem[];
+  notes: string;
+  status: 'draft' | 'sent';
+  smsSentAt?: string;
+  whatsappSentAt?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
 export interface Payment {
   id: string;
   businessId: string;

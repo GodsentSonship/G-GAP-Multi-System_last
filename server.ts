@@ -41,6 +41,8 @@ import type {
   LedgerAccount,
   PayePaymentRecord,
   PayrollRun,
+  PriceSampleItem,
+  PriceSampleList,
   PrintJobStatus,
   RolePermissionConfig,
   SsnitPaymentRecord,
@@ -316,6 +318,7 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/customers') ||
     p.startsWith('/api/workspace/suppliers') ||
     p.startsWith('/api/workspace/items') ||
+    p.startsWith('/api/workspace/price-samples') ||
     p.startsWith('/api/workspace/quotations') ||
     p.startsWith('/api/workspace/invoices') ||
     p.startsWith('/api/workspace/payments')
@@ -413,6 +416,7 @@ const SECTION_ITEM_PREFIXES: Record<WorkspacePermKey, string[]> = {
     '/sales/customers',
     '/sales/suppliers',
     '/sales/items',
+    '/sales/sample-prices',
     '/sales/quotations',
     '/sales/invoices',
     '/sales/payments',
@@ -476,6 +480,7 @@ function resolveWorkspaceItemPath(reqPath: string): string | null {
   if (p.startsWith('/api/workspace/customers')) return '/sales/customers';
   if (p.startsWith('/api/workspace/suppliers')) return '/sales/suppliers';
   if (p.startsWith('/api/workspace/items')) return '/sales/items';
+  if (p.startsWith('/api/workspace/price-samples')) return '/sales/sample-prices';
   if (p.startsWith('/api/workspace/quotations')) return '/sales/quotations';
   if (p.startsWith('/api/workspace/invoices')) return '/sales/invoices';
   if (p.startsWith('/api/workspace/payments')) return '/sales/payments';
@@ -3180,6 +3185,45 @@ async function startServer() {
     res.json({ quotation: qt, business: biz ? sanitizeBusinessForClient(biz) : undefined });
   });
 
+  app.get('/api/public/price-samples/:id', (req, res) => {
+    const db = getDb();
+    const ps = (db.priceSamples || []).find((p) => p.id === req.params.id);
+    if (!ps) {
+      res.status(404).json({ error: 'Sample price list not found.' });
+      return;
+    }
+    const biz = db.businesses.find((b) => b.id === ps.businessId);
+    const safeBiz = biz
+      ? {
+          id: biz.id,
+          name: biz.name,
+          tradingName: biz.tradingName,
+          logoUrl: biz.logoUrl,
+          industry: biz.industry,
+          phone: biz.phone,
+          email: biz.email,
+          address: biz.address,
+          region: biz.region,
+          district: biz.district,
+          currency: biz.currency || 'GHS',
+          slogan: biz.slogan,
+        }
+      : undefined;
+    const safeSample = {
+      id: ps.id,
+      businessId: ps.businessId,
+      sampleNumber: ps.sampleNumber,
+      title: ps.title,
+      customerName: ps.customerName,
+      pricingTier: ps.pricingTier,
+      items: ps.items,
+      notes: ps.notes,
+      status: ps.status,
+      createdAt: ps.createdAt,
+    };
+    res.json({ sample: safeSample, business: safeBiz });
+  });
+
   // ── Authentication Routes ──────────────────────────────────────────────
   app.get('/api/auth/status', (_req, res) => {
     const db = getDb();
@@ -3884,6 +3928,7 @@ async function startServer() {
       supplierPayments: byBiz(db.supplierPayments || []),
       items: byBiz(db.items),
       quotations: byBiz(db.quotations),
+      priceSamples: byBiz(db.priceSamples || []),
       invoices: byBiz(db.invoices),
       invoiceRequests: byBiz(db.invoiceRequests),
       payments: byBiz(db.payments),
@@ -6181,6 +6226,218 @@ async function startServer() {
     broadcastWorkspaceEvent(db, qt.businessId, 'workspace:updated', {
       reason: 'quotation_deleted',
       quotationId: qt.id,
+    });
+    res.json({ ok: true });
+  });
+
+  // Sample Price Lists (Send Sample Prices to Customers)
+  app.post('/api/workspace/price-samples', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(body.businessId || '').trim();
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+
+    const rawItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
+    const normalizedItems: PriceSampleItem[] = [];
+    for (const raw of rawItems) {
+      const name = String(raw.name || '').trim();
+      const unitPrice = Number(raw.unitPrice);
+      if (!name || !Number.isFinite(unitPrice) || unitPrice < 0) continue;
+      const designerRaw =
+        raw.designerUnitPrice !== undefined && raw.designerUnitPrice !== '' && raw.designerUnitPrice !== null
+          ? Number(raw.designerUnitPrice)
+          : undefined;
+      normalizedItems.push({
+        itemId: raw.itemId ? String(raw.itemId).trim() : null,
+        code: raw.code ? String(raw.code).trim() : undefined,
+        name,
+        category: raw.category ? String(raw.category).trim() : undefined,
+        unit: String(raw.unit || 'piece').trim() || 'piece',
+        unitPrice: Math.round(unitPrice * 100) / 100,
+        ...(designerRaw !== undefined && Number.isFinite(designerRaw) && designerRaw >= 0
+          ? { designerUnitPrice: Math.round(designerRaw * 100) / 100 }
+          : {}),
+        ...(raw.notes ? { notes: String(raw.notes).trim().slice(0, 300) } : {}),
+      });
+    }
+
+    if (normalizedItems.length === 0) {
+      res.status(400).json({ error: 'Select or add at least one sample item with a valid price.' });
+      return;
+    }
+
+    const pricingTier = (body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
+    const ensuredCustomer = autoEnsureCustomerForDoc(db, req.authUser!, businessId, body);
+    const resolvedPhone = String(
+      body.customerPhone ||
+        (body.newCustomer as Record<string, unknown> | undefined)?.phone ||
+        ensuredCustomer.customer?.phone ||
+        ''
+    ).trim();
+
+    if (body.autoSaveToCatalog !== false) {
+      const pseudoLines = normalizedItems.map((it) => ({
+        itemId: it.itemId,
+        mode: (it.itemId ? 'catalog' : 'free_text') as 'catalog' | 'free_text',
+        description: it.name,
+        quantity: 1,
+        unitPrice: it.unitPrice,
+        taxRate: 0,
+      }));
+      autoEnsureCatalogItemsForLines(db, req.authUser!, businessId, pseudoLines, rawItems, pricingTier);
+      pseudoLines.forEach((pl, idx) => {
+        if (!normalizedItems[idx].itemId && pl.itemId) {
+          normalizedItems[idx].itemId = pl.itemId;
+          const catItem = db.items.find((ci) => ci.id === pl.itemId);
+          if (catItem && !normalizedItems[idx].code) normalizedItems[idx].code = catItem.code;
+        }
+      });
+    }
+
+    if (!Array.isArray(db.priceSamples)) db.priceSamples = [];
+    const sampleNumber = `PSL-2026-${String(db.priceSamples.length + 1).padStart(4, '0')}`;
+    const title = String(body.title || '').trim() || `Sample Price List for ${ensuredCustomer.customerName}`;
+    const status = body.status === 'sent' ? 'sent' : 'draft';
+    const record: PriceSampleList = {
+      id: `ps-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      businessId,
+      sampleNumber,
+      title,
+      customerId: ensuredCustomer.customerId,
+      customerName: ensuredCustomer.customerName,
+      ...(resolvedPhone ? { customerPhone: resolvedPhone } : {}),
+      pricingTier,
+      items: normalizedItems,
+      notes: String(body.notes || '').trim(),
+      status,
+      createdBy: req.authUser!.fullName || req.authUser!.email,
+      createdAt: new Date().toISOString(),
+    };
+    db.priceSamples.unshift(record);
+    appendAudit(
+      db,
+      req.authUser!,
+      'created sample price list',
+      record.sampleNumber,
+      `${record.customerName} · ${record.items.length} item${record.items.length === 1 ? '' : 's'}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', {
+      reason: 'price_sample_created',
+      priceSampleId: record.id,
+    });
+    res.status(201).json(record);
+  });
+
+  app.patch('/api/workspace/price-samples/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const ps = (db.priceSamples || []).find((p) => p.id === req.params.id);
+    if (!ps) {
+      res.status(404).json({ error: 'Sample price list not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, ps.businessId, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    if (b.status === 'draft' || b.status === 'sent') ps.status = b.status;
+    if (b.whatsappSentAt !== undefined) ps.whatsappSentAt = String(b.whatsappSentAt);
+    if (b.title !== undefined) ps.title = String(b.title).trim() || ps.title;
+    if (b.notes !== undefined) ps.notes = String(b.notes).trim();
+    if (b.customerPhone !== undefined) ps.customerPhone = String(b.customerPhone).trim();
+    if (b.pricingTier === 'standard' || b.pricingTier === 'designer') ps.pricingTier = b.pricingTier;
+    if (Array.isArray(b.items)) {
+      const nextItems: PriceSampleItem[] = [];
+      for (const raw of b.items as Array<Record<string, unknown>>) {
+        const name = String(raw.name || '').trim();
+        const unitPrice = Number(raw.unitPrice);
+        if (!name || !Number.isFinite(unitPrice) || unitPrice < 0) continue;
+        nextItems.push({
+          itemId: raw.itemId ? String(raw.itemId).trim() : null,
+          code: raw.code ? String(raw.code).trim() : undefined,
+          name,
+          category: raw.category ? String(raw.category).trim() : undefined,
+          unit: String(raw.unit || 'piece').trim() || 'piece',
+          unitPrice: Math.round(unitPrice * 100) / 100,
+          ...(raw.notes ? { notes: String(raw.notes).trim().slice(0, 300) } : {}),
+        });
+      }
+      if (nextItems.length > 0) ps.items = nextItems;
+    }
+    appendAudit(db, req.authUser!, 'updated sample price list', ps.sampleNumber, ps.status);
+    saveDb(db);
+    res.json(ps);
+  });
+
+  app.post('/api/workspace/price-samples/:id/send-sms', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const ps = (db.priceSamples || []).find((p) => p.id === req.params.id);
+    if (!ps) {
+      res.status(404).json({ error: 'Sample price list not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, ps.businessId, res)) return;
+    const biz = db.businesses.find((b) => b.id === ps.businessId);
+    if (!biz || !biz.smsSettings?.enabled || !biz.smsSettings?.apiKey) {
+      res.status(400).json({
+        error: `SMS Center is not activated for ${biz?.name || 'this business'}. Open Businesses → SMS settings to enter Sender ID and API key.`,
+      });
+      return;
+    }
+    const cust = db.customers.find((c) => c.id === ps.customerId);
+    const phone = String(req.body?.phone || ps.customerPhone || cust?.phone || '').trim();
+    if (!phone) {
+      res.status(400).json({ error: 'Customer phone number is required to send sample prices by SMS.' });
+      return;
+    }
+    const baseUrl = getPaymentBaseUrl(biz, req);
+    const sampleLink = `${baseUrl}/price-samples/${ps.id}`;
+    const currency = biz.currency || 'GHS';
+    const previewItems = ps.items
+      .slice(0, 3)
+      .map((it) => `${it.name}: ${currency} ${Number(it.unitPrice || 0).toFixed(2)}/${it.unit}`)
+      .join('; ');
+    const moreText = ps.items.length > 3 ? ` (+${ps.items.length - 3} more)` : '';
+    const defaultMsg = `Hello ${ps.customerName}, sample prices from ${biz.name} (${ps.sampleNumber}): ${previewItems}${moreText}. Full price list: ${sampleLink}`;
+    const message = String(req.body?.message || defaultMsg).trim();
+    const result = await sendSmsViaGateway(biz, phone, message);
+    appendAudit(
+      db,
+      req.authUser!,
+      'sent sample prices SMS',
+      `${ps.sampleNumber} -> ${result.recipient}`,
+      result.ok ? 'Queued at SMS gateway' : result.detail
+    );
+    if (!result.ok) {
+      saveDb(db);
+      res.status(422).json({ ...result, error: result.detail });
+      return;
+    }
+    ps.status = 'sent';
+    ps.customerPhone = phone;
+    ps.smsSentAt = new Date().toISOString();
+    saveDb(db);
+    broadcastWorkspaceEvent(db, ps.businessId, 'workspace:updated', {
+      reason: 'price_sample_sms_sent',
+      priceSampleId: ps.id,
+    });
+    res.json({ ...result, sampleLink, sample: ps });
+  });
+
+  app.delete('/api/workspace/price-samples/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!Array.isArray(db.priceSamples)) db.priceSamples = [];
+    const idx = db.priceSamples.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Sample price list not found.' });
+      return;
+    }
+    const ps = db.priceSamples[idx];
+    if (!assertBusinessAccess(db, req.authUser!, ps.businessId, res)) return;
+    db.priceSamples.splice(idx, 1);
+    appendAudit(db, req.authUser!, 'deleted sample price list', ps.sampleNumber, ps.customerName);
+    saveDb(db);
+    broadcastWorkspaceEvent(db, ps.businessId, 'workspace:updated', {
+      reason: 'price_sample_deleted',
+      priceSampleId: ps.id,
     });
     res.json({ ok: true });
   });

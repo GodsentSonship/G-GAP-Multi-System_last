@@ -1142,7 +1142,7 @@ export function SuppliersPage() {
 }
 
 export function ItemsPage() {
-  const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [kindFilter, setKindFilter] = useState('all');
@@ -1619,6 +1619,14 @@ export function ItemsPage() {
           >
             <Download className="size-3.5" />
             Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/sales/sample-prices/new')}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-primary/35 bg-primary/10 px-3 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer"
+          >
+            <Send className="size-3.5" />
+            Send Sample Prices
           </button>
           <button
             type="button"

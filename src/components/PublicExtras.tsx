@@ -40,6 +40,7 @@ import type {
   HrLetter,
   Invoice,
   Payment,
+  PriceSampleList,
   Quotation,
 } from '../types/ggap';
 import { PublicLayout } from './PublicWebsite';
@@ -2011,3 +2012,149 @@ export function PublicQuotationPage({ quoteId }: { quoteId: string }) {
     </div>
   );
 }
+
+export function PublicPriceSamplePage({ sampleId }: { sampleId: string }) {
+  const [sample, setSample] = useState<PriceSampleList | null>(null);
+  const [biz, setBiz] = useState<Business | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setLoading(true);
+    api
+      .getPublicPriceSample(sampleId)
+      .then((res) => {
+        setSample(res.sample);
+        setBiz(res.business || null);
+      })
+      .catch(() => setSample(null))
+      .finally(() => setLoading(false));
+  }, [sampleId]);
+
+  const currency = biz?.currency || 'GHS';
+
+  return (
+    <div className="min-h-screen bg-muted/30 py-8 px-4">
+      <div className="mx-auto max-w-3xl space-y-4">
+        <article className="rounded-xl border border-border bg-card p-6 sm:p-8 shadow-sm space-y-6">
+          {loading ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              Loading sample price list…
+            </div>
+          ) : !sample ? (
+            <div className="py-10 text-center text-sm text-muted-foreground">
+              Sample price list not found or link is no longer available.
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
+                <div className="flex items-start gap-3.5">
+                  {biz?.logoUrl && (
+                    <img
+                      src={biz.logoUrl}
+                      alt={`${biz.name} logo`}
+                      className="size-14 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
+                    />
+                  )}
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-bold uppercase tracking-widest text-primary">
+                      Sample Price List
+                    </p>
+                    <h1 className="text-2xl font-semibold">{biz?.name || "G'GAP Group"}</h1>
+                    {(biz?.address || biz?.phone || biz?.email) && (
+                      <p className="text-xs text-muted-foreground">
+                        {[biz?.address, biz?.phone, biz?.email].filter(Boolean).join(' · ')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="text-right text-sm space-y-1">
+                  <div className="font-mono text-base font-bold text-primary">
+                    {sample.sampleNumber}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    Date: {formatDate(sample.createdAt)}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {sample.pricingTier === 'designer' ? 'Designer Rate' : 'Standard Rate'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <div>
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">
+                    Prepared for
+                  </div>
+                  <div className="text-base font-semibold">{sample.customerName}</div>
+                </div>
+                <div className="text-right">
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">
+                    Price List
+                  </div>
+                  <div className="text-sm font-semibold">{sample.title}</div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="border-b border-border text-xs text-muted-foreground">
+                    <tr>
+                      <th className="py-2 text-left font-medium w-10">#</th>
+                      <th className="py-2 text-left font-medium">Item / Service</th>
+                      <th className="py-2 text-left font-medium">Category</th>
+                      <th className="py-2 text-left font-medium">Unit</th>
+                      <th className="py-2 text-right font-medium">Sample Price</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {sample.items.map((it, idx) => (
+                      <tr key={idx}>
+                        <td className="py-2.5 text-xs text-muted-foreground tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <div className="font-medium text-foreground">{it.name}</div>
+                          {it.notes && (
+                            <div className="text-xs text-muted-foreground">{it.notes}</div>
+                          )}
+                        </td>
+                        <td className="py-2.5 text-xs text-muted-foreground">
+                          {it.category || '—'}
+                        </td>
+                        <td className="py-2.5 text-xs text-muted-foreground">{it.unit}</td>
+                        <td className="py-2.5 text-right font-semibold tabular-nums">
+                          {formatMoney(it.unitPrice, currency)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {sample.notes && (
+                <div className="border-t border-border pt-4 text-xs text-muted-foreground whitespace-pre-line">
+                  {sample.notes}
+                </div>
+              )}
+
+              <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+                <div className="text-xs text-muted-foreground">
+                  {biz?.phone ? `Questions or ready to order? Call ${biz.phone}` : 'Contact us to place an order.'}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-md border border-border px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+                >
+                  <Printer className="size-4" />
+                  Print Price List
+                </button>
+              </div>
+            </>
+          )}
+        </article>
+      </div>
+    </div>
+  );
+}
+

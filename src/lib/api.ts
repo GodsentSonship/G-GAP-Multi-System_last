@@ -38,6 +38,7 @@ import type {
   Payment,
   PayrollRun,
   SsnitPaymentRecord,
+  PriceSampleList,
   PrintJob,
   PublicInquiry,
   PurchaseOrder,
@@ -79,6 +80,7 @@ export interface WorkspaceData {
   supplierPayments?: SupplierPayment[];
   items: CatalogItem[];
   quotations: Quotation[];
+  priceSamples?: PriceSampleList[];
   invoices: Invoice[];
   invoiceRequests: InvoiceRequest[];
   payments: Payment[];
@@ -381,6 +383,10 @@ export const api = {
         body: JSON.stringify(body),
       }
     ),
+  getPublicPriceSample: (id: string) =>
+    request<{ sample: PriceSampleList; business?: Business }>(
+      `/api/public/price-samples/${encodeURIComponent(id)}`
+    ),
 
   getAuthStatus: () => request<{ signupLocked: boolean }>('/api/auth/status'),
   getMe: async () => {
@@ -658,6 +664,33 @@ export const api = {
       quoteLink: string;
       quotation: Quotation;
     }>(`/api/workspace/quotations/${encodeURIComponent(id)}/send-sms`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  createPriceSample: (body: Record<string, unknown>) =>
+    request<PriceSampleList>('/api/workspace/price-samples', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updatePriceSample: (id: string, body: Record<string, unknown>) =>
+    request<PriceSampleList>(`/api/workspace/price-samples/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deletePriceSample: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/price-samples/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  sendPriceSampleSms: (id: string, body?: { phone?: string; message?: string }) =>
+    request<{
+      ok: boolean;
+      provider: string;
+      senderId: string;
+      recipient: string;
+      detail: string;
+      sampleLink: string;
+      sample: PriceSampleList;
+    }>(`/api/workspace/price-samples/${encodeURIComponent(id)}/send-sms`, {
       method: 'POST',
       body: JSON.stringify(body || {}),
     }),
