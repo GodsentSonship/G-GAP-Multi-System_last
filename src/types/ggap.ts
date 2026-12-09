@@ -145,7 +145,17 @@ export interface Business {
   debtLimit: number;
   smsSettings?: BusinessSmsSettings;
   paymentSettings?: BusinessPaymentSettings;
+  taxSettings?: BusinessTaxSettings;
   createdAt: string;
+}
+
+export interface BusinessTaxSettings {
+  leviesEnabled: boolean; // NHIL + GETFund + COVID-19
+  nhilRate: number;       // default 2.5%
+  getfundRate: number;    // default 2.5%
+  covidRate: number;      // default 1.0%
+  vatEnabled: boolean;    // default false
+  vatRate: number;        // default 15.0%
 }
 
 export interface Branch {
@@ -293,6 +303,16 @@ export interface Invoice {
   subtotal: number;
   discountTotal?: number;
   taxAmount: number;
+  leviesApplied?: boolean;
+  vatApplied?: boolean;
+  nhilRate?: number;
+  getfundRate?: number;
+  covidRate?: number;
+  vatRate?: number;
+  nhilAmount?: number;
+  getfundAmount?: number;
+  covidAmount?: number;
+  vatAmount?: number;
   total: number;
   paidAmount: number;
   status: 'draft' | 'sent' | 'partial' | 'paid' | 'overdue';
@@ -322,6 +342,16 @@ export interface Quotation {
   subtotal?: number;
   discountTotal?: number;
   taxAmount?: number;
+  leviesApplied?: boolean;
+  vatApplied?: boolean;
+  nhilRate?: number;
+  getfundRate?: number;
+  covidRate?: number;
+  vatRate?: number;
+  nhilAmount?: number;
+  getfundAmount?: number;
+  covidAmount?: number;
+  vatAmount?: number;
   total: number;
   status: 'draft' | 'sent' | 'accepted' | 'converted';
   notes: string;
@@ -360,6 +390,18 @@ export interface PrintJob {
   paperSize: string;
   colors: string;
   isDesignerRate: boolean;
+  baseAmount?: number;
+  taxAmount?: number;
+  leviesApplied?: boolean;
+  vatApplied?: boolean;
+  nhilRate?: number;
+  getfundRate?: number;
+  covidRate?: number;
+  vatRate?: number;
+  nhilAmount?: number;
+  getfundAmount?: number;
+  covidAmount?: number;
+  vatAmount?: number;
   quotedAmount: number;
   dueDate: string;
   assignedEmployeeId: string | null;
@@ -558,7 +600,7 @@ export interface ExpenseRecord {
   accountCode: string;
   moneyAccountId: string;
   vendor: string;
-  source?: 'manual' | 'supplier_payment' | 'purchase_order' | 'daily_closing' | 'paye_payment';
+  source?: 'manual' | 'supplier_payment' | 'purchase_order' | 'daily_closing' | 'paye_payment' | 'ssnit_payment';
   sourceId?: string;
   reference?: string;
   createdAt: string;
@@ -678,6 +720,7 @@ export interface SavingsDepositRecord {
 export interface PayrollRun {
   id: string;
   businessId: string;
+  voucherNo?: string;
   monthLabel: string;
   runDate: string;
   staffCount: number;
@@ -688,16 +731,31 @@ export interface PayrollRun {
   totalSavings?: number;
   totalNet: number;
   savingsCredited?: boolean;
+  paidDate?: string;
+  paidBy?: string;
+  salarySmsSent?: boolean;
+  salarySmsSentAt?: string;
   payeStatus?: 'unpaid' | 'partial' | 'paid';
   payePaidAmount?: number;
   payePaidDate?: string;
   payePaymentRef?: string;
   payePaidBy?: string;
+  ssnitStatus?: 'unpaid' | 'partial' | 'paid';
+  ssnitPaidAmount?: number;
+  ssnitPaidDate?: string;
+  ssnitPaymentRef?: string;
+  ssnitPaidBy?: string;
   status: 'draft' | 'approved' | 'paid';
   items: {
     employeeId: string;
     fullName: string;
     staffNumber: string;
+    jobTitle?: string;
+    ssnitNumber?: string;
+    basicSalary?: number;
+    allowances?: number;
+    payoutMethod?: 'momo' | 'bank';
+    payoutAccount?: string;
     onProbation?: boolean;
     gross: number;
     ssnitEmployee: number;
@@ -715,6 +773,30 @@ export interface PayePaymentRecord {
   payrollRunId?: string;
   periodLabel: string;
   amount: number;
+  paymentDate: string;
+  paymentMethod: 'bank_transfer' | 'momo' | 'cash' | 'cheque';
+  moneyAccountId: string;
+  moneyAccountName?: string;
+  reference: string;
+  notes?: string;
+  expenseId?: string;
+  journalEntryId?: string;
+  journalEntryNo?: string;
+  recordedById: string;
+  recordedByName: string;
+  createdAt: string;
+}
+
+export interface SsnitPaymentRecord {
+  id: string;
+  businessId: string;
+  payrollRunId?: string;
+  periodLabel: string;
+  employeeSsnit: number;
+  employerSsnit: number;
+  totalAmount: number;
+  eligibleStaffCount: number;
+  probationExcludedCount: number;
   paymentDate: string;
   paymentMethod: 'bank_transfer' | 'momo' | 'cash' | 'cheque';
   moneyAccountId: string;

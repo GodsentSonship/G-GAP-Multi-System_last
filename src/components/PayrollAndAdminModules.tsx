@@ -19,6 +19,8 @@ import { compressImageToAvatarDataUrl } from '../lib/catalog';
 import type { ApprenticeshipProgramme, Employee, PayrollRun, UserRoleCode, Vacancy } from '../types/ggap';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
 import { PayePaymentModal } from './PayePaymentModal';
+import { SsnitPaymentModal } from './SsnitPaymentModal';
+import { CagdPayrollSchedule } from './CagdPayrollSchedule';
 
 export function EmployeesPage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
@@ -395,13 +397,16 @@ export function EmployeesPage() {
 export function PayrollRunsPage() {
   const { user, workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const isCeo = user?.role === 'ceo';
+  const isAdminUser = Boolean(user && ['ceo', 'business_manager', 'hr_manager'].includes(user.role));
   const bizId = activeBusiness?.id || '';
   const runs = (workspace?.payrollRuns || []).filter((r) => r.businessId === bizId);
   const [monthLabel, setMonthLabel] = useState('December 2026');
   const [running, setRunning] = useState(false);
   const [confirmDuplicate, setConfirmDuplicate] = useState(false);
   const [markPaidTarget, setMarkPaidTarget] = useState<PayrollRun | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<PayrollRun | null>(null);
   const [payeTargetRun, setPayeTargetRun] = useState<PayrollRun | null>(null);
+  const [ssnitTargetRun, setSsnitTargetRun] = useState<PayrollRun | null>(null);
 
   async function runPayrollInternal(force: boolean) {
     setRunning(true);
@@ -409,7 +414,7 @@ export function PayrollRunsPage() {
       await api.runPayroll(bizId, monthLabel, force);
       setConfirmDuplicate(false);
       await refreshWorkspace();
-      toast(`Payroll run for ${monthLabel} computed with SSNIT & GRA PAYE.`);
+      toast(`Payroll run for ${monthLabel} computed. SSNIT & PAYE queued in GRA Taxes.`);
     } catch (err) {
       const msg = (err as Error).message;
       if (!force && msg.toLowerCase().includes('already been run')) {
@@ -431,10 +436,34 @@ export function PayrollRunsPage() {
     if (!markPaidTarget) return;
     setRunning(true);
     try {
-      await api.updatePayrollRunStatus(markPaidTarget.id, 'paid');
+      const res = await api.updatePayrollRunStatus(markPaidTarget.id, 'paid');
       setMarkPaidTarget(null);
       await refreshWorkspace();
-      toast('Payroll run marked as Paid.');
+      if (res.smsSummary) {
+        toast(`Salaries marked as Paid. ${res.smsSummary.detail}`, res.smsSummary.sent > 0 ? 'success' : 'info');
+      } else {
+        toast('Salaries marked as Paid and employee savings credited.');
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function confirmDeleteRun() {
+    if (!deleteTarget) return;
+    setRunning(true);
+    try {
+      const res = await api.deletePayrollRun(deleteTarget.id);
+      const label = deleteTarget.monthLabel;
+      setDeleteTarget(null);
+      await refreshWorkspace();
+      toast(
+        res.reversedSavingsCount
+          ? `Deleted payroll run for ${label} (reversed credited savings for ${res.reversedSavingsCount} staff).`
+          : `Deleted payroll run for ${label}.`
+      );
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -508,16 +537,37 @@ export function PayrollRunsPage() {
                             : 'PAYE Unpaid'}
                       </span>
                     )}
+                    {run.totalSsnitEmployee + run.totalSsnitEmployer > 0 && (
+                      <span
+                        className={`inline-block rounded-xs px-2 py-0.5 text-[11px] font-semibold ${
+                          run.ssnitStatus === 'paid'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-blue-500/15 text-blue-800 dark:text-blue-300'
+                        }`}
+                      >
+                        {run.ssnitStatus === 'paid'
+                          ? `SSNIT Paid${run.ssnitPaymentRef ? ` · ${run.ssnitPaymentRef}` : ''}`
+                          : 'SSNIT Queued (CEO)'}
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-muted-foreground">
-                    Run date: {run.runDate} · {run.staffCount} staff · Total PAYE:{' '}
-                    {formatMoney(run.totalPaye)}
-                    {run.payePaidDate && run.payeStatus === 'paid'
-                      ? ` · Remitted ${run.payePaidDate}`
-                      : ''}
+                    {run.voucherNo ? `${run.voucherNo} · ` : ''}
+                    Run date: {run.runDate} · {run.staffCount} staff · PAYE:{' '}
+                    {formatMoney(run.totalPaye)} · SSNIT (18.5%):{' '}
+                    {formatMoney(run.totalSsnitEmployee + run.totalSsnitEmployer)}
+                    {run.salarySmsSent ? ' · SMS alerts sent' : ''}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/payroll/runs/${run.id}`)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Printer className="size-3.5" />
+                    Print Sheet
+                  </button>
                   {isCeo && run.totalPaye > 0 && run.payeStatus !== 'paid' && (
                     <button
                       type="button"
@@ -528,13 +578,36 @@ export function PayrollRunsPage() {
                       Record PAYE Paid
                     </button>
                   )}
+                  {isCeo &&
+                    run.totalSsnitEmployee + run.totalSsnitEmployer > 0 &&
+                    run.ssnitStatus !== 'paid' && (
+                      <button
+                        type="button"
+                        onClick={() => setSsnitTargetRun(run)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md bg-blue-700 px-3 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <ShieldCheck className="size-3.5" />
+                        Pay SSNIT (18.5%)
+                      </button>
+                    )}
                   {run.status !== 'paid' && (
                     <button
                       type="button"
                       onClick={() => setMarkPaidTarget(run)}
-                      className="inline-flex min-h-[36px] items-center rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex min-h-[36px] items-center rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90 whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      Mark as Paid
+                      Pay Salaries
+                    </button>
+                  )}
+                  {isAdminUser && (
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(run)}
+                      title={`Delete ${run.monthLabel} payroll run`}
+                      aria-label={`Delete ${run.monthLabel} payroll run`}
+                      className="inline-flex min-h-[36px] items-center justify-center rounded-md border border-destructive/30 px-2.5 text-destructive hover:bg-destructive/10 cursor-pointer"
+                    >
+                      <Trash2 className="size-3.5" />
                     </button>
                   )}
                   <div className="text-right tabular-nums pl-1">
@@ -605,18 +678,34 @@ export function PayrollRunsPage() {
 
       <ConfirmDialog
         open={Boolean(markPaidTarget)}
-        title="Confirm Salary Disbursement"
+        title="Confirm Pay Salaries & Send SMS"
         tone="primary"
         message={
           markPaidTarget
-            ? `Mark ${markPaidTarget.monthLabel} (${formatMoney(markPaidTarget.totalNet)}) as Paid across all ${markPaidTarget.staffCount} staff members?`
+            ? `Pay salaries for ${markPaidTarget.monthLabel} (${formatMoney(markPaidTarget.totalNet)}) across ${markPaidTarget.staffCount} staff? Employee savings will be credited and each staff member will immediately receive an SMS notifying them that payment has been made onto their account with a link to view their payslip.`
             : ''
         }
-        confirmLabel="Mark as Paid"
+        confirmLabel="Pay Salaries & Send SMS"
         busy={running}
         onCancel={() => setMarkPaidTarget(null)}
         onConfirm={() => void confirmMarkPaid()}
       />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Payroll Record"
+        tone="danger"
+        message={
+          deleteTarget
+            ? `Are you sure you want to permanently delete the ${deleteTarget.monthLabel} payroll record (${deleteTarget.staffCount} staff)?${deleteTarget.savingsCredited ? ' Any employee savings credited from this run will also be reversed.' : ''}`
+            : ''
+        }
+        confirmLabel="Delete Payroll Record"
+        busy={running}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmDeleteRun()}
+      />
+
       <PayePaymentModal
         key={payeTargetRun?.id || 'closed'}
         open={Boolean(payeTargetRun)}
@@ -625,16 +714,32 @@ export function PayrollRunsPage() {
         initialRun={payeTargetRun}
         onClose={() => setPayeTargetRun(null)}
       />
+
+      <SsnitPaymentModal
+        key={ssnitTargetRun?.id || 'ssnit-closed'}
+        open={Boolean(ssnitTargetRun)}
+        businessId={bizId}
+        currency={activeBusiness?.currency || 'GHS'}
+        run={ssnitTargetRun}
+        onClose={() => setSsnitTargetRun(null)}
+      />
     </div>
   );
 }
 
 export function PayrollRunDetailPage({ runId }: { runId: string }) {
-  const { user, workspace, activeBusiness, navigate } = useApp();
+  const { user, workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const isCeo = user?.role === 'ceo';
+  const isAdminUser = Boolean(user && ['ceo', 'business_manager', 'hr_manager'].includes(user.role));
   const [showPayeModal, setShowPayeModal] = useState(false);
+  const [showSsnitModal, setShowSsnitModal] = useState(false);
+  const [confirmPay, setConfirmPay] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+
   const run = workspace?.payrollRuns.find((r) => r.id === runId);
   const runBiz = workspace?.businesses.find((b) => b.id === run?.businessId) || activeBusiness;
+  const bizEmployees = (workspace?.employees || []).filter((e) => e.businessId === run?.businessId);
 
   if (!run) {
     return (
@@ -644,11 +749,45 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
     );
   }
 
-  const totalSavings =
-    run.totalSavings ?? run.items.reduce((s, i) => s + Number(i.employeeSavings || 0), 0);
+  const totalSsnitCombined = run.totalSsnitEmployee + run.totalSsnitEmployer;
+
+  async function handlePaySalaries() {
+    if (!run) return;
+    setBusy(true);
+    try {
+      const res = await api.updatePayrollRunStatus(run.id, 'paid');
+      setConfirmPay(false);
+      await refreshWorkspace();
+      if (res.smsSummary) {
+        toast(`Salaries paid. ${res.smsSummary.detail}`, res.smsSummary.sent > 0 ? 'success' : 'info');
+      } else {
+        toast('Salaries paid and employee savings credited.');
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!run) return;
+    setBusy(true);
+    try {
+      await api.deletePayrollRun(run.id);
+      setConfirmDelete(false);
+      await refreshWorkspace();
+      toast(`Deleted payroll record for ${run.monthLabel}.`);
+      navigate('/payroll/runs', { replace: true });
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
@@ -657,7 +796,16 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
         >
           ← Back to payroll runs
         </button>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {run.status !== 'paid' && (
+            <button
+              type="button"
+              onClick={() => setConfirmPay(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-semibold text-primary-foreground hover:opacity-90 cursor-pointer"
+            >
+              Pay Salaries &amp; SMS Staff
+            </button>
+          )}
           {isCeo && run.totalPaye > 0 && run.payeStatus !== 'paid' && (
             <button
               type="button"
@@ -668,105 +816,65 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
               Record PAYE Paid
             </button>
           )}
+          {isCeo && totalSsnitCombined > 0 && run.ssnitStatus !== 'paid' && (
+            <button
+              type="button"
+              onClick={() => setShowSsnitModal(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-blue-700 px-3 text-xs font-medium text-white hover:bg-blue-800 cursor-pointer"
+            >
+              <ShieldCheck className="size-3.5" />
+              Pay SSNIT (18.5%)
+            </button>
+          )}
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium cursor-pointer"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
           >
             <Printer className="size-3.5" />
-            Print payroll schedule
+            Print Official Payroll (A4 Landscape)
           </button>
+          {isAdminUser && (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-destructive/30 px-3 text-xs font-medium text-destructive hover:bg-destructive/10 cursor-pointer"
+            >
+              <Trash2 className="size-3.5" />
+              Delete
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="rounded-xl border border-border bg-card p-6 space-y-5">
-        <div className="flex flex-wrap justify-between gap-4 border-b border-border pb-4">
-          <div className="flex items-start gap-3.5">
-            {runBiz?.logoUrl && (
-              <img
-                src={runBiz.logoUrl}
-                alt={`${runBiz.name} logo`}
-                className="size-14 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
-              />
-            )}
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-primary">
-                {runBiz?.name ? `${runBiz.name} · ` : ''}Official Payroll Schedule
-              </p>
-              <h1 className="text-2xl font-semibold">{run.monthLabel}</h1>
-              <p className="text-xs text-muted-foreground">
-                Run Date: {run.runDate} · Staff Count: {run.staffCount} · Status: {run.status}
-              </p>
-              {run.totalPaye > 0 && (
-                <p className="mt-1 text-xs font-medium">
-                  GRA PAYE Status:{' '}
-                  <span
-                    className={
-                      run.payeStatus === 'paid'
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : run.payeStatus === 'partial'
-                          ? 'text-amber-700 dark:text-amber-400'
-                          : 'text-muted-foreground'
-                    }
-                  >
-                    {run.payeStatus === 'paid'
-                      ? `Paid on ${run.payePaidDate || '—'} (Ref: ${run.payePaymentRef || '—'} · By ${run.payePaidBy || 'CEO'})`
-                      : run.payeStatus === 'partial'
-                        ? `Partially paid (${formatMoney(run.payePaidAmount || 0)} of ${formatMoney(run.totalPaye)})`
-                        : 'Unpaid'}
-                  </span>
-                </p>
-              )}
-            </div>
-          </div>
-          <div className="text-right text-sm tabular-nums space-y-0.5">
-            <div>Gross: {formatMoney(run.totalGross)}</div>
-            <div>Total PAYE: {formatMoney(run.totalPaye)}</div>
-            <div>Employer SSNIT (13%): {formatMoney(run.totalSsnitEmployer)}</div>
-            <div>Total Savings Deducted: {formatMoney(totalSavings)}</div>
-            <div className="text-lg font-bold text-primary">Total Net: {formatMoney(run.totalNet)}</div>
-          </div>
-        </div>
+      <CagdPayrollSchedule
+        run={run}
+        business={runBiz}
+        settings={workspace?.settings}
+        employees={bizEmployees}
+      />
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-muted/50 text-xs text-muted-foreground">
-              <tr>
-                <th className="px-4 py-2.5 text-left">Staff</th>
-                <th className="px-4 py-2.5 text-right">Gross</th>
-                <th className="px-4 py-2.5 text-right">SSNIT (5.5%)</th>
-                <th className="px-4 py-2.5 text-right">SSNIT Er (13%)</th>
-                <th className="px-4 py-2.5 text-right">GRA PAYE</th>
-                <th className="px-4 py-2.5 text-right">Savings</th>
-                <th className="px-4 py-2.5 text-right">Net Pay</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {run.items.map((item) => (
-                <tr key={item.employeeId}>
-                  <td className="px-4 py-2.5 font-medium">
-                    {item.fullName}{' '}
-                    <span className="font-mono text-xs text-muted-foreground">({item.staffNumber})</span>
-                    {item.onProbation && (
-                      <span className="ml-2 inline-block rounded-xs bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
-                        Probation · No SSNIT
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.gross)}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.ssnitEmployee)}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.ssnitEmployer)}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(item.paye)}</td>
-                  <td className="px-4 py-2.5 text-right tabular-nums">
-                    {formatMoney(item.employeeSavings || 0)}
-                  </td>
-                  <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-primary">{formatMoney(item.netPay)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <ConfirmDialog
+        open={confirmPay}
+        title="Confirm Pay Salaries & Send SMS"
+        tone="primary"
+        message={`Pay salaries for ${run.monthLabel} (${formatMoney(run.totalNet)}) across ${run.staffCount} staff? Savings will be credited and every employee will immediately receive an SMS notifying them that salary has been paid onto their account.`}
+        confirmLabel="Pay Salaries & Send SMS"
+        busy={busy}
+        onCancel={() => setConfirmPay(false)}
+        onConfirm={() => void handlePaySalaries()}
+      />
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title="Delete Payroll Record"
+        tone="danger"
+        message={`Permanently delete the ${run.monthLabel} payroll record?${run.savingsCredited ? ' Credited employee savings from this run will be reversed.' : ''}`}
+        confirmLabel="Delete Payroll Record"
+        busy={busy}
+        onCancel={() => setConfirmDelete(false)}
+        onConfirm={() => void handleDelete()}
+      />
 
       <PayePaymentModal
         key={showPayeModal ? run.id : 'detail-closed'}
@@ -775,6 +883,15 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
         currency={runBiz?.currency || 'GHS'}
         initialRun={run}
         onClose={() => setShowPayeModal(false)}
+      />
+
+      <SsnitPaymentModal
+        key={showSsnitModal ? run.id : 'detail-ssnit-closed'}
+        open={showSsnitModal}
+        businessId={run.businessId}
+        currency={runBiz?.currency || 'GHS'}
+        run={run}
+        onClose={() => setShowSsnitModal(false)}
       />
     </div>
   );

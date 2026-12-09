@@ -37,6 +37,7 @@ import type {
   PayePaymentRecord,
   Payment,
   PayrollRun,
+  SsnitPaymentRecord,
   PrintJob,
   PublicInquiry,
   PurchaseOrder,
@@ -95,6 +96,7 @@ export interface WorkspaceData {
   employees: Employee[];
   payrollRuns: PayrollRun[];
   payePayments?: PayePaymentRecord[];
+  ssnitPayments?: SsnitPaymentRecord[];
   payItems?: PayItem[];
   staffLoans?: StaffLoan[];
   savingsWithdrawals?: SavingsWithdrawalRequest[];
@@ -742,10 +744,19 @@ export const api = {
       body: JSON.stringify({ businessId, monthLabel, force }),
     }),
   updatePayrollRunStatus: (id: string, status: 'draft' | 'approved' | 'paid') =>
-    request<PayrollRun>(`/api/workspace/payroll-runs/${encodeURIComponent(id)}`, {
+    request<
+      PayrollRun & {
+        smsSummary?: { sent: number; failed: number; skipped: number; detail: string };
+      }
+    >(`/api/workspace/payroll-runs/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     }),
+  deletePayrollRun: (id: string) =>
+    request<{ ok: boolean; reversedSavingsCount?: number }>(
+      `/api/workspace/payroll-runs/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
   createUser: (body: {
     fullName: string;
     email: string;
@@ -779,6 +790,27 @@ export const api = {
       journalEntry: JournalEntry;
       payrollRun: PayrollRun | null;
     }>('/api/workspace/paye-payments', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  recordSsnitPayment: (body: {
+    businessId: string;
+    payrollRunId?: string;
+    periodLabel?: string;
+    employeeSsnit?: number;
+    employerSsnit?: number;
+    paymentDate?: string;
+    paymentMethod?: 'bank_transfer' | 'momo' | 'cash' | 'cheque';
+    moneyAccountId?: string;
+    reference?: string;
+    notes?: string;
+  }) =>
+    request<{
+      payment: SsnitPaymentRecord;
+      expense: ExpenseRecord;
+      journalEntry: JournalEntry;
+      payrollRun: PayrollRun | null;
+    }>('/api/workspace/ssnit-payments', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

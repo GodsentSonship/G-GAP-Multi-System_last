@@ -53,6 +53,7 @@ import {
 } from '../lib/receiptPdf';
 import {
   INDUSTRY_LABELS,
+  computeGraLevies,
   exportCsv,
   formatDate,
   formatDateTime,
@@ -3068,10 +3069,50 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
               <span className="text-muted-foreground">Discount</span>
               <span>- {formatMoney(discountTotal, currency)}</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Tax</span>
-              <span>{formatMoney(taxAmount, currency)}</span>
-            </div>
+            {qt.leviesApplied && (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">NHIL ({qt.nhilRate ?? 2.5}%)</span>
+                  <span>{formatMoney(Number(qt.nhilAmount || 0), currency)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">GETFund ({qt.getfundRate ?? 2.5}%)</span>
+                  <span>{formatMoney(Number(qt.getfundAmount || 0), currency)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">COVID-19 Levy ({qt.covidRate ?? 1.0}%)</span>
+                  <span>{formatMoney(Number(qt.covidAmount || 0), currency)}</span>
+                </div>
+              </>
+            )}
+            {qt.vatApplied && (
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">VAT ({qt.vatRate ?? 15.0}%)</span>
+                <span>{formatMoney(Number(qt.vatAmount || 0), currency)}</span>
+              </div>
+            )}
+            {(() => {
+              const graSum =
+                Number(qt.nhilAmount || 0) +
+                Number(qt.getfundAmount || 0) +
+                Number(qt.covidAmount || 0) +
+                Number(qt.vatAmount || 0);
+              const extraLineTax = Math.max(0, Math.round((taxAmount - graSum) * 100) / 100);
+              if (qt.leviesApplied || qt.vatApplied) {
+                return extraLineTax > 0 ? (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Item Tax</span>
+                    <span>{formatMoney(extraLineTax, currency)}</span>
+                  </div>
+                ) : null;
+              }
+              return (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Tax</span>
+                  <span>{formatMoney(taxAmount, currency)}</span>
+                </div>
+              );
+            })()}
             <div className="flex justify-between border-t border-border pt-2 text-base font-semibold">
               <span>Total ({currency})</span>
               <span>{formatMoney(qt.total, currency)}</span>
@@ -3672,7 +3713,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
         return s + Math.min(gross, Math.max(0, Number(l.discount || 0)));
       }, 0) * 100
     ) / 100;
-    const taxTotal = Math.round(
+    const lineTaxTotal = Math.round(
       lines.reduce((s, l) => {
         const gross = Math.max(1, Number(l.quantity || 1)) * Math.max(0, Number(l.unitPrice || 0));
         const disc = Math.min(gross, Math.max(0, Number(l.discount || 0)));
@@ -3680,9 +3721,11 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
         return s + net * (Math.max(0, Number(l.taxRate || 0)) / 100);
       }, 0) * 100
     ) / 100;
+    const gra = computeGraLevies(Math.max(0, subtotal - discountTotal), activeBusiness?.taxSettings);
+    const taxTotal = Math.round((lineTaxTotal + gra.totalGraTax) * 100) / 100;
     const grandTotal = Math.round(Math.max(0, subtotal - discountTotal + taxTotal) * 100) / 100;
-    return { subtotal, discountTotal, taxTotal, grandTotal };
-  }, [lines]);
+    return { subtotal, discountTotal, lineTaxTotal, gra, taxTotal, grandTotal };
+  }, [lines, activeBusiness?.taxSettings]);
 
   const selectedCustomer =
     customerId === 'walk-in' || customerId === 'new-inline'
@@ -3884,7 +3927,8 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
             heightFt: firstCalc?.heightFt || 2,
             quantity: cleanLines[0]?.quantity || 1,
             isDesignerRate: pricingTier === 'designer',
-            quotedAmount: created.total,
+            baseAmount: Math.max(0, Number(created.subtotal || 0) - Number(created.discountTotal || 0)),
+            quotedAmount: Math.max(0, Number(created.subtotal || 0) - Number(created.discountTotal || 0)),
             dueDate: deliveryDate || endDate,
             notes: `Linked to ${created.invoiceNumber}${jobReference ? ` · Ref: ${jobReference}` : ''}`,
           });
@@ -4822,10 +4866,41 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                   <span>Discount</span>
                   <span>- {formatMoney(totals.discountTotal, currency)}</span>
                 </div>
-                <div className="flex items-center justify-between px-2 text-muted-foreground">
-                  <span>Tax</span>
-                  <span>{formatMoney(totals.taxTotal, currency)}</span>
-                </div>
+                {totals.gra.leviesApplied && (
+                  <>
+                    <div className="flex items-center justify-between px-2 text-muted-foreground">
+                      <span>NHIL ({totals.gra.nhilRate}%)</span>
+                      <span>{formatMoney(totals.gra.nhilAmount, currency)}</span>
+                    </div>
+                    <div className="flex items-center justify-between px-2 text-muted-foreground">
+                      <span>GETFund ({totals.gra.getfundRate}%)</span>
+                      <span>{formatMoney(totals.gra.getfundAmount, currency)}</span>
+                    </div>
+                    <div className="flex items-center justify-between px-2 text-muted-foreground">
+                      <span>COVID-19 Levy ({totals.gra.covidRate}%)</span>
+                      <span>{formatMoney(totals.gra.covidAmount, currency)}</span>
+                    </div>
+                  </>
+                )}
+                {totals.gra.vatApplied && (
+                  <div className="flex items-center justify-between px-2 text-muted-foreground">
+                    <span>VAT ({totals.gra.vatRate}%)</span>
+                    <span>{formatMoney(totals.gra.vatAmount, currency)}</span>
+                  </div>
+                )}
+                {totals.gra.leviesApplied || totals.gra.vatApplied ? (
+                  totals.lineTaxTotal > 0 ? (
+                    <div className="flex items-center justify-between px-2 text-muted-foreground">
+                      <span>Item Tax</span>
+                      <span>{formatMoney(totals.lineTaxTotal, currency)}</span>
+                    </div>
+                  ) : null
+                ) : (
+                  <div className="flex items-center justify-between px-2 text-muted-foreground">
+                    <span>Tax</span>
+                    <span>{formatMoney(totals.taxTotal, currency)}</span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between rounded-lg border border-primary/25 bg-primary/5 px-4 py-3 text-base font-bold">
                   <span>Total ( {currency} )</span>
                   <span>{formatMoney(totals.grandTotal, currency)}</span>
@@ -5511,10 +5586,50 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               <span className="text-muted-foreground">Discount</span>
               <span>- {formatMoney(discountTotal, currency)}</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Tax</span>
-              <span>{formatMoney(inv.taxAmount, currency)}</span>
-            </div>
+            {inv.leviesApplied && (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">NHIL ({inv.nhilRate ?? 2.5}%)</span>
+                  <span>{formatMoney(Number(inv.nhilAmount || 0), currency)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">GETFund ({inv.getfundRate ?? 2.5}%)</span>
+                  <span>{formatMoney(Number(inv.getfundAmount || 0), currency)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">COVID-19 Levy ({inv.covidRate ?? 1.0}%)</span>
+                  <span>{formatMoney(Number(inv.covidAmount || 0), currency)}</span>
+                </div>
+              </>
+            )}
+            {inv.vatApplied && (
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">VAT ({inv.vatRate ?? 15.0}%)</span>
+                <span>{formatMoney(Number(inv.vatAmount || 0), currency)}</span>
+              </div>
+            )}
+            {(() => {
+              const graSum =
+                Number(inv.nhilAmount || 0) +
+                Number(inv.getfundAmount || 0) +
+                Number(inv.covidAmount || 0) +
+                Number(inv.vatAmount || 0);
+              const extraLineTax = Math.max(0, Math.round((Number(inv.taxAmount || 0) - graSum) * 100) / 100);
+              if (inv.leviesApplied || inv.vatApplied) {
+                return extraLineTax > 0 ? (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Item Tax</span>
+                    <span>{formatMoney(extraLineTax, currency)}</span>
+                  </div>
+                ) : null;
+              }
+              return (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Tax</span>
+                  <span>{formatMoney(inv.taxAmount, currency)}</span>
+                </div>
+              );
+            })()}
             <div className="flex justify-between font-medium border-t border-border/60 pt-1.5">
               <span>Total</span>
               <span>{formatMoney(inv.total, currency)}</span>

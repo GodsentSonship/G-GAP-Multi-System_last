@@ -1,4 +1,4 @@
-import type { IndustryKey, UserRoleCode } from '../types/ggap';
+import type { BusinessTaxSettings, IndustryKey, UserRoleCode } from '../types/ggap';
 
 export const INDUSTRY_LABELS: Record<IndustryKey, string> = {
   printing_press: 'Printing Press',
@@ -123,3 +123,55 @@ export function computePayeClient(taxableIncome: number): number {
   if (remaining > 0) tax += remaining * 0.35;
   return Math.round(tax * 100) / 100;
 }
+
+export interface ComputedGraLevies {
+  leviesApplied: boolean;
+  vatApplied: boolean;
+  nhilRate: number;
+  getfundRate: number;
+  covidRate: number;
+  vatRate: number;
+  nhilAmount: number;
+  getfundAmount: number;
+  covidAmount: number;
+  leviesTotal: number;
+  vatAmount: number;
+  totalGraTax: number;
+}
+
+export function computeGraLevies(
+  taxableBase: number,
+  taxSettings?: BusinessTaxSettings | null
+): ComputedGraLevies {
+  const base = Math.max(0, Math.round(Number(taxableBase || 0) * 100) / 100);
+  const leviesApplied = Boolean(taxSettings?.leviesEnabled);
+  const vatApplied = Boolean(taxSettings?.vatEnabled);
+  const nhilRate = leviesApplied ? Math.max(0, Number(taxSettings?.nhilRate ?? 2.5)) : 0;
+  const getfundRate = leviesApplied ? Math.max(0, Number(taxSettings?.getfundRate ?? 2.5)) : 0;
+  const covidRate = leviesApplied ? Math.max(0, Number(taxSettings?.covidRate ?? 1.0)) : 0;
+  const vatRate = vatApplied ? Math.max(0, Number(taxSettings?.vatRate ?? 15.0)) : 0;
+
+  const nhilAmount = leviesApplied ? Math.round(base * (nhilRate / 100) * 100) / 100 : 0;
+  const getfundAmount = leviesApplied ? Math.round(base * (getfundRate / 100) * 100) / 100 : 0;
+  const covidAmount = leviesApplied ? Math.round(base * (covidRate / 100) * 100) / 100 : 0;
+  const leviesTotal = Math.round((nhilAmount + getfundAmount + covidAmount) * 100) / 100;
+  const vatBase = Math.round((base + leviesTotal) * 100) / 100;
+  const vatAmount = vatApplied ? Math.round(vatBase * (vatRate / 100) * 100) / 100 : 0;
+  const totalGraTax = Math.round((leviesTotal + vatAmount) * 100) / 100;
+
+  return {
+    leviesApplied,
+    vatApplied,
+    nhilRate,
+    getfundRate,
+    covidRate,
+    vatRate,
+    nhilAmount,
+    getfundAmount,
+    covidAmount,
+    leviesTotal,
+    vatAmount,
+    totalGraTax,
+  };
+}
+

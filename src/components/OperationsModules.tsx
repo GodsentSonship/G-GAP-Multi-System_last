@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
-import { formatDate, formatDateTime, formatMoney } from '../lib/format';
+import { computeGraLevies, formatDate, formatDateTime, formatMoney } from '../lib/format';
 import { enqueueOutbox } from '../lib/outbox';
 import type {
   PrintJob,
@@ -88,6 +88,11 @@ export function PrintJobsPage() {
     material === 'flexy' ? (designerRate ? flexyDes : flexyStd) : designerRate ? savDes : savStd;
   const sqft = Math.max(0, Number(widthFt || 0) * Number(heightFt || 0));
   const calculatedQuote = Math.round(sqft * ratePerSqft * Math.max(1, Number(qty || 1)) * 100) / 100;
+  const jobGra = useMemo(
+    () => computeGraLevies(calculatedQuote, activeBusiness?.taxSettings),
+    [calculatedQuote, activeBusiness?.taxSettings]
+  );
+  const quoteWithTax = Math.round((calculatedQuote + jobGra.totalGraTax) * 100) / 100;
 
   // New Job Form
   const [title, setTitle] = useState('');
@@ -133,6 +138,7 @@ export function PrintJobsPage() {
         heightFt: Number(heightFt || 1),
         quantity: Number(qty || 1),
         isDesignerRate: designerRate,
+        baseAmount: calculatedQuote,
         quotedAmount: calculatedQuote,
         dueDate,
         notes,
@@ -309,19 +315,41 @@ export function PrintJobsPage() {
           <div className="rounded-md bg-card border border-border px-3 py-2 text-right">
             <div className="text-[11px] text-muted-foreground">
               {sqft} sq.ft × {qty}
+              {(jobGra.leviesApplied || jobGra.vatApplied) && (
+                <span> · Base {formatMoney(calculatedQuote, currency)}</span>
+              )}
             </div>
             <div className="text-base font-bold text-primary tabular-nums">
-              {formatMoney(calculatedQuote, currency)}
+              {formatMoney(quoteWithTax, currency)}
             </div>
+            {(jobGra.leviesApplied || jobGra.vatApplied) && (
+              <div className="text-[10px] text-muted-foreground tabular-nums">
+                {jobGra.leviesApplied &&
+                  `NHIL ${jobGra.nhilRate}% + GETFund ${jobGra.getfundRate}% + COVID ${jobGra.covidRate}%`}
+                {jobGra.leviesApplied && jobGra.vatApplied ? ' + ' : ''}
+                {jobGra.vatApplied && `VAT ${jobGra.vatRate}%`}
+                {` (${formatMoney(jobGra.totalGraTax, currency)})`}
+              </div>
+            )}
           </div>
         </div>
       </div>
 
       {showNew && (
         <form onSubmit={createJob} className="rounded-xl border border-border bg-card p-5 space-y-4">
-          <h2 className="text-base font-semibold">
-            Create Job Card (Uses Calculator Quote: {formatMoney(calculatedQuote, currency)})
-          </h2>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-base font-semibold">
+              Create Job Card (Uses Calculator Quote: {formatMoney(quoteWithTax, currency)})
+            </h2>
+            {(jobGra.leviesApplied || jobGra.vatApplied) && (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                Base {formatMoney(calculatedQuote, currency)}
+                {jobGra.leviesApplied &&
+                  ` + NHIL ${formatMoney(jobGra.nhilAmount, currency)} + GETFund ${formatMoney(jobGra.getfundAmount, currency)} + COVID ${formatMoney(jobGra.covidAmount, currency)}`}
+                {jobGra.vatApplied && ` + VAT ${formatMoney(jobGra.vatAmount, currency)}`}
+              </span>
+            )}
+          </div>
           <div className="grid gap-3 sm:grid-cols-3">
             <input
               required
@@ -535,9 +563,16 @@ export function PrintJobsPage() {
                     </div>
 
                     <div className="flex items-center justify-between pt-1">
-                      <span className="text-base font-semibold tabular-nums">
-                        {formatMoney(job.quotedAmount, currency)}
-                      </span>
+                      <div>
+                        <span className="text-base font-semibold tabular-nums">
+                          {formatMoney(job.quotedAmount, currency)}
+                        </span>
+                        {(job.leviesApplied || job.vatApplied) && (
+                          <span className="block text-[10px] text-muted-foreground tabular-nums">
+                            incl. GRA levies ({formatMoney(Number(job.taxAmount || 0), currency)})
+                          </span>
+                        )}
+                      </div>
                       <div className="flex gap-1.5">
                         <button
                           type="button"

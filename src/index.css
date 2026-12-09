@@ -406,4 +406,34 @@
   .no-print {
     display: none !important;
   }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .cagd-payroll-sheet {
+    border: 1.5px solid #111827 !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    padding: 12px !important;
+  }
+  .cagd-payroll-sheet table {
+    font-size: 9px !important;
+    border-collapse: collapse !important;
+  }
+  .cagd-payroll-sheet th,
+  .cagd-payroll-sheet td {
+    padding: 4px 5px !important;
+  }
+  .cagd-page-break-avoid {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  @page {
+    size: A4 landscape;
+    margin: 8mm;
+  }
 }

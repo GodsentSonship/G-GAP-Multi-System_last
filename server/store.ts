@@ -45,6 +45,7 @@ import type {
   PayePaymentRecord,
   Payment,
   PayrollRun,
+  SsnitPaymentRecord,
   PrintJob,
   PublicInquiry,
   PurchaseOrder,
@@ -92,6 +93,7 @@ export interface DatabaseState {
   employees: Employee[];
   payrollRuns: PayrollRun[];
   payePayments?: PayePaymentRecord[];
+  ssnitPayments?: SsnitPaymentRecord[];
   payItems?: PayItem[];
   staffLoans?: StaffLoan[];
   savingsWithdrawals?: SavingsWithdrawalRequest[];
@@ -1410,6 +1412,7 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     employees: Array.isArray(parsed.employees) ? parsed.employees : [],
     payrollRuns: Array.isArray(parsed.payrollRuns) ? parsed.payrollRuns : [],
     payePayments: Array.isArray(parsed.payePayments) ? parsed.payePayments : [],
+    ssnitPayments: Array.isArray(parsed.ssnitPayments) ? parsed.ssnitPayments : [],
     payItems: Array.isArray(parsed.payItems) ? parsed.payItems : [],
     staffLoans: Array.isArray(parsed.staffLoans) ? parsed.staffLoans : [],
     savingsWithdrawals: Array.isArray(parsed.savingsWithdrawals) ? parsed.savingsWithdrawals : [],

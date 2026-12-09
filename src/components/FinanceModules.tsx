@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -34,6 +34,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { PayePaymentModal } from './PayePaymentModal';
+import { SsnitPaymentModal } from './SsnitPaymentModal';
 import {
   computePayeClient,
   exportCsv,
@@ -45,6 +46,7 @@ import { downloadFinancialReportPdf, type ReportPdfRow } from '../lib/receiptPdf
 import type {
   AccountAuditReport,
   BusinessLoan,
+  PayrollRun,
   ExpenseRecord,
   LedgerAccount,
 } from '../types/ggap';
@@ -1145,17 +1147,76 @@ const PAYE_BANDS: { label: string; limit: number; rate: number }[] = [
 ];
 
 export function GraTaxesPage() {
-  const { user, workspace, activeBusiness } = useApp();
+  const { user, workspace, activeBusiness, refreshWorkspace, toast } = useApp();
   const isCeo = user?.role === 'ceo';
+  const isAdmin = user?.role === 'ceo' || user?.role === 'business_manager';
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const invoices = (workspace?.invoices || []).filter((i) => i.businessId === bizId);
+  const printJobs = (workspace?.printJobs || []).filter((j) => j.businessId === bizId);
   const payrollRuns = (workspace?.payrollRuns || []).filter((r) => r.businessId === bizId);
+  const bizEmployees = (workspace?.employees || []).filter((e) => e.businessId === bizId);
   const payePayments = (workspace?.payePayments || []).filter((p) => p.businessId === bizId);
+  const ssnitPayments = (workspace?.ssnitPayments || []).filter((p) => p.businessId === bizId);
 
   const [showPayeModal, setShowPayeModal] = useState(false);
+  const [ssnitTargetRun, setSsnitTargetRun] = useState<PayrollRun | null>(null);
   const [calcGross, setCalcGross] = useState('3500');
   const [ssnitMember, setSsnitMember] = useState(true);
+
+  const savedTax = activeBusiness?.taxSettings;
+  const [leviesEnabled, setLeviesEnabled] = useState(Boolean(savedTax?.leviesEnabled));
+  const [nhilRate, setNhilRate] = useState(String(savedTax?.nhilRate ?? 2.5));
+  const [getfundRate, setGetfundRate] = useState(String(savedTax?.getfundRate ?? 2.5));
+  const [covidRate, setCovidRate] = useState(String(savedTax?.covidRate ?? 1.0));
+  const [vatEnabled, setVatEnabled] = useState(Boolean(savedTax?.vatEnabled));
+  const [vatRate, setVatRate] = useState(String(savedTax?.vatRate ?? 15.0));
+  const [savingTax, setSavingTax] = useState(false);
+
+  useEffect(() => {
+    setLeviesEnabled(Boolean(savedTax?.leviesEnabled));
+    setNhilRate(String(savedTax?.nhilRate ?? 2.5));
+    setGetfundRate(String(savedTax?.getfundRate ?? 2.5));
+    setCovidRate(String(savedTax?.covidRate ?? 1.0));
+    setVatEnabled(Boolean(savedTax?.vatEnabled));
+    setVatRate(String(savedTax?.vatRate ?? 15.0));
+  }, [
+    bizId,
+    savedTax?.leviesEnabled,
+    savedTax?.nhilRate,
+    savedTax?.getfundRate,
+    savedTax?.covidRate,
+    savedTax?.vatEnabled,
+    savedTax?.vatRate,
+  ]);
+
+  async function saveTaxSettings() {
+    if (!bizId || !isAdmin) return;
+    const clampRate = (raw: string, fallback: number) => {
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return fallback;
+      return Math.min(50, Math.max(0, Math.round(n * 100) / 100));
+    };
+    setSavingTax(true);
+    try {
+      await api.updateBusiness(bizId, {
+        taxSettings: {
+          leviesEnabled,
+          nhilRate: clampRate(nhilRate, 2.5),
+          getfundRate: clampRate(getfundRate, 2.5),
+          covidRate: clampRate(covidRate, 1.0),
+          vatEnabled,
+          vatRate: clampRate(vatRate, 15.0),
+        },
+      });
+      await refreshWorkspace();
+      toast('GRA tax settings saved for this business.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSavingTax(false);
+    }
+  }
 
   const grossNum = Math.max(0, Number(calcGross || 0));
   const empSsnit = ssnitMember ? Math.round(grossNum * 0.055 * 100) / 100 : 0;
@@ -1173,18 +1234,96 @@ export function GraTaxesPage() {
     });
   }, [taxable]);
 
-  const totalSales = invoices.reduce((s, i) => s + Number(i.total || 0), 0);
-  const nhil = totalSales * 0.025;
-  const getfund = totalSales * 0.025;
-  const covid = totalSales * 0.01;
-  const vatBase = totalSales + nhil + getfund + covid;
-  const vat = vatBase * 0.15;
+  const issuedInvoices = invoices.filter((i) => i.status !== 'draft');
+  const standaloneJobs = printJobs.filter(
+    (j) => j.status !== 'cancelled' && !(j.notes || '').startsWith('Linked to ')
+  );
+  const taxedInvoices = issuedInvoices.filter((i) => i.leviesApplied || i.vatApplied);
+  const taxedJobs = standaloneJobs.filter((j) => j.leviesApplied || j.vatApplied);
+  const taxedInvoiceCount = taxedInvoices.length;
+  const taxedJobCount = taxedJobs.length;
+
+  const nhil =
+    Math.round(
+      (issuedInvoices.reduce((s, i) => s + (i.leviesApplied ? Number(i.nhilAmount || 0) : 0), 0) +
+        standaloneJobs.reduce((s, j) => s + (j.leviesApplied ? Number(j.nhilAmount || 0) : 0), 0)) *
+        100
+    ) / 100;
+  const getfund =
+    Math.round(
+      (issuedInvoices.reduce((s, i) => s + (i.leviesApplied ? Number(i.getfundAmount || 0) : 0), 0) +
+        standaloneJobs.reduce((s, j) => s + (j.leviesApplied ? Number(j.getfundAmount || 0) : 0), 0)) *
+        100
+    ) / 100;
+  const covid =
+    Math.round(
+      (issuedInvoices.reduce((s, i) => s + (i.leviesApplied ? Number(i.covidAmount || 0) : 0), 0) +
+        standaloneJobs.reduce((s, j) => s + (j.leviesApplied ? Number(j.covidAmount || 0) : 0), 0)) *
+        100
+    ) / 100;
+  const totalLeviesCharged = Math.round((nhil + getfund + covid) * 100) / 100;
+  const vat =
+    Math.round(
+      (issuedInvoices.reduce((s, i) => s + (i.vatApplied ? Number(i.vatAmount || 0) : 0), 0) +
+        standaloneJobs.reduce((s, j) => s + (j.vatApplied ? Number(j.vatAmount || 0) : 0), 0)) *
+        100
+    ) / 100;
+  const combinedLevyRate =
+    Math.round(
+      (Number(savedTax?.nhilRate ?? 2.5) +
+        Number(savedTax?.getfundRate ?? 2.5) +
+        Number(savedTax?.covidRate ?? 1.0)) *
+        100
+    ) / 100;
   const totalPayePayroll = payrollRuns.reduce((s, r) => s + Number(r.totalPaye || 0), 0);
   const totalPayePaid = payePayments.reduce((s, p) => s + Number(p.amount || 0), 0);
   const totalPayeOutstanding = Math.max(0, Math.round((totalPayePayroll - totalPayePaid) * 100) / 100);
-  const totalSsnitPayroll = payrollRuns.reduce(
-    (s, r) => s + Number(r.totalSsnitEmployee || 0) + Number(r.totalSsnitEmployer || 0),
-    0
+  const ssnitQueue = useMemo(() => {
+    return payrollRuns.map((run) => {
+      let empSsnit = 0;
+      let erSsnit = 0;
+      let eligibleCount = 0;
+      let probationCount = 0;
+      for (const item of run.items) {
+        const emp = bizEmployees.find((e) => e.id === item.employeeId);
+        const isProbation = Boolean(item.onProbation ?? emp?.onProbation);
+        if (isProbation) {
+          probationCount += 1;
+          continue;
+        }
+        const empShare = Math.max(0, Number(item.ssnitEmployee || 0));
+        const erShare =
+          empShare > 0
+            ? Number(item.ssnitEmployer || 0) > 0
+              ? Number(item.ssnitEmployer || 0)
+              : Math.round((empShare / 0.055) * 0.13 * 100) / 100
+            : 0;
+        if (empShare > 0 || erShare > 0) {
+          eligibleCount += 1;
+          empSsnit += empShare;
+          erSsnit += erShare;
+        }
+      }
+      empSsnit = Math.round(empSsnit * 100) / 100;
+      erSsnit = Math.round(erSsnit * 100) / 100;
+      const combined = Math.round((empSsnit + erSsnit) * 100) / 100;
+      return {
+        run,
+        empSsnit,
+        erSsnit,
+        combined,
+        eligibleCount,
+        probationCount,
+        isPaid: run.ssnitStatus === 'paid' || combined <= 0,
+      };
+    });
+  }, [payrollRuns, bizEmployees]);
+
+  const totalSsnitPayroll = ssnitQueue.reduce((s, q) => s + q.combined, 0);
+  const totalSsnitPaid = ssnitPayments.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+  const totalSsnitOutstanding = Math.max(
+    0,
+    Math.round((totalSsnitPayroll - totalSsnitPaid) * 100) / 100
   );
 
   return (
@@ -1205,14 +1344,34 @@ export function GraTaxesPage() {
             onClick={() =>
               exportCsv(
                 `gra-tax-summary-${activeBusiness?.name || 'ggap'}.csv`,
-                ['Obligation', 'Rate / Basis', 'Estimated Amount (GHS)', 'Due Date'],
+                ['Obligation', 'Rate / Basis', 'Actual Amount (GHS)', 'Due Date'],
                 [
                   ['PAYE (Payroll Runs)', 'Graduated bands', totalPayePayroll.toFixed(2), '15th of following month'],
                   ['SSNIT (Tier 1 & 2)', '18.5% combined', totalSsnitPayroll.toFixed(2), '14th of following month'],
-                  ['NHIL', '2.5% of sales', nhil.toFixed(2), 'Last working day of next month'],
-                  ['GETFund', '2.5% of sales', getfund.toFixed(2), 'Last working day of next month'],
-                  ['COVID-19 Levy', '1.0% of sales', covid.toFixed(2), 'Last working day of next month'],
-                  ['Standard VAT', '15% on levy-inclusive base', vat.toFixed(2), 'Last working day of next month'],
+                  [
+                    'NHIL (Charged)',
+                    savedTax?.leviesEnabled ? `${savedTax.nhilRate ?? 2.5}% on taxed docs` : 'Disabled',
+                    nhil.toFixed(2),
+                    'Last working day of next month',
+                  ],
+                  [
+                    'GETFund (Charged)',
+                    savedTax?.leviesEnabled ? `${savedTax.getfundRate ?? 2.5}% on taxed docs` : 'Disabled',
+                    getfund.toFixed(2),
+                    'Last working day of next month',
+                  ],
+                  [
+                    'COVID-19 Levy (Charged)',
+                    savedTax?.leviesEnabled ? `${savedTax.covidRate ?? 1.0}% on taxed docs` : 'Disabled',
+                    covid.toFixed(2),
+                    'Last working day of next month',
+                  ],
+                  [
+                    'Standard VAT (Charged)',
+                    savedTax?.vatEnabled ? `${savedTax.vatRate ?? 15.0}% on levy-inclusive base` : 'Disabled',
+                    vat.toFixed(2),
+                    'Last working day of next month',
+                  ],
                 ]
               )
             }
@@ -1227,15 +1386,43 @@ export function GraTaxesPage() {
               void downloadFinancialReportPdf({
                 business: activeBusiness || undefined,
                 reportTitle: 'GRA Statutory Tax Summary',
-                periodLabel: 'Ghana Statutory Rates',
+                periodLabel: `Actual Charged Levies (${taxedInvoiceCount} invoices, ${taxedJobCount} job cards)`,
                 headers: ['Obligation', 'Basis', `Amount (${currency})`, 'Filing Deadline'],
                 rows: [
                   { cells: ['PAYE Withheld (Payroll)', 'Graduated', formatMoney(totalPayePayroll, currency), '15th next month'] },
                   { cells: ['SSNIT Combined', '18.5%', formatMoney(totalSsnitPayroll, currency), '14th next month'] },
-                  { cells: ['NHIL Levy', '2.5%', formatMoney(nhil, currency), 'Month end'] },
-                  { cells: ['GETFund Levy', '2.5%', formatMoney(getfund, currency), 'Month end'] },
-                  { cells: ['COVID-19 Levy', '1.0%', formatMoney(covid, currency), 'Month end'] },
-                  { cells: ['Standard VAT (Est.)', '15.0%', formatMoney(vat, currency), 'Month end'] },
+                  {
+                    cells: [
+                      'NHIL Levy',
+                      savedTax?.leviesEnabled ? `${savedTax.nhilRate ?? 2.5}%` : 'Disabled',
+                      formatMoney(nhil, currency),
+                      'Month end',
+                    ],
+                  },
+                  {
+                    cells: [
+                      'GETFund Levy',
+                      savedTax?.leviesEnabled ? `${savedTax.getfundRate ?? 2.5}%` : 'Disabled',
+                      formatMoney(getfund, currency),
+                      'Month end',
+                    ],
+                  },
+                  {
+                    cells: [
+                      'COVID-19 Levy',
+                      savedTax?.leviesEnabled ? `${savedTax.covidRate ?? 1.0}%` : 'Disabled',
+                      formatMoney(covid, currency),
+                      'Month end',
+                    ],
+                  },
+                  {
+                    cells: [
+                      'Standard VAT',
+                      savedTax?.vatEnabled ? `${savedTax.vatRate ?? 15.0}%` : 'Disabled',
+                      formatMoney(vat, currency),
+                      'Month end',
+                    ],
+                  },
                 ],
                 filenameSlug: 'gra-taxes',
               })
@@ -1245,6 +1432,135 @@ export function GraTaxesPage() {
             <Download className="size-3.5" />
             Download PDF
           </button>
+        </div>
+      </div>
+
+      {/* Administrator GRA Tax & Levy Settings */}
+      <div className="rounded-xl border border-border bg-card p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold flex items-center gap-2">
+              <ShieldCheck className="size-4 text-primary" />
+              GRA Sales Levies &amp; VAT Settings
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              When enabled, levies are automatically added to new Invoices, Quotations, and Job Cards and tracked below.
+              Existing documents keep the tax snapshot they were created with.
+            </p>
+          </div>
+          {!isAdmin && (
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+              <Lock className="size-3.5" />
+              {savedTax?.leviesEnabled ? 'Levies Active' : 'Levies Disabled'}
+              {' · '}
+              {savedTax?.vatEnabled ? 'VAT Active' : 'VAT Disabled'}
+            </span>
+          )}
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="rounded-lg border border-border bg-muted/20 p-4 space-y-3">
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <div>
+                <div className="text-sm font-medium">NHIL + GETFund + COVID-19 Levies</div>
+                <div className="text-[11px] text-muted-foreground">
+                  Applied to net subtotal on Invoices, Quotations &amp; Job Cards
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!isAdmin}
+                checked={leviesEnabled}
+                onChange={(e) => setLeviesEnabled(e.target.checked)}
+                className="size-4 accent-primary"
+              />
+            </label>
+            <div className="grid grid-cols-3 gap-2.5">
+              <label className="block space-y-1 text-[11px] text-muted-foreground">
+                <span>NHIL (%)</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="50"
+                  disabled={!isAdmin || !leviesEnabled}
+                  value={nhilRate}
+                  onChange={(e) => setNhilRate(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-50"
+                />
+              </label>
+              <label className="block space-y-1 text-[11px] text-muted-foreground">
+                <span>GETFund (%)</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="50"
+                  disabled={!isAdmin || !leviesEnabled}
+                  value={getfundRate}
+                  onChange={(e) => setGetfundRate(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-50"
+                />
+              </label>
+              <label className="block space-y-1 text-[11px] text-muted-foreground">
+                <span>COVID-19 (%)</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="50"
+                  disabled={!isAdmin || !leviesEnabled}
+                  value={covidRate}
+                  onChange={(e) => setCovidRate(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-50"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-border bg-muted/20 p-4 space-y-3">
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <div>
+                <div className="text-sm font-medium">Standard VAT</div>
+                <div className="text-[11px] text-muted-foreground">
+                  Applied on Ghana&apos;s levy-inclusive base (subtotal + NHIL + GETFund + COVID)
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!isAdmin}
+                checked={vatEnabled}
+                onChange={(e) => setVatEnabled(e.target.checked)}
+                className="size-4 accent-primary"
+              />
+            </label>
+            <div className="flex items-end justify-between gap-3">
+              <label className="block space-y-1 text-[11px] text-muted-foreground w-36">
+                <span>VAT Rate (%)</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="50"
+                  disabled={!isAdmin || !vatEnabled}
+                  value={vatRate}
+                  onChange={(e) => setVatRate(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-50"
+                />
+              </label>
+              {isAdmin && (
+                <button
+                  type="button"
+                  disabled={savingTax}
+                  onClick={() => void saveTaxSettings()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckCircle2 className="size-3.5" />
+                  {savingTax ? 'Saving...' : 'Save Tax Settings'}
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1261,19 +1577,41 @@ export function GraTaxesPage() {
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="text-xs font-medium text-muted-foreground">SSNIT Combined (18.5%)</div>
           <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(totalSsnitPayroll, currency)}</div>
-          <div className="text-xs text-muted-foreground">5.5% staff + 13% employer · Due 14th</div>
-        </div>
-        <div className="rounded-xl border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">NHIL + GETFund + COVID (6%)</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums">
-            {formatMoney(nhil + getfund + covid, currency)}
+          <div className="text-xs text-muted-foreground">
+            Paid: <span className="font-medium text-emerald-700 dark:text-emerald-400">{formatMoney(totalSsnitPaid, currency)}</span>
+            {' · '}Bal: <span className="font-medium text-foreground">{formatMoney(totalSsnitOutstanding, currency)}</span>
           </div>
-          <div className="text-xs text-muted-foreground">Reference on {formatMoney(totalSales, currency)} sales</div>
         </div>
         <div className="rounded-xl border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">Standard VAT Estimate (15%)</div>
+          <div className="text-xs font-medium text-muted-foreground">
+            NHIL + GETFund + COVID ({combinedLevyRate}%)
+          </div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums">
+            {formatMoney(totalLeviesCharged, currency)}
+          </div>
+          {totalLeviesCharged > 0 || savedTax?.leviesEnabled ? (
+            <div className="text-[11px] text-muted-foreground tabular-nums">
+              NHIL {formatMoney(nhil, currency)} · GETFund {formatMoney(getfund, currency)} · COVID{' '}
+              {formatMoney(covid, currency)}
+              <span className="block">
+                From {taxedInvoiceCount} invoice{taxedInvoiceCount === 1 ? '' : 's'} &amp; {taxedJobCount} job card
+                {taxedJobCount === 1 ? '' : 's'}
+              </span>
+            </div>
+          ) : (
+            <div className="text-xs text-muted-foreground">Disabled — turn on above to charge on sales</div>
+          )}
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="text-xs font-medium text-muted-foreground">
+            Standard VAT ({savedTax?.vatRate ?? 15}%)
+          </div>
           <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(vat, currency)}</div>
-          <div className="text-xs text-muted-foreground">On levy-inclusive taxable base</div>
+          <div className="text-xs text-muted-foreground">
+            {vat > 0 || savedTax?.vatEnabled
+              ? `Charged on ${taxedInvoiceCount} invoice${taxedInvoiceCount === 1 ? '' : 's'} & ${taxedJobCount} job card${taxedJobCount === 1 ? '' : 's'}`
+              : 'Disabled — turn on above to charge on sales'}
+          </div>
         </div>
       </div>
 
@@ -1367,6 +1705,192 @@ export function GraTaxesPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Auto-Queued SSNIT Contributions & CEO One-Click Remittance Register */}
+      <div className="rounded-xl border border-border bg-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold flex items-center gap-2">
+              <CheckCircle2 className="size-4 text-blue-600 dark:text-blue-400" />
+              SSNIT Contributions Queue &amp; Remittance (Auto-Recorded from Payroll)
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Employee SSNIT (5.5%) deducted in payroll appears here automatically. One click from
+              the CEO adds the Employer SSNIT (13.0%) = 18.5% and posts it as paid to SSNIT in the
+              books. Employees on probation are strictly excluded.
+            </p>
+          </div>
+          {!isCeo && (
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+              <Lock className="size-3.5" />
+              CEO click required to remit SSNIT
+            </span>
+          )}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-lg border border-border bg-muted/30 p-3">
+            <div className="text-[11px] text-muted-foreground">Total SSNIT Due (5.5% + 13%)</div>
+            <div className="text-lg font-semibold tabular-nums">
+              {formatMoney(totalSsnitPayroll, currency)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+            <div className="text-[11px] text-muted-foreground">Total Paid to SSNIT</div>
+            <div className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+              {formatMoney(totalSsnitPaid, currency)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border bg-muted/30 p-3">
+            <div className="text-[11px] text-muted-foreground">Pending SSNIT Balance</div>
+            <div className="text-lg font-semibold tabular-nums">
+              {formatMoney(totalSsnitOutstanding, currency)}
+            </div>
+          </div>
+        </div>
+
+        {ssnitQueue.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-xs text-muted-foreground">
+            Run payroll to automatically queue employee SSNIT deductions (5.5%) here for CEO
+            one-click remittance.
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border border-border">
+            <table className="w-full text-xs">
+              <thead className="bg-muted/50 text-muted-foreground">
+                <tr>
+                  <th className="px-3.5 py-2 text-left font-medium">Pay Period</th>
+                  <th className="px-3.5 py-2 text-left font-medium">Staff Eligibility</th>
+                  <th className="px-3.5 py-2 text-right font-medium">Deducted Emp (5.5%)</th>
+                  <th className="px-3.5 py-2 text-right font-medium">+ Employer (13.0%)</th>
+                  <th className="px-3.5 py-2 text-right font-medium">Total to SSNIT (18.5%)</th>
+                  <th className="px-3.5 py-2 text-left font-medium">Status</th>
+                  <th className="px-3.5 py-2 text-right font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {ssnitQueue.map((q) => (
+                  <tr key={q.run.id}>
+                    <td className="px-3.5 py-2.5 font-medium text-foreground">
+                      {q.run.monthLabel}
+                      <span className="block text-[10.5px] font-mono text-muted-foreground">
+                        {q.run.voucherNo || q.run.runDate}
+                      </span>
+                    </td>
+                    <td className="px-3.5 py-2.5 text-muted-foreground">
+                      <span>{q.eligibleCount} eligible</span>
+                      {q.probationCount > 0 && (
+                        <span className="ml-1.5 inline-block rounded-xs bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                          {q.probationCount} probation excluded
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right font-mono tabular-nums">
+                      {formatMoney(q.empSsnit, currency)}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-blue-700 dark:text-blue-300">
+                      +{formatMoney(q.erSsnit, currency)}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right font-mono font-bold tabular-nums text-foreground">
+                      {formatMoney(q.combined, currency)}
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      {q.combined <= 0 ? (
+                        <span className="rounded-xs bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                          Exempt / Nil
+                        </span>
+                      ) : q.run.ssnitStatus === 'paid' ? (
+                        <span className="rounded-xs bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          Paid · {q.run.ssnitPaidDate || ''}
+                        </span>
+                      ) : (
+                        <span className="rounded-xs bg-blue-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-blue-800 dark:text-blue-300">
+                          Waiting for CEO
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                      {q.combined > 0 && q.run.ssnitStatus !== 'paid' ? (
+                        isCeo ? (
+                          <button
+                            type="button"
+                            onClick={() => setSsnitTargetRun(q.run)}
+                            className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-800 cursor-pointer"
+                          >
+                            <CheckCircle2 className="size-3.5" />
+                            Pay &amp; Add 13%
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">CEO only</span>
+                        )
+                      ) : q.run.ssnitPaymentRef ? (
+                        <span className="font-mono text-[10.5px] text-muted-foreground">
+                          {q.run.ssnitPaymentRef}
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {ssnitPayments.length > 0 && (
+          <div className="space-y-2 pt-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Completed SSNIT Remittance History (Posted to Books)
+            </h3>
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="w-full text-xs">
+                <thead className="bg-muted/50 text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2 text-left font-medium">Date</th>
+                    <th className="px-3 py-2 text-left font-medium">Period</th>
+                    <th className="px-3 py-2 text-right font-medium">Emp (5.5%)</th>
+                    <th className="px-3 py-2 text-right font-medium">Er (13%)</th>
+                    <th className="px-3 py-2 text-right font-medium">Total (18.5%)</th>
+                    <th className="px-3 py-2 text-left font-medium">Receipt Ref</th>
+                    <th className="px-3 py-2 text-left font-medium">Voucher</th>
+                    <th className="px-3 py-2 text-left font-medium">CEO</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {ssnitPayments.map((sp) => (
+                    <tr key={sp.id}>
+                      <td className="px-3 py-2 tabular-nums">{sp.paymentDate}</td>
+                      <td className="px-3 py-2 font-medium text-foreground">
+                        {sp.periodLabel}
+                        {sp.probationExcludedCount > 0 && (
+                          <span className="block text-[10px] text-muted-foreground">
+                            {sp.probationExcludedCount} probation excluded
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">
+                        {formatMoney(sp.employeeSsnit, currency)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">
+                        {formatMoney(sp.employerSsnit, currency)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {formatMoney(sp.totalAmount, currency)}
+                      </td>
+                      <td className="px-3 py-2 font-mono">{sp.reference}</td>
+                      <td className="px-3 py-2 font-mono text-emerald-700 dark:text-emerald-400">
+                        {sp.journalEntryNo || 'Posted'}
+                      </td>
+                      <td className="px-3 py-2 text-muted-foreground">{sp.recordedByName}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>
@@ -1471,6 +1995,15 @@ export function GraTaxesPage() {
         businessId={bizId}
         currency={currency}
         onClose={() => setShowPayeModal(false)}
+      />
+
+      <SsnitPaymentModal
+        key={ssnitTargetRun?.id || 'tax-ssnit-closed'}
+        open={Boolean(ssnitTargetRun)}
+        businessId={bizId}
+        currency={currency}
+        run={ssnitTargetRun}
+        onClose={() => setSsnitTargetRun(null)}
       />
     </div>
   );

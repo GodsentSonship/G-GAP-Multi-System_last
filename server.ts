@@ -42,6 +42,7 @@ import type {
   PayrollRun,
   PrintJobStatus,
   RolePermissionConfig,
+  SsnitPaymentRecord,
   StockCountItemLine,
   UserAccount,
   UserRoleCode,
@@ -3666,6 +3667,7 @@ async function startServer() {
       employees: byBiz(db.employees),
       payrollRuns: byBiz(db.payrollRuns),
       payePayments: byBiz(db.payePayments || []),
+      ssnitPayments: byBiz(db.ssnitPayments || []),
       payItems: byBiz(db.payItems || []),
       staffLoans: byBiz(db.staffLoans || []),
       savingsWithdrawals: byBiz(db.savingsWithdrawals || []),
@@ -4172,6 +4174,22 @@ async function startServer() {
     } else if (body.productionCostPercent !== undefined) {
       biz.productionCostPercent = Math.min(100, Math.max(0, Number(body.productionCostPercent)));
     }
+    if (body.taxSettings && typeof body.taxSettings === 'object') {
+      const ts = body.taxSettings as Record<string, unknown>;
+      const clampRate = (val: unknown, fallback: number) => {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.round(Math.min(50, Math.max(0, n)) * 100) / 100;
+      };
+      biz.taxSettings = {
+        leviesEnabled: Boolean(ts.leviesEnabled),
+        nhilRate: clampRate(ts.nhilRate ?? biz.taxSettings?.nhilRate, 2.5),
+        getfundRate: clampRate(ts.getfundRate ?? biz.taxSettings?.getfundRate, 2.5),
+        covidRate: clampRate(ts.covidRate ?? biz.taxSettings?.covidRate, 1.0),
+        vatEnabled: Boolean(ts.vatEnabled),
+        vatRate: clampRate(ts.vatRate ?? biz.taxSettings?.vatRate, 15.0),
+      };
+    }
     if (body.smsSettings && typeof body.smsSettings === 'object') {
       const sms = body.smsSettings as Record<string, unknown>;
       const providerRaw = String(sms.provider || 'arkesel');
@@ -4350,6 +4368,7 @@ async function startServer() {
     if (db.staffLoans) db.staffLoans = filterOut(db.staffLoans);
     if (db.savingsWithdrawals) db.savingsWithdrawals = filterOut(db.savingsWithdrawals);
     if (db.payePayments) db.payePayments = filterOut(db.payePayments);
+    if (db.ssnitPayments) db.ssnitPayments = filterOut(db.ssnitPayments);
     if (db.savingsDeposits) db.savingsDeposits = filterOut(db.savingsDeposits);
     if (db.savingsBankByBusiness && Object.prototype.hasOwnProperty.call(db.savingsBankByBusiness, bizId)) {
       delete db.savingsBankByBusiness[bizId];
@@ -5606,6 +5625,40 @@ async function startServer() {
     return { lines, subtotal, discountTotal, taxAmount, total };
   }
 
+  function computeBusinessGraTax(taxableBase: number, biz?: Business | null) {
+    const base = Math.max(0, Math.round(Number(taxableBase || 0) * 100) / 100);
+    const ts = biz?.taxSettings;
+    const leviesEnabled = Boolean(ts?.leviesEnabled);
+    const vatEnabled = Boolean(ts?.vatEnabled);
+    const nhilRate = leviesEnabled ? Math.max(0, Number(ts?.nhilRate ?? 2.5)) : 0;
+    const getfundRate = leviesEnabled ? Math.max(0, Number(ts?.getfundRate ?? 2.5)) : 0;
+    const covidRate = leviesEnabled ? Math.max(0, Number(ts?.covidRate ?? 1.0)) : 0;
+    const vatRate = vatEnabled ? Math.max(0, Number(ts?.vatRate ?? 15.0)) : 0;
+
+    const nhilAmount = leviesEnabled ? Math.round(base * (nhilRate / 100) * 100) / 100 : 0;
+    const getfundAmount = leviesEnabled ? Math.round(base * (getfundRate / 100) * 100) / 100 : 0;
+    const covidAmount = leviesEnabled ? Math.round(base * (covidRate / 100) * 100) / 100 : 0;
+    const leviesTotal = Math.round((nhilAmount + getfundAmount + covidAmount) * 100) / 100;
+    const vatBase = Math.round((base + leviesTotal) * 100) / 100;
+    const vatAmount = vatEnabled ? Math.round(vatBase * (vatRate / 100) * 100) / 100 : 0;
+    const totalGraTax = Math.round((leviesTotal + vatAmount) * 100) / 100;
+
+    return {
+      leviesApplied: leviesEnabled && base > 0,
+      vatApplied: vatEnabled && base > 0,
+      nhilRate,
+      getfundRate,
+      covidRate,
+      vatRate,
+      nhilAmount,
+      getfundAmount,
+      covidAmount,
+      vatAmount,
+      leviesTotal,
+      totalGraTax,
+    };
+  }
+
   // Quotations & Invoices & Payments
   app.post('/api/workspace/quotations', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
@@ -5630,6 +5683,11 @@ async function startServer() {
     const branch = req.body.branchId
       ? db.branches.find((b) => b.id === req.body.branchId && b.businessId === req.body.businessId)
       : undefined;
+    const qtBiz = db.businesses.find((b) => b.id === req.body.businessId);
+    const qtNetBase = Math.max(0, Math.round((normalized.subtotal - normalized.discountTotal) * 100) / 100);
+    const qtGra = computeBusinessGraTax(qtNetBase, qtBiz);
+    const qtTaxAmount = Math.round((normalized.taxAmount + qtGra.totalGraTax) * 100) / 100;
+    const qtTotal = Math.round((qtNetBase + qtTaxAmount) * 100) / 100;
     const status = req.body.status === 'draft' || req.body.status === 'accepted' ? req.body.status : 'sent';
     const qt = {
       id: `qt-${Date.now()}`,
@@ -5649,8 +5707,22 @@ async function startServer() {
       lines: normalized.lines,
       subtotal: normalized.subtotal,
       discountTotal: normalized.discountTotal,
-      taxAmount: normalized.taxAmount,
-      total: normalized.total,
+      taxAmount: qtTaxAmount,
+      ...(qtGra.leviesApplied || qtGra.vatApplied
+        ? {
+            leviesApplied: qtGra.leviesApplied,
+            vatApplied: qtGra.vatApplied,
+            nhilRate: qtGra.nhilRate,
+            getfundRate: qtGra.getfundRate,
+            covidRate: qtGra.covidRate,
+            vatRate: qtGra.vatRate,
+            nhilAmount: qtGra.nhilAmount,
+            getfundAmount: qtGra.getfundAmount,
+            covidAmount: qtGra.covidAmount,
+            vatAmount: qtGra.vatAmount,
+          }
+        : {}),
+      total: qtTotal,
       status,
       notes: String(req.body.notes || ''),
     };
@@ -5734,6 +5806,16 @@ async function startServer() {
       subtotal,
       discountTotal,
       taxAmount,
+      ...(qt.leviesApplied !== undefined ? { leviesApplied: Boolean(qt.leviesApplied) } : {}),
+      ...(qt.vatApplied !== undefined ? { vatApplied: Boolean(qt.vatApplied) } : {}),
+      ...(qt.nhilRate !== undefined ? { nhilRate: Number(qt.nhilRate) } : {}),
+      ...(qt.getfundRate !== undefined ? { getfundRate: Number(qt.getfundRate) } : {}),
+      ...(qt.covidRate !== undefined ? { covidRate: Number(qt.covidRate) } : {}),
+      ...(qt.vatRate !== undefined ? { vatRate: Number(qt.vatRate) } : {}),
+      ...(qt.nhilAmount !== undefined ? { nhilAmount: Number(qt.nhilAmount) } : {}),
+      ...(qt.getfundAmount !== undefined ? { getfundAmount: Number(qt.getfundAmount) } : {}),
+      ...(qt.covidAmount !== undefined ? { covidAmount: Number(qt.covidAmount) } : {}),
+      ...(qt.vatAmount !== undefined ? { vatAmount: Number(qt.vatAmount) } : {}),
       total: qt.total,
       paidAmount: 0,
       status: 'sent' as const,
@@ -5763,10 +5845,13 @@ async function startServer() {
       return;
     }
     const pricingTier = (req.body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
-    const { lines, subtotal, discountTotal, taxAmount, total } = normalized;
-    const netRevenue = Math.max(0, Math.round((subtotal - discountTotal) * 100) / 100);
-    const isDraft = req.body.status === 'draft';
     const biz = db.businesses.find((b) => b.id === req.body.businessId);
+    const { lines, subtotal, discountTotal } = normalized;
+    const netRevenue = Math.max(0, Math.round((subtotal - discountTotal) * 100) / 100);
+    const invGra = computeBusinessGraTax(netRevenue, biz);
+    const taxAmount = Math.round((normalized.taxAmount + invGra.totalGraTax) * 100) / 100;
+    const total = Math.round((netRevenue + taxAmount) * 100) / 100;
+    const isDraft = req.body.status === 'draft';
     const existingCust =
       req.body.customerId && req.body.customerId !== 'walk-in' && req.body.customerId !== 'new-inline'
         ? db.customers.find((c) => c.id === req.body.customerId)
@@ -5831,6 +5916,20 @@ async function startServer() {
       subtotal,
       discountTotal,
       taxAmount,
+      ...(invGra.leviesApplied || invGra.vatApplied
+        ? {
+            leviesApplied: invGra.leviesApplied,
+            vatApplied: invGra.vatApplied,
+            nhilRate: invGra.nhilRate,
+            getfundRate: invGra.getfundRate,
+            covidRate: invGra.covidRate,
+            vatRate: invGra.vatRate,
+            nhilAmount: invGra.nhilAmount,
+            getfundAmount: invGra.getfundAmount,
+            covidAmount: invGra.covidAmount,
+            vatAmount: invGra.vatAmount,
+          }
+        : {}),
       total,
       paidAmount: initPayAmt,
       status: invStatus,
@@ -6238,6 +6337,13 @@ async function startServer() {
     }
     const cust = db.customers.find((c) => c.id === req.body.customerId);
     const emp = db.employees.find((e) => e.id === req.body.assignedEmployeeId);
+    const bizForJob = db.businesses.find((item) => item.id === req.body.businessId);
+    const baseAmount = Math.max(
+      0,
+      Math.round(Number(req.body.baseAmount ?? req.body.quotedAmount ?? 0) * 100) / 100
+    );
+    const jobGra = computeBusinessGraTax(baseAmount, bizForJob);
+    const finalQuotedAmount = Math.round((baseAmount + jobGra.totalGraTax) * 100) / 100;
     const job = {
       id: `pj-${Date.now()}`,
       businessId: req.body.businessId,
@@ -6252,7 +6358,23 @@ async function startServer() {
       paperSize: req.body.paperSize || `${req.body.widthFt || 3} x ${req.body.heightFt || 2} ft`,
       colors: req.body.colors || 'CMYK',
       isDesignerRate: Boolean(req.body.isDesignerRate),
-      quotedAmount: Math.max(0, Number(req.body.quotedAmount || 0)),
+      baseAmount,
+      taxAmount: jobGra.totalGraTax,
+      ...(jobGra.leviesApplied || jobGra.vatApplied
+        ? {
+            leviesApplied: jobGra.leviesApplied,
+            vatApplied: jobGra.vatApplied,
+            nhilRate: jobGra.nhilRate,
+            getfundRate: jobGra.getfundRate,
+            covidRate: jobGra.covidRate,
+            vatRate: jobGra.vatRate,
+            nhilAmount: jobGra.nhilAmount,
+            getfundAmount: jobGra.getfundAmount,
+            covidAmount: jobGra.covidAmount,
+            vatAmount: jobGra.vatAmount,
+          }
+        : {}),
+      quotedAmount: finalQuotedAmount,
       dueDate: req.body.dueDate || new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
       assignedEmployeeId: emp?.id || null,
       assignedEmployeeName: emp?.fullName || String(req.body.assignedEmployeeName || 'Unassigned'),
@@ -6263,7 +6385,6 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.printJobs.unshift(job);
-    const bizForJob = db.businesses.find((item) => item.id === job.businessId);
     if (
       bizForJob?.smsSettings?.enabled &&
       bizForJob.smsSettings.sendInvoiceAlert !== false &&
@@ -7615,17 +7736,28 @@ async function startServer() {
       const ssnitEligible = Boolean(e.ssnitMember) && !onProbation;
       const ssnitEmployee = ssnitEligible ? Math.round(e.basicSalary * 0.055 * 100) / 100 : 0;
       const ssnitEmployer = ssnitEligible ? Math.round(e.basicSalary * 0.13 * 100) / 100 : 0;
-      const gross = Math.round((e.basicSalary + e.allowances + extraAllowances) * 100) / 100;
+      const totalAllowances = Math.round((e.allowances + extraAllowances) * 100) / 100;
+      const gross = Math.round((e.basicSalary + totalAllowances) * 100) / 100;
       const taxable = Math.max(0, gross - ssnitEmployee);
       const paye = computeGraPaye(taxable);
       const netPay = Math.max(
         0,
         Math.round((gross - ssnitEmployee - paye - employeeSavings - otherDeductions) * 100) / 100
       );
+      const payoutAccount =
+        e.payoutMethod === 'bank'
+          ? [e.bankName, e.bankAccount].filter(Boolean).join(' · ') || 'Bank'
+          : [e.momoNetwork || 'MTN', e.momoNumber || e.phone].filter(Boolean).join(' · ');
       return {
         employeeId: e.id,
         fullName: e.fullName,
         staffNumber: e.staffNumber,
+        jobTitle: e.jobTitle || 'Staff',
+        ssnitNumber: onProbation ? '' : e.ssnitNumber || '',
+        basicSalary: Math.round((e.basicSalary || 0) * 100) / 100,
+        allowances: totalAllowances,
+        payoutMethod: e.payoutMethod || 'momo',
+        payoutAccount,
         onProbation,
         gross,
         ssnitEmployee,
@@ -7636,31 +7768,39 @@ async function startServer() {
         netPay,
       };
     });
+    const totalPaye = Math.round(items.reduce((s, i) => s + i.paye, 0) * 100) / 100;
+    const totalSsnitEmployee = Math.round(items.reduce((s, i) => s + i.ssnitEmployee, 0) * 100) / 100;
+    const totalSsnitEmployer = Math.round(items.reduce((s, i) => s + i.ssnitEmployer, 0) * 100) / 100;
+    const runYear = new Date().getFullYear();
+    const runSeq = String(db.payrollRuns.filter((r) => r.businessId === businessId).length + 1).padStart(4, '0');
     const run: PayrollRun = {
       id: `pr-${Date.now()}`,
       businessId,
+      voucherNo: `PV-${runYear}-${runSeq}`,
       monthLabel,
       runDate: new Date().toISOString().slice(0, 10),
       staffCount: items.length,
-      totalGross: items.reduce((s, i) => s + i.gross, 0),
-      totalSsnitEmployee: items.reduce((s, i) => s + i.ssnitEmployee, 0),
-      totalSsnitEmployer: items.reduce((s, i) => s + i.ssnitEmployer, 0),
-      totalPaye: items.reduce((s, i) => s + i.paye, 0),
-      totalSavings: items.reduce((s, i) => s + (i.employeeSavings || 0), 0),
-      totalNet: items.reduce((s, i) => s + i.netPay, 0),
+      totalGross: Math.round(items.reduce((s, i) => s + i.gross, 0) * 100) / 100,
+      totalSsnitEmployee,
+      totalSsnitEmployer,
+      totalPaye,
+      totalSavings: Math.round(items.reduce((s, i) => s + (i.employeeSavings || 0), 0) * 100) / 100,
+      totalNet: Math.round(items.reduce((s, i) => s + i.netPay, 0) * 100) / 100,
       savingsCredited: false,
-      payeStatus: items.reduce((s, i) => s + i.paye, 0) > 0 ? 'unpaid' : 'paid',
+      payeStatus: totalPaye > 0 ? 'unpaid' : 'paid',
       payePaidAmount: 0,
+      ssnitStatus: totalSsnitEmployee + totalSsnitEmployer > 0 ? 'unpaid' : 'paid',
+      ssnitPaidAmount: 0,
       status: 'approved',
       items,
     };
     db.payrollRuns.unshift(run);
-    appendAudit(db, req.authUser!, 'ran payroll', monthLabel, `${items.length} staff`);
+    appendAudit(db, req.authUser!, 'ran payroll', monthLabel, `${items.length} staff · ${run.voucherNo}`);
     saveDb(db);
     res.status(201).json(run);
   });
 
-  app.patch('/api/workspace/payroll-runs/:id', requireAuth, (req: AuthedRequest, res) => {
+  app.patch('/api/workspace/payroll-runs/:id', requireAuth, async (req: AuthedRequest, res) => {
     const db = getDb();
     const run = db.payrollRuns.find((r) => r.id === req.params.id);
     if (!run) {
@@ -7668,22 +7808,147 @@ async function startServer() {
       return;
     }
     if (!assertBusinessAccess(db, req.authUser!, run.businessId, res)) return;
+    let smsSummary: { sent: number; failed: number; skipped: number; detail: string } | undefined;
+
     if (req.body.status === 'draft' || req.body.status === 'approved' || req.body.status === 'paid') {
+      const wasPaid = run.status === 'paid';
       run.status = req.body.status;
-      if (run.status === 'paid' && !run.savingsCredited) {
-        for (const item of run.items) {
-          const sav = Number(item.employeeSavings || 0);
-          if (sav > 0) {
-            const emp = db.employees.find((e) => e.id === item.employeeId);
-            if (emp) emp.savingsBalance = Math.round(((emp.savingsBalance || 0) + sav) * 100) / 100;
+      if (run.status === 'paid') {
+        if (!run.paidDate) run.paidDate = new Date().toISOString().slice(0, 10);
+        if (!run.paidBy) run.paidBy = req.authUser!.fullName;
+        if (!run.savingsCredited) {
+          for (const item of run.items) {
+            const sav = Number(item.employeeSavings || 0);
+            if (sav > 0) {
+              const emp = db.employees.find((e) => e.id === item.employeeId);
+              if (emp) emp.savingsBalance = Math.round(((emp.savingsBalance || 0) + sav) * 100) / 100;
+            }
+          }
+          run.savingsCredited = true;
+        }
+
+        // Immediately send SMS notification to every employee in this payroll run
+        if (!wasPaid || !run.salarySmsSent) {
+          const biz = db.businesses.find((bz) => bz.id === run.businessId);
+          const smsBiz =
+            (biz?.smsSettings?.enabled && biz.smsSettings.apiKey ? biz : undefined) ||
+            db.businesses.find((bz) => bz.smsSettings?.enabled && bz.smsSettings.apiKey);
+          const currency = biz?.currency || 'GHS';
+          const origin = getPaymentBaseUrl(biz, req);
+          const payslipUrl = `${origin}/auth`;
+          const orgName = biz?.name || db.settings.groupName || "G'GAP";
+
+          let sent = 0;
+          let failed = 0;
+          let skipped = 0;
+
+          if (!smsBiz) {
+            skipped = run.items.length;
+            smsSummary = {
+              sent: 0,
+              failed: 0,
+              skipped,
+              detail: 'SMS gateway is not active yet in Business → SMS settings.',
+            };
+          } else {
+            for (const item of run.items) {
+              const emp = db.employees.find((e) => e.id === item.employeeId);
+              const linkedUser = emp?.userId
+                ? db.users.find((u) => u.id === emp.userId)
+                : emp?.email
+                  ? db.users.find((u) => u.email.toLowerCase() === emp.email.toLowerCase())
+                  : undefined;
+              const phone = String(emp?.phone || linkedUser?.phone || '').trim();
+              if (!phone) {
+                skipped += 1;
+                continue;
+              }
+              const acctDesc =
+                (emp?.payoutMethod || item.payoutMethod) === 'bank'
+                  ? `${emp?.bankName || 'bank'} account`
+                  : `${emp?.momoNetwork || 'Mobile Money'} account`;
+              const netFormatted = Number(item.netPay || 0).toLocaleString('en-GH', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              });
+              const smsMsg = `${item.fullName}, your ${run.monthLabel} salary of ${currency} ${netFormatted} from ${orgName} has been paid onto your ${acctDesc}. You can access your payslip from the system here: ${payslipUrl}`;
+              try {
+                const r = await sendSmsViaGateway(smsBiz, phone, smsMsg);
+                if (r.ok) sent += 1;
+                else failed += 1;
+              } catch {
+                failed += 1;
+              }
+            }
+            if (sent > 0) {
+              run.salarySmsSent = true;
+              run.salarySmsSentAt = new Date().toISOString();
+            }
+            smsSummary = {
+              sent,
+              failed,
+              skipped,
+              detail:
+                sent > 0
+                  ? `Salary SMS sent to ${sent} employee${sent === 1 ? '' : 's'}${failed ? `, ${failed} failed` : ''}${skipped ? `, ${skipped} without phone` : ''}.`
+                  : `No salary SMS delivered (${failed} failed, ${skipped} without phone).`,
+            };
           }
         }
-        run.savingsCredited = true;
       }
     }
-    appendAudit(db, req.authUser!, 'updated payroll run', run.monthLabel, `Status: ${run.status}`);
+    appendAudit(
+      db,
+      req.authUser!,
+      run.status === 'paid' ? 'paid salaries' : 'updated payroll run',
+      run.monthLabel,
+      `Status: ${run.status}${smsSummary ? ` · ${smsSummary.detail}` : ''}`
+    );
     saveDb(db);
-    res.json(run);
+    res.json({ ...run, ...(smsSummary ? { smsSummary } : {}) });
+  });
+
+  app.delete('/api/workspace/payroll-runs/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (!['ceo', 'business_manager', 'hr_manager'].includes(req.authUser!.role)) {
+      res.status(403).json({ error: 'Only administrators can delete payroll records.' });
+      return;
+    }
+    const db = getDb();
+    const idx = db.payrollRuns.findIndex((r) => r.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Payroll run not found.' });
+      return;
+    }
+    const run = db.payrollRuns[idx];
+    if (!assertBusinessAccess(db, req.authUser!, run.businessId, res)) return;
+
+    let reversedSavingsCount = 0;
+    if (run.savingsCredited) {
+      for (const item of run.items) {
+        const sav = Number(item.employeeSavings || 0);
+        if (sav > 0) {
+          const emp = db.employees.find((e) => e.id === item.employeeId);
+          if (emp) {
+            emp.savingsBalance = Math.max(
+              0,
+              Math.round(((emp.savingsBalance || 0) - sav) * 100) / 100
+            );
+            reversedSavingsCount += 1;
+          }
+        }
+      }
+    }
+
+    db.payrollRuns.splice(idx, 1);
+    appendAudit(
+      db,
+      req.authUser!,
+      'deleted payroll run',
+      run.monthLabel,
+      `${run.voucherNo || run.id} · ${run.staffCount} staff${reversedSavingsCount ? ` · reversed savings for ${reversedSavingsCount} staff` : ''}`
+    );
+    saveDb(db);
+    res.json({ ok: true, reversedSavingsCount });
   });
 
   // ── CEO-Only PAYE Tax Payment Remittance (reflects directly in the books) ──
@@ -7853,6 +8118,230 @@ async function startServer() {
       'recorded PAYE tax payment',
       `${periodLabel} — GHS ${amount.toFixed(2)}`,
       `Ref: ${reference} · Voucher: ${jeNo} · Posted to Expenses & General Ledger`
+    );
+    saveDb(db);
+    res.status(201).json({ payment, expense, journalEntry, payrollRun: linkedRun });
+  });
+
+  // ── CEO-Only SSNIT Remittance (auto-adds Employer 13% to Employee 5.5% = 18.5%; excludes probation staff) ──
+  app.post('/api/workspace/ssnit-payments', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO is authorized to record SSNIT remittances.' });
+      return;
+    }
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    if (!businessId || !assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+
+    const payrollRunId = String(b.payrollRunId || '').trim() || undefined;
+    let linkedRun: PayrollRun | null = null;
+    if (payrollRunId) {
+      linkedRun = db.payrollRuns.find((r) => r.id === payrollRunId && r.businessId === businessId) || null;
+      if (!linkedRun) {
+        res.status(404).json({ error: 'Selected payroll run was not found for this business.' });
+        return;
+      }
+      if (linkedRun.ssnitStatus === 'paid') {
+        res.status(409).json({ error: `SSNIT for ${linkedRun.monthLabel} has already been marked as paid.` });
+        return;
+      }
+    }
+
+    let employeeSsnit = 0;
+    let employerSsnit = 0;
+    let eligibleStaffCount = 0;
+    let probationExcludedCount = 0;
+
+    if (linkedRun) {
+      // Strictly exclude any employee on probation — nothing about SSNIT applies to them
+      for (const item of linkedRun.items) {
+        const currentEmp = db.employees.find((e) => e.id === item.employeeId);
+        const isProbation = Boolean(item.onProbation ?? currentEmp?.onProbation);
+        if (isProbation) {
+          probationExcludedCount += 1;
+          continue;
+        }
+        const empShare = Math.max(0, Number(item.ssnitEmployee || 0));
+        const erShare =
+          empShare > 0
+            ? Math.max(
+                0,
+                Number(item.ssnitEmployer || 0) > 0
+                  ? Number(item.ssnitEmployer || 0)
+                  : Math.round(((empShare / 0.055) * 0.13) * 100) / 100
+              )
+            : 0;
+        if (empShare > 0 || erShare > 0) {
+          eligibleStaffCount += 1;
+          employeeSsnit += empShare;
+          employerSsnit += erShare;
+        }
+      }
+      employeeSsnit = Math.round(employeeSsnit * 100) / 100;
+      employerSsnit = Math.round(employerSsnit * 100) / 100;
+    } else {
+      employeeSsnit = Math.max(0, Math.round(Number(b.employeeSsnit || 0) * 100) / 100);
+      employerSsnit =
+        b.employerSsnit !== undefined
+          ? Math.max(0, Math.round(Number(b.employerSsnit || 0) * 100) / 100)
+          : Math.round(((employeeSsnit / 0.055) * 0.13) * 100) / 100;
+    }
+
+    const totalAmount = Math.round((employeeSsnit + employerSsnit) * 100) / 100;
+    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+      res.status(400).json({
+        error: 'No eligible SSNIT contributions to remit (probation staff are excluded from SSNIT).',
+      });
+      return;
+    }
+
+    const periodLabel = String(b.periodLabel || linkedRun?.monthLabel || '').trim().slice(0, 120);
+    if (!periodLabel) {
+      res.status(400).json({ error: 'Contribution period / month label is required.' });
+      return;
+    }
+
+    const paymentDate = String(b.paymentDate || new Date().toISOString().slice(0, 10)).trim().slice(0, 20);
+    const rawMethod = String(b.paymentMethod || 'bank_transfer').trim();
+    const paymentMethod: SsnitPaymentRecord['paymentMethod'] =
+      rawMethod === 'momo' || rawMethod === 'cash' || rawMethod === 'cheque'
+        ? rawMethod
+        : 'bank_transfer';
+
+    const autoRef = `SSNIT-${paymentDate.replace(/-/g, '')}-${String((db.ssnitPayments || []).length + 1).padStart(3, '0')}`;
+    const reference = String(b.reference || autoRef).trim().slice(0, 120) || autoRef;
+    const notes = String(b.notes || '').trim().slice(0, 400);
+
+    const requestedAccountId = String(b.moneyAccountId || '').trim();
+    const moneyAccount =
+      (requestedAccountId
+        ? db.moneyAccounts.find((m) => m.id === requestedAccountId && m.businessId === businessId)
+        : undefined) ||
+      db.moneyAccounts.find(
+        (m) =>
+          m.businessId === businessId &&
+          (paymentMethod === 'cash' ? m.kind === 'cash' : paymentMethod === 'momo' ? m.kind === 'momo' : m.kind === 'bank')
+      ) ||
+      db.moneyAccounts.find((m) => m.businessId === businessId);
+
+    const nowIso = new Date().toISOString();
+    const payId = `ssnit-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const expId = `exp-ssnit-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const jeId = `je-ssnit-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const jeNo = `JV-${new Date().getFullYear()}-${String(db.journalEntries.length + 1).padStart(4, '0')}`;
+
+    // 1. Deduct combined 18.5% from selected money account balance
+    if (moneyAccount) {
+      moneyAccount.balance = Math.max(0, Math.round((moneyAccount.balance - totalAmount) * 100) / 100);
+    }
+
+    // 2. Record in Expenses (appears in Expenses, Cashflow, Monthly Reports, P&L)
+    const expDesc = `SSNIT Remittance (18.5%) — ${periodLabel} [Emp 5.5%: ${employeeSsnit.toFixed(2)} + Er 13%: ${employerSsnit.toFixed(2)}]${probationExcludedCount > 0 ? ` · ${probationExcludedCount} probation staff excluded` : ''} (Ref: ${reference})${notes ? ` · ${notes}` : ''}`;
+    const expense = {
+      id: expId,
+      businessId,
+      date: paymentDate,
+      category: 'SSNIT Contribution Remittance (18.5%)',
+      description: expDesc,
+      amount: totalAmount,
+      accountCode: '2120',
+      moneyAccountId: moneyAccount?.id || requestedAccountId || 'acc-bank',
+      vendor: 'Social Security & National Insurance Trust (SSNIT)',
+      source: 'ssnit_payment' as const,
+      sourceId: payId,
+      reference,
+      createdAt: nowIso,
+    };
+    db.expenses.unshift(expense);
+
+    // 3. Update Ledger Accounts
+    const creditAccountLabel =
+      moneyAccount?.kind === 'bank' || paymentMethod === 'bank_transfer' || paymentMethod === 'cheque'
+        ? '1020 Bank accounts'
+        : moneyAccount?.kind === 'momo' || paymentMethod === 'momo'
+        ? '1030 Mobile money wallets'
+        : '1000 Cash on hand';
+    const creditCode = creditAccountLabel.slice(0, 4);
+
+    const ssnitLedger =
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '2120') ||
+      db.ledgerAccounts.find((a) => a.businessId === businessId && /ssnit|pension/i.test(a.name));
+    if (ssnitLedger) {
+      ssnitLedger.balance =
+        ssnitLedger.type === 'liability'
+          ? Math.max(0, Math.round((ssnitLedger.balance - totalAmount) * 100) / 100)
+          : Math.round((ssnitLedger.balance + totalAmount) * 100) / 100;
+    }
+    const cashOrBankLedger =
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === creditCode) ||
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '1000');
+    if (cashOrBankLedger) {
+      cashOrBankLedger.balance = Math.max(
+        0,
+        Math.round((cashOrBankLedger.balance - totalAmount) * 100) / 100
+      );
+    }
+
+    // 4. Post Double-Entry Journal Voucher (linked to expense so auto-post won't duplicate it)
+    const journalEntry: JournalEntry = {
+      id: jeId,
+      businessId,
+      entryNo: jeNo,
+      entryDate: paymentDate,
+      debitAccount: '2120 SSNIT contributions payable (18.5%)',
+      creditAccount: creditAccountLabel,
+      amount: totalAmount,
+      memo: `CEO paid SSNIT for ${periodLabel} (Emp 5.5%: ${employeeSsnit.toFixed(2)} + Employer 13%: ${employerSsnit.toFixed(2)}) · Ref: ${reference}`,
+      sourceType: 'expense',
+      sourceId: expId,
+      recordedBy: req.authUser!.fullName,
+      createdAt: nowIso,
+    };
+    db.journalEntries.unshift(journalEntry);
+
+    // 5. Save SSNIT Payment record
+    const payment: SsnitPaymentRecord = {
+      id: payId,
+      businessId,
+      payrollRunId: linkedRun?.id,
+      periodLabel,
+      employeeSsnit,
+      employerSsnit,
+      totalAmount,
+      eligibleStaffCount,
+      probationExcludedCount,
+      paymentDate,
+      paymentMethod,
+      moneyAccountId: moneyAccount?.id || '',
+      moneyAccountName: moneyAccount?.name || creditAccountLabel,
+      reference,
+      notes: notes || undefined,
+      expenseId: expId,
+      journalEntryId: jeId,
+      journalEntryNo: jeNo,
+      recordedById: req.authUser!.id,
+      recordedByName: req.authUser!.fullName,
+      createdAt: nowIso,
+    };
+    if (!db.ssnitPayments) db.ssnitPayments = [];
+    db.ssnitPayments.unshift(payment);
+
+    // 6. Mark linked Payroll Run SSNIT as Paid
+    if (linkedRun) {
+      linkedRun.ssnitPaidAmount = totalAmount;
+      linkedRun.ssnitPaidDate = paymentDate;
+      linkedRun.ssnitPaymentRef = reference;
+      linkedRun.ssnitPaidBy = req.authUser!.fullName;
+      linkedRun.ssnitStatus = 'paid';
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'recorded SSNIT payment (18.5%)',
+      `${periodLabel} — GHS ${totalAmount.toFixed(2)}`,
+      `Emp 5.5%: ${employeeSsnit.toFixed(2)} + Er 13%: ${employerSsnit.toFixed(2)} · Ref: ${reference} · Voucher: ${jeNo}`
     );
     saveDb(db);
     res.status(201).json({ payment, expense, journalEntry, payrollRun: linkedRun });
@@ -8825,6 +9314,7 @@ async function startServer() {
     if (scope === 'payroll' || scope === 'all_transactions' || isFullWipe) {
       db.payrollRuns = [];
       db.payePayments = [];
+      db.ssnitPayments = [];
       db.staffLoans = [];
       db.savingsWithdrawals = [];
       db.savingsDeposits = [];
