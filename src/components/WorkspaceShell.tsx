@@ -371,10 +371,18 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   const pendingInquiries = (workspace?.inquiries || []).filter((i) => i.status === 'new').length;
   const unpaidInvoices = (workspace?.invoices || []).filter((i) => i.paidAmount < i.total).length;
+  const acceptedQuotations = useMemo(
+    () => (workspace?.quotations || []).filter((q) => q.status === 'accepted'),
+    [workspace?.quotations]
+  );
   const overdueSupplierReceipts = (workspace?.supplierPayments || []).filter(
     (sp) => !sp.inventoryReceived && Date.now() >= new Date(sp.receiveAlertAt).getTime()
   );
-  const alertCount = pendingInquiries + unpaidInvoices + (isAdmin ? overdueSupplierReceipts.length : 0);
+  const alertCount =
+    pendingInquiries +
+    unpaidInvoices +
+    acceptedQuotations.length +
+    (isAdmin ? overdueSupplierReceipts.length : 0);
 
   const sidebarMessages = useMemo(() => {
     const palette = [
@@ -402,6 +410,19 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       unread: boolean;
       to: string;
     }> = [];
+
+    acceptedQuotations.slice(0, 6).forEach((aq) => {
+      const id = `qt-acc-${aq.id}`;
+      list.push({
+        id,
+        sender: `Quotation Accepted · ${aq.quoteNumber}`,
+        preview: `${aq.customerName} accepted quote — click to convert to invoice`,
+        time: relTime(aq.respondedAt),
+        avatarClass: 'bg-emerald-400 text-neutral-950',
+        unread: !readAlertIds.includes(id),
+        to: `/sales/quotations/${aq.id}`,
+      });
+    });
 
     (workspace?.inquiries || []).slice(0, 8).forEach((inq, i) => {
       const id = `inq-${inq.id}`;
@@ -458,7 +479,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     }
 
     return list;
-  }, [workspace?.inquiries, workspace?.auditLogs, overdueSupplierReceipts.length, unpaidInvoices, isAdmin, readAlertIds]);
+  }, [acceptedQuotations, workspace?.inquiries, workspace?.auditLogs, overdueSupplierReceipts.length, unpaidInvoices, isAdmin, readAlertIds]);
 
   const unreadSidebarMsgCount = sidebarMessages.filter((m) => m.unread).length;
 
@@ -1275,7 +1296,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
-        <header className="business-toolbar sticky top-0 z-20 flex min-w-0 items-center justify-between gap-2 border-b border-border bg-card/95 backdrop-blur-sm px-3 py-2.5 sm:px-5">
+        <header className="business-toolbar no-print sticky top-0 z-20 flex min-w-0 items-center justify-between gap-2 border-b border-border bg-card/95 backdrop-blur-sm px-3 py-2.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -1403,6 +1424,24 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                     <span className="text-sm font-semibold">Workspace Alerts</span>
                     <span className="text-xs text-muted-foreground tabular-nums">{alertCount} active</span>
                   </div>
+                  {acceptedQuotations.slice(0, 3).map((aq) => (
+                    <button
+                      key={aq.id}
+                      type="button"
+                      onClick={() => {
+                        setNotifOpen(false);
+                        navigate(`/sales/quotations/${aq.id}`);
+                      }}
+                      className="block w-full rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-2.5 text-left text-xs hover:bg-emerald-500/15 cursor-pointer"
+                    >
+                      <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                        {aq.quoteNumber} accepted by {aq.customerName}
+                      </span>
+                      <p className="mt-0.5 text-emerald-800/80 dark:text-emerald-300/80">
+                        Ready to convert into an invoice →
+                      </p>
+                    </button>
+                  ))}
                   {isAdmin && overdueSupplierReceipts.length > 0 && (
                     <button
                       type="button"
@@ -1463,6 +1502,25 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
         <main className="business-main min-w-0 flex-1 px-3 py-4 sm:px-5 md:p-6">
           <div className="mx-auto max-w-7xl space-y-4">
+            {acceptedQuotations.length > 0 && !path.startsWith(`/sales/quotations/${acceptedQuotations[0].id}`) && (
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-900 dark:text-emerald-200">
+                <span>
+                  <strong>Accepted Quotation Alert:</strong> {acceptedQuotations.length} quotation(s) accepted by customer (
+                  {acceptedQuotations
+                    .map((q) => `${q.quoteNumber} · ${q.customerName}`)
+                    .slice(0, 2)
+                    .join(', ')}
+                  {acceptedQuotations.length > 2 ? '…' : ''}). Convert to an invoice.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/sales/quotations/${acceptedQuotations[0].id}`)}
+                  className="rounded-md bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  Open &amp; Convert →
+                </button>
+              </div>
+            )}
             {isAdmin && overdueSupplierReceipts.length > 0 && path !== '/inventory/stock' && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
                 <span>

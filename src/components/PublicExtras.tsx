@@ -25,6 +25,7 @@ import {
   Star,
   Users,
   Wallet,
+  XCircle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
@@ -39,6 +40,7 @@ import type {
   HrLetter,
   Invoice,
   Payment,
+  Quotation,
 } from '../types/ggap';
 import { PublicLayout } from './PublicWebsite';
 import {
@@ -1659,6 +1661,352 @@ export function ApprenticeshipDocPage({ token }: { token: string }) {
             </div>
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+export function PublicQuotationPage({ quoteId }: { quoteId: string }) {
+  const { toast } = useApp();
+  const [data, setData] = useState<{ quotation: Quotation; business?: Business } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [editingDecision, setEditingDecision] = useState(false);
+
+  useEffect(() => {
+    setLoading(true);
+    setEditingDecision(false);
+    api
+      .getPublicQuotation(quoteId)
+      .then((res) => {
+        setData(res);
+        setNote(res.quotation.customerResponseNote || '');
+      })
+      .catch(() => setData(null))
+      .finally(() => setLoading(false));
+  }, [quoteId]);
+
+  async function respond(decision: 'accepted' | 'declined') {
+    setBusy(true);
+    try {
+      const res = await api.respondPublicQuotation(quoteId, {
+        decision,
+        note: note.trim() || undefined,
+      });
+      setData(res);
+      setEditingDecision(false);
+      toast(
+        decision === 'accepted'
+          ? 'Quotation accepted! The team has been notified to prepare your invoice.'
+          : 'Quotation declined. Thank you for letting us know.'
+      );
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const qt = data?.quotation;
+  const biz = data?.business;
+  const currency = biz?.currency || 'GHS';
+  const subtotal = qt ? qt.subtotal ?? qt.lines.reduce((s, l) => s + l.quantity * l.unitPrice, 0) : 0;
+  const discountTotal = qt ? qt.discountTotal ?? qt.lines.reduce((s, l) => s + (l.discount || 0), 0) : 0;
+  const taxAmount = qt ? qt.taxAmount ?? Math.max(0, qt.total - (subtotal - discountTotal)) : 0;
+  const graSum = qt
+    ? Number(qt.nhilAmount || 0) +
+      Number(qt.getfundAmount || 0) +
+      Number(qt.covidAmount || 0) +
+      Number(qt.vatAmount || 0)
+    : 0;
+  const extraLineTax = Math.max(0, Math.round((taxAmount - graSum) * 100) / 100);
+  const showResponseButtons =
+    Boolean(qt) &&
+    qt!.status !== 'converted' &&
+    (qt!.status === 'draft' || qt!.status === 'sent' || editingDecision);
+
+  return (
+    <div className="min-h-screen bg-secondary/40 px-4 py-8 sm:py-10">
+      <div className="mx-auto max-w-3xl space-y-4">
+        {qt && (qt.status === 'accepted' || qt.status === 'converted') && (
+          <div className="no-print rounded-xl border border-emerald-600/30 bg-emerald-500/10 p-4 flex items-start gap-3">
+            <CheckCircle2 className="size-5 shrink-0 text-emerald-700 dark:text-emerald-400 mt-0.5" />
+            <div className="text-sm space-y-1">
+              <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                {qt.status === 'converted'
+                  ? `Quotation ${qt.quoteNumber} Accepted & Converted to Invoice`
+                  : `Quotation ${qt.quoteNumber} Accepted`}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {qt.status === 'converted'
+                  ? 'Thank you! Your quotation has been confirmed and converted into an invoice.'
+                  : 'Thank you for accepting this quotation. Our team has been notified and will send your invoice shortly.'}
+              </p>
+              {qt.customerResponseNote && (
+                <p className="text-xs text-foreground/80 pt-0.5">Note: “{qt.customerResponseNote}”</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {qt && qt.status === 'declined' && (
+          <div className="no-print rounded-xl border border-destructive/30 bg-destructive/10 p-4 flex items-start gap-3">
+            <XCircle className="size-5 shrink-0 text-destructive mt-0.5" />
+            <div className="text-sm space-y-1">
+              <div className="font-semibold text-destructive">Quotation {qt.quoteNumber} Declined</div>
+              <p className="text-xs text-muted-foreground">
+                You declined this quotation{qt.respondedAt ? ` on ${formatDate(qt.respondedAt)}` : ''}. Contact{' '}
+                {biz?.name || 'us'} if you would like a revised estimate.
+              </p>
+              {qt.customerResponseNote && (
+                <p className="text-xs text-foreground/80 pt-0.5">Reason: “{qt.customerResponseNote}”</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        <article className="rounded-xl border border-border bg-card p-6 sm:p-8 shadow-sm space-y-6">
+          {loading ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">Loading quotation…</div>
+          ) : !qt ? (
+            <div className="py-10 text-center text-sm text-muted-foreground">
+              Quotation not found or link is no longer available.
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
+                <div className="flex items-start gap-3.5">
+                  {biz?.logoUrl && (
+                    <img
+                      src={biz.logoUrl}
+                      alt={`${biz.name} logo`}
+                      className="size-14 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
+                    />
+                  )}
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-bold uppercase tracking-widest text-primary">
+                      Official Price Quotation
+                    </p>
+                    <h1 className="text-2xl font-semibold">{biz?.name || "G'GAP Group"}</h1>
+                    {(biz?.address || biz?.phone || biz?.email) && (
+                      <p className="text-xs text-muted-foreground">
+                        {[biz?.address, biz?.phone, biz?.email].filter(Boolean).join(' · ')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="text-right text-sm space-y-1">
+                  <div className="font-mono text-base font-bold text-primary">{qt.quoteNumber}</div>
+                  <div className="text-xs text-muted-foreground">Issued: {formatDate(qt.quoteDate)}</div>
+                  <div className="text-xs text-muted-foreground">Valid until: {formatDate(qt.expiryDate)}</div>
+                  {qt.branchName && <div className="text-xs text-muted-foreground">Branch: {qt.branchName}</div>}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <div>
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">Prepared for</div>
+                  <div className="text-base font-semibold">{qt.customerName}</div>
+                  {qt.subject && <div className="text-sm text-muted-foreground mt-0.5">{qt.subject}</div>}
+                </div>
+                <div className="text-right">
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">Estimated Total</div>
+                  <div className="text-2xl font-bold text-primary tabular-nums">
+                    {formatMoney(qt.total, currency)}
+                  </div>
+                </div>
+              </div>
+
+              {(qt.jobReference || qt.deliveryDate || qt.artworkStatus) && (
+                <div className="grid gap-3 sm:grid-cols-3 rounded-lg bg-muted/40 p-3.5 text-xs">
+                  <div>
+                    <span className="text-muted-foreground">Job / artwork reference: </span>
+                    <span className="font-medium">{qt.jobReference || '—'}</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Target delivery: </span>
+                    <span className="font-medium">{qt.deliveryDate || '—'}</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Artwork status: </span>
+                    <span className="font-medium">{qt.artworkStatus || 'Not specified'}</span>
+                  </div>
+                </div>
+              )}
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="border-b border-border text-xs text-muted-foreground">
+                    <tr>
+                      <th className="py-2 text-left font-medium">Description</th>
+                      <th className="py-2 text-right font-medium">Qty</th>
+                      <th className="py-2 text-right font-medium">Unit price</th>
+                      <th className="py-2 text-right font-medium">Discount</th>
+                      <th className="py-2 text-right font-medium">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {qt.lines.map((l, idx) => (
+                      <tr key={idx}>
+                        <td className="py-2.5 pr-3">{l.description}</td>
+                        <td className="py-2.5 text-right tabular-nums">{l.quantity}</td>
+                        <td className="py-2.5 text-right tabular-nums">{formatMoney(l.unitPrice, currency)}</td>
+                        <td className="py-2.5 text-right tabular-nums text-muted-foreground">
+                          {formatMoney(l.discount || 0, currency)}
+                        </td>
+                        <td className="py-2.5 text-right font-medium tabular-nums">
+                          {formatMoney(l.total, currency)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex flex-wrap justify-between gap-4 border-t border-border pt-4">
+                <div className="text-xs text-muted-foreground max-w-md whitespace-pre-line">
+                  {qt.notes || ''}
+                </div>
+                <div className="w-full sm:w-64 space-y-1.5 text-sm tabular-nums">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Sub Total</span>
+                    <span>{formatMoney(subtotal, currency)}</span>
+                  </div>
+                  {discountTotal > 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Discount</span>
+                      <span>- {formatMoney(discountTotal, currency)}</span>
+                    </div>
+                  )}
+                  {qt.leviesApplied && (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">NHIL ({qt.nhilRate ?? 2.5}%)</span>
+                        <span>{formatMoney(Number(qt.nhilAmount || 0), currency)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">GETFund ({qt.getfundRate ?? 2.5}%)</span>
+                        <span>{formatMoney(Number(qt.getfundAmount || 0), currency)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">COVID-19 Levy ({qt.covidRate ?? 1.0}%)</span>
+                        <span>{formatMoney(Number(qt.covidAmount || 0), currency)}</span>
+                      </div>
+                    </>
+                  )}
+                  {qt.vatApplied && (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">VAT ({qt.vatRate ?? 15.0}%)</span>
+                      <span>{formatMoney(Number(qt.vatAmount || 0), currency)}</span>
+                    </div>
+                  )}
+                  {qt.leviesApplied || qt.vatApplied ? (
+                    extraLineTax > 0 ? (
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Item Tax</span>
+                        <span>{formatMoney(extraLineTax, currency)}</span>
+                      </div>
+                    ) : null
+                  ) : taxAmount > 0 ? (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Tax</span>
+                      <span>{formatMoney(taxAmount, currency)}</span>
+                    </div>
+                  ) : null}
+                  <div className="flex justify-between border-t border-border pt-2 text-base font-semibold">
+                    <span>Total ({currency})</span>
+                    <span>{formatMoney(qt.total, currency)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {showResponseButtons ? (
+                <div className="no-print rounded-xl border border-primary/25 bg-primary/5 p-5 space-y-4">
+                  <div>
+                    <h2 className="text-sm font-semibold text-foreground">Respond to this quotation</h2>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Tap Accept to confirm this quote so our team can generate your invoice, or tap Decline if you do not wish to proceed.
+                    </p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="quote-response-note" className="text-xs font-medium text-muted-foreground">
+                      Optional comment or reason
+                    </label>
+                    <textarea
+                      id="quote-response-note"
+                      rows={2}
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      placeholder="Add delivery instructions, approval note, or reason for declining..."
+                      className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-md border border-border bg-background px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+                    >
+                      <Printer className="size-4" />
+                      Print
+                    </button>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {editingDecision && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setEditingDecision(false)}
+                          className="min-h-[44px] rounded-md border border-border bg-background px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void respond('declined')}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-destructive/40 bg-background px-5 text-sm font-semibold text-destructive hover:bg-destructive/10 disabled:opacity-50 cursor-pointer"
+                      >
+                        <XCircle className="size-4" />
+                        {busy ? 'Submitting...' : 'Decline Quotation'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void respond('accepted')}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-primary px-6 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <CheckCircle2 className="size-4" />
+                        {busy ? 'Submitting...' : 'Accept Quotation'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-md border border-border px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+                  >
+                    <Printer className="size-4" />
+                    Print quotation
+                  </button>
+                  {qt.status !== 'converted' && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingDecision(true)}
+                      className="text-xs font-medium text-muted-foreground hover:text-foreground underline cursor-pointer"
+                    >
+                      Change response
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </article>
       </div>
     </div>
   );

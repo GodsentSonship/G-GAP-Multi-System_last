@@ -19,6 +19,7 @@ import {
   Receipt,
   RefreshCw,
   Search,
+  Send,
   ShieldAlert,
   Smartphone,
   Star,
@@ -28,6 +29,7 @@ import {
   Users,
   Wallet,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
@@ -2653,6 +2655,10 @@ export function QuotationsPage() {
   const [sortBy, setSortBy] = useState('newest');
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sendingSmsId, setSendingSmsId] = useState<string | null>(null);
+
+  const quoteOrigin =
+    activeBusiness?.paymentSettings?.paymentLinkBaseUrl?.replace(/\/+$/, '') || window.location.origin;
 
   const allQuotes = useMemo(
     () => (workspace?.quotations || []).filter((q) => q.businessId === bizId),
@@ -2692,6 +2698,19 @@ export function QuotationsPage() {
       navigate(`/sales/invoices/${inv.id}`);
     } catch (err) {
       toast((err as Error).message, 'error');
+    }
+  }
+
+  async function sendQuoteSmsRow(id: string) {
+    setSendingSmsId(id);
+    try {
+      const res = await api.sendQuotationSms(id);
+      await refreshWorkspace({ silent: true });
+      toast(`Quotation sent by SMS to ${res.recipient}.`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSendingSmsId(null);
     }
   }
 
@@ -2770,6 +2789,37 @@ export function QuotationsPage() {
         </div>
       </div>
 
+      {allQuotes.some((q) => q.status === 'accepted') && (
+        <div className="rounded-xl border border-emerald-600/35 bg-emerald-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-sm">
+            <CheckCircle2 className="size-5 shrink-0 text-emerald-600 mt-0.5" />
+            <div>
+              <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                {allQuotes.filter((q) => q.status === 'accepted').length} quotation(s) accepted by customer
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Convert accepted quotations into invoices to bill the customer and record payment.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {allQuotes
+              .filter((q) => q.status === 'accepted')
+              .slice(0, 2)
+              .map((aq) => (
+                <button
+                  key={aq.id}
+                  type="button"
+                  onClick={() => void convert(aq.id)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  Convert {aq.quoteNumber} →
+                </button>
+              ))}
+          </div>
+        </div>
+      )}
+
       <FilterBar
         search={search}
         onSearchChange={setSearch}
@@ -2781,6 +2831,7 @@ export function QuotationsPage() {
           { value: 'draft', label: 'Draft' },
           { value: 'sent', label: 'Sent' },
           { value: 'accepted', label: 'Accepted' },
+          { value: 'declined', label: 'Declined' },
           { value: 'converted', label: 'Converted' },
         ]}
         sortValue={sortBy}
@@ -2815,56 +2866,94 @@ export function QuotationsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {quotations.map((q) => (
-                <tr key={q.id} className="hover:bg-muted/30">
-                  <td
-                    onClick={() => navigate(`/sales/quotations/${q.id}`)}
-                    className="px-4 py-3 font-mono font-semibold text-primary cursor-pointer hover:underline whitespace-nowrap"
-                  >
-                    {q.quoteNumber}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="font-medium">{q.customerName}</div>
-                    {q.subject && <div className="text-xs text-muted-foreground truncate max-w-[240px]">{q.subject}</div>}
-                  </td>
-                  <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">{q.quoteDate}</td>
-                  <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">{q.expiryDate}</td>
-                  <td className="px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap">
-                    {formatMoney(q.total, currency)}
-                  </td>
-                  <td className="px-4 py-3">
-                    <StatusLabel status={q.status} />
-                  </td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
-                    <button
-                      type="button"
+              {quotations.map((q) => {
+                const cust = workspace?.customers.find((c) => c.id === q.customerId);
+                const quoteLink = `${quoteOrigin}/quote/${q.id}`;
+                const msg = `Hello ${q.customerName}, your quotation ${q.quoteNumber} from ${activeBusiness?.name || "G'GAP"} (${formatMoney(q.total, currency)}) is ready. Review and tap Accept or Decline here: ${quoteLink}`;
+                const waHref =
+                  whatsappUrl(cust?.phone, msg) || `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                return (
+                  <tr key={q.id} className="hover:bg-muted/30">
+                    <td
                       onClick={() => navigate(`/sales/quotations/${q.id}`)}
-                      className="text-xs font-medium text-foreground hover:text-primary hover:underline cursor-pointer"
+                      className="px-4 py-3 font-mono font-semibold text-primary cursor-pointer hover:underline whitespace-nowrap"
                     >
-                      Open
-                    </button>
-                    {q.status !== 'converted' && (
-                      <>
+                      {q.quoteNumber}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-medium">{q.customerName}</div>
+                      {q.subject && <div className="text-xs text-muted-foreground truncate max-w-[240px]">{q.subject}</div>}
+                    </td>
+                    <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">{q.quoteDate}</td>
+                    <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">{q.expiryDate}</td>
+                    <td className="px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap">
+                      {formatMoney(q.total, currency)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <StatusLabel status={q.status} />
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => void convert(q.id)}
-                          className="text-xs font-medium text-primary hover:underline cursor-pointer"
+                          onClick={() => navigate(`/sales/quotations/${q.id}`)}
+                          className="text-xs font-medium text-foreground hover:text-primary hover:underline cursor-pointer px-1"
                         >
-                          Convert →
+                          Open
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteId(q.id)}
-                          aria-label={`Delete ${q.quoteNumber}`}
-                          className="inline-flex items-center rounded border border-destructive/30 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 cursor-pointer"
-                        >
-                          <Trash2 className="size-3" />
-                        </button>
-                      </>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                        {q.status !== 'converted' && (
+                          <>
+                            <a
+                              href={waHref}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={() => {
+                                if (q.status === 'draft') {
+                                  void api
+                                    .updateQuotation(q.id, {
+                                      status: 'sent',
+                                      whatsappSentAt: new Date().toISOString(),
+                                    })
+                                    .then(() => refreshWorkspace({ silent: true }))
+                                    .catch(() => {});
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-emerald-600/35 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                            >
+                              <Send className="size-3" />
+                              WhatsApp
+                            </a>
+                            <button
+                              type="button"
+                              disabled={sendingSmsId === q.id}
+                              onClick={() => void sendQuoteSmsRow(q.id)}
+                              className="inline-flex items-center gap-1 rounded border border-primary/35 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/15 disabled:opacity-50 cursor-pointer"
+                            >
+                              <MessageSquare className="size-3" />
+                              {sendingSmsId === q.id ? 'Sending…' : 'SMS'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void convert(q.id)}
+                              className="text-xs font-medium text-primary hover:underline cursor-pointer px-1"
+                            >
+                              Convert →
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteId(q.id)}
+                              aria-label={`Delete ${q.quoteNumber}`}
+                              className="inline-flex items-center rounded border border-destructive/30 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 cursor-pointer"
+                            >
+                              <Trash2 className="size-3" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -2886,7 +2975,14 @@ export function QuotationsPage() {
 export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
   const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const qt = workspace?.quotations.find((q) => q.id === quoteId);
+  const cust = workspace?.customers.find((c) => c.id === qt?.customerId);
   const [busy, setBusy] = useState(false);
+  const [sendingSms, setSendingSms] = useState(false);
+  const [recipientPhone, setRecipientPhone] = useState(cust?.phone || '');
+
+  useEffect(() => {
+    if (cust?.phone) setRecipientPhone(cust.phone);
+  }, [cust?.phone, qt?.id]);
 
   if (!qt) {
     return (
@@ -2900,6 +2996,14 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
   const subtotal = qt.subtotal ?? qt.lines.reduce((s, l) => s + l.quantity * l.unitPrice, 0);
   const discountTotal = qt.discountTotal ?? qt.lines.reduce((s, l) => s + (l.discount || 0), 0);
   const taxAmount = qt.taxAmount ?? Math.max(0, qt.total - (subtotal - discountTotal));
+  const quoteOrigin =
+    activeBusiness?.paymentSettings?.paymentLinkBaseUrl?.replace(/\/+$/, '') || window.location.origin;
+  const quoteLink = `${quoteOrigin}/quote/${qt.id}`;
+  const quoteShareMessage = `Hello ${qt.customerName}, your quotation ${qt.quoteNumber} from ${activeBusiness?.name || "G'GAP"} (${formatMoney(qt.total, currency)}) is ready${qt.subject ? ` for ${qt.subject}` : ''}. Review the quote and tap Accept or Decline here: ${quoteLink}`;
+  const effectivePhone = recipientPhone.trim() || cust?.phone || '';
+  const waQuoteHref =
+    whatsappUrl(effectivePhone, quoteShareMessage) ||
+    `https://wa.me/?text=${encodeURIComponent(quoteShareMessage)}`;
 
   async function convert() {
     setBusy(true);
@@ -2928,6 +3032,36 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
     }
   }
 
+  async function handleSendBySms() {
+    setSendingSms(true);
+    try {
+      const res = await api.sendQuotationSms(qt!.id, {
+        phone: effectivePhone || undefined,
+      });
+      await refreshWorkspace({ silent: true });
+      toast(`Quotation sent by SMS to ${res.recipient}.`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSendingSms(false);
+    }
+  }
+
+  function handleWhatsappClick() {
+    if (qt!.status === 'draft') {
+      void api
+        .updateQuotation(qt!.id, { status: 'sent', whatsappSentAt: new Date().toISOString() })
+        .then(() => refreshWorkspace({ silent: true }))
+        .catch(() => {});
+    } else {
+      void api
+        .updateQuotation(qt!.id, { whatsappSentAt: new Date().toISOString() })
+        .then(() => refreshWorkspace({ silent: true }))
+        .catch(() => {});
+    }
+    toast('Opening WhatsApp with customer quotation link.');
+  }
+
   return (
     <div className="max-w-4xl space-y-5">
       <div className="no-print flex flex-wrap items-center justify-between gap-3">
@@ -2939,6 +3073,25 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
           ← Back to quotations
         </button>
         <div className="flex flex-wrap gap-2">
+          <a
+            href={waQuoteHref}
+            target="_blank"
+            rel="noreferrer"
+            onClick={handleWhatsappClick}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-emerald-600/35 bg-emerald-500/10 px-3.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+          >
+            <Send className="size-3.5" />
+            Send by WhatsApp
+          </a>
+          <button
+            type="button"
+            disabled={sendingSms}
+            onClick={() => void handleSendBySms()}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-primary/35 bg-primary/10 px-3.5 text-xs font-semibold text-primary hover:bg-primary/15 disabled:opacity-50 cursor-pointer"
+          >
+            <MessageSquare className="size-3.5" />
+            {sendingSms ? 'Sending SMS...' : 'Send by SMS'}
+          </button>
           <button
             type="button"
             onClick={() => window.print()}
@@ -2957,7 +3110,7 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
               Mark as sent
             </button>
           )}
-          {(qt.status === 'draft' || qt.status === 'sent') && (
+          {(qt.status === 'draft' || qt.status === 'sent' || qt.status === 'declined') && (
             <button
               type="button"
               disabled={busy}
@@ -2977,6 +3130,89 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
               Convert to invoice →
             </button>
           )}
+        </div>
+      </div>
+
+      {qt.status === 'accepted' && (
+        <div className="no-print rounded-xl border border-emerald-600/35 bg-emerald-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-sm">
+            <CheckCircle2 className="size-5 shrink-0 text-emerald-600 mt-0.5" />
+            <div>
+              <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                Customer accepted this quotation{qt.respondedAt ? ` · ${formatDateTime(qt.respondedAt)}` : ''}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Convert this quotation to an invoice to bill the customer and record payment.
+              </p>
+              {qt.customerResponseNote && (
+                <p className="text-xs text-foreground mt-1">Customer note: “{qt.customerResponseNote}”</p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void convert()}
+            className="min-h-[38px] rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+          >
+            Convert to Invoice Now →
+          </button>
+        </div>
+      )}
+
+      {qt.status === 'declined' && (
+        <div className="no-print rounded-xl border border-destructive/30 bg-destructive/10 p-4 flex items-start gap-2.5 text-sm">
+          <XCircle className="size-5 shrink-0 text-destructive mt-0.5" />
+          <div>
+            <div className="font-semibold text-destructive">
+              Customer declined this quotation{qt.respondedAt ? ` · ${formatDateTime(qt.respondedAt)}` : ''}
+            </div>
+            {qt.customerResponseNote ? (
+              <p className="text-xs text-foreground mt-1">Customer feedback: “{qt.customerResponseNote}”</p>
+            ) : (
+              <p className="text-xs text-muted-foreground">You can revise terms or send a new quotation.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="no-print rounded-xl border border-border bg-card p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="space-y-1 min-w-0">
+          <div className="font-semibold text-foreground">Customer Acceptance Link</div>
+          <div className="text-muted-foreground font-mono truncate max-w-md">/quote/{qt.id}</div>
+          <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+            {qt.smsSentAt && <span>SMS sent {formatDateTime(qt.smsSentAt)}</span>}
+            {qt.whatsappSentAt && <span>WhatsApp opened {formatDateTime(qt.whatsappSentAt)}</span>}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="tel"
+            value={recipientPhone}
+            onChange={(e) => setRecipientPhone(e.target.value)}
+            placeholder="Customer phone (e.g. 024...)"
+            aria-label="Customer phone for WhatsApp or SMS"
+            className="h-[36px] w-44 rounded-md border border-input bg-background px-2.5 text-xs"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText(quoteLink);
+              toast('Customer quotation link copied!');
+            }}
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-border px-2.5 font-medium hover:bg-secondary cursor-pointer"
+          >
+            <Copy className="size-3.5" />
+            Copy Link
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(`/quote/${qt.id}`)}
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-border px-2.5 font-medium hover:bg-secondary cursor-pointer"
+          >
+            <ExternalLink className="size-3.5" />
+            Customer View
+          </button>
         </div>
       </div>
 

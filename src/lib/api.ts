@@ -371,6 +371,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ decision }),
     }),
+  getPublicQuotation: (id: string) =>
+    request<{ quotation: Quotation; business?: Business }>(`/api/public/quotation/${encodeURIComponent(id)}`),
+  respondPublicQuotation: (id: string, body: { decision: 'accepted' | 'declined'; note?: string }) =>
+    request<{ quotation: Quotation; business?: Business }>(
+      `/api/public/quotation/${encodeURIComponent(id)}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
 
   getAuthStatus: () => request<{ signupLocked: boolean }>('/api/auth/status'),
   getMe: async () => {
@@ -637,6 +647,19 @@ export const api = {
   convertQuotation: (id: string) =>
     request<Invoice>(`/api/workspace/quotations/${id}/convert`, {
       method: 'POST',
+    }),
+  sendQuotationSms: (id: string, body?: { phone?: string; message?: string }) =>
+    request<{
+      ok: boolean;
+      provider: string;
+      senderId: string;
+      recipient: string;
+      detail: string;
+      quoteLink: string;
+      quotation: Quotation;
+    }>(`/api/workspace/quotations/${encodeURIComponent(id)}/send-sms`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
     }),
   createInvoice: (body: Record<string, unknown>) =>
     request<Invoice>('/api/workspace/invoices', {

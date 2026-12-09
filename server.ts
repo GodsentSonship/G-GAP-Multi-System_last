@@ -3094,6 +3094,70 @@ async function startServer() {
     res.json(letter);
   });
 
+  app.get('/api/public/quotation/:id', (req, res) => {
+    const db = getDb();
+    const qt = db.quotations.find((q) => q.id === req.params.id);
+    if (!qt) {
+      res.status(404).json({ error: 'Quotation not found.' });
+      return;
+    }
+    const biz = db.businesses.find((b) => b.id === qt.businessId);
+    res.json({ quotation: qt, business: biz ? sanitizeBusinessForClient(biz) : undefined });
+  });
+
+  app.post('/api/public/quotation/:id/respond', (req, res) => {
+    const db = getDb();
+    const qt = db.quotations.find((q) => q.id === req.params.id) as any;
+    if (!qt) {
+      res.status(404).json({ error: 'Quotation not found.' });
+      return;
+    }
+    if (qt.status === 'converted') {
+      res.status(409).json({ error: 'This quotation has already been converted to an invoice.' });
+      return;
+    }
+    const rawDecision = String(req.body?.decision || '').toLowerCase();
+    if (rawDecision !== 'accepted' && rawDecision !== 'declined') {
+      res.status(400).json({ error: 'Please select Accept or Decline.' });
+      return;
+    }
+    const decision = rawDecision as 'accepted' | 'declined';
+    const note = String(req.body?.note || '').trim().slice(0, 400);
+    qt.status = decision;
+    qt.respondedAt = new Date().toISOString();
+    if (note) {
+      qt.customerResponseNote = note;
+    } else if (decision === 'accepted' && qt.customerResponseNote) {
+      delete qt.customerResponseNote;
+    }
+    const biz = db.businesses.find((b) => b.id === qt.businessId);
+    db.auditLogs.unshift({
+      id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId: `customer-${qt.customerId || qt.id}`,
+      userName: qt.customerName || 'Customer',
+      action: decision === 'accepted' ? 'accepted quotation' : 'declined quotation',
+      entity: qt.quoteNumber,
+      detail: note || `Customer ${decision} quotation (${biz?.currency || 'GHS'} ${Number(qt.total || 0).toFixed(2)})`,
+      createdAt: new Date().toISOString(),
+    });
+    if (db.auditLogs.length > 80) db.auditLogs.length = 80;
+    saveDb(db);
+    broadcastWorkspaceEvent(db, qt.businessId, 'quotation:responded', {
+      quotationId: qt.id,
+      quoteNumber: qt.quoteNumber,
+      customerName: qt.customerName,
+      decision,
+      total: Number(qt.total || 0),
+      currency: biz?.currency || 'GHS',
+      note,
+    });
+    broadcastWorkspaceEvent(db, qt.businessId, 'workspace:updated', {
+      reason: `quotation_${decision}`,
+      quotationId: qt.id,
+    });
+    res.json({ quotation: qt, business: biz ? sanitizeBusinessForClient(biz) : undefined });
+  });
+
   // ── Authentication Routes ──────────────────────────────────────────────
   app.get('/api/auth/status', (_req, res) => {
     const db = getDb();
@@ -5745,13 +5809,65 @@ async function startServer() {
       return;
     }
     const b = (req.body || {}) as Record<string, unknown>;
-    if (b.status === 'draft' || b.status === 'sent' || b.status === 'accepted') qt.status = b.status;
+    if (b.status === 'draft' || b.status === 'sent' || b.status === 'accepted' || b.status === 'declined') {
+      qt.status = b.status;
+    }
+    if (b.whatsappSentAt !== undefined) (qt as any).whatsappSentAt = String(b.whatsappSentAt);
     if (b.notes !== undefined) qt.notes = String(b.notes);
     if (b.subject !== undefined) (qt as any).subject = String(b.subject).trim() || undefined;
     if (b.artworkStatus !== undefined) (qt as any).artworkStatus = String(b.artworkStatus).trim() || undefined;
     appendAudit(db, req.authUser!, 'updated quotation', qt.quoteNumber, qt.status);
     saveDb(db);
     res.json(qt);
+  });
+
+  app.post('/api/workspace/quotations/:id/send-sms', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const qt = db.quotations.find((q) => q.id === req.params.id) as any;
+    if (!qt) {
+      res.status(404).json({ error: 'Quotation not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, qt.businessId, res)) return;
+    const biz = db.businesses.find((b) => b.id === qt.businessId);
+    if (!biz || !biz.smsSettings?.enabled || !biz.smsSettings?.apiKey) {
+      res.status(400).json({
+        error: `SMS Center is not activated for ${biz?.name || 'this business'}. Open Businesses → SMS settings to enter Sender ID and API key.`,
+      });
+      return;
+    }
+    const cust = db.customers.find((c) => c.id === qt.customerId);
+    const phone = String(req.body?.phone || cust?.phone || '').trim();
+    if (!phone) {
+      res.status(400).json({ error: 'Customer phone number is required to send quotation by SMS.' });
+      return;
+    }
+    const baseUrl = getPaymentBaseUrl(biz, req);
+    const quoteLink = `${baseUrl}/quote/${qt.id}`;
+    const currency = biz.currency || 'GHS';
+    const defaultMsg = `${qt.customerName}, your quotation ${qt.quoteNumber} from ${biz.name} (${currency} ${Number(qt.total || 0).toFixed(2)}) is ready. Review and Accept or Decline here: ${quoteLink}`;
+    const message = String(req.body?.message || defaultMsg).trim();
+    const result = await sendSmsViaGateway(biz, phone, message);
+    appendAudit(
+      db,
+      req.authUser!,
+      'sent quotation SMS',
+      `${qt.quoteNumber} -> ${result.recipient}`,
+      result.ok ? 'Queued at SMS gateway' : result.detail
+    );
+    if (!result.ok) {
+      saveDb(db);
+      res.status(422).json({ ...result, error: result.detail });
+      return;
+    }
+    if (qt.status === 'draft') qt.status = 'sent';
+    qt.smsSentAt = new Date().toISOString();
+    saveDb(db);
+    broadcastWorkspaceEvent(db, qt.businessId, 'workspace:updated', {
+      reason: 'quotation_sms_sent',
+      quotationId: qt.id,
+    });
+    res.json({ ...result, quoteLink, quotation: qt });
   });
 
   app.delete('/api/workspace/quotations/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -5833,6 +5949,11 @@ async function startServer() {
     if (arAcc) arAcc.balance = Math.round((arAcc.balance + inv.total) * 100) / 100;
     appendAudit(db, req.authUser!, 'converted quotation', qt.quoteNumber, `Created ${inv.invoiceNumber}`);
     saveDb(db);
+    broadcastWorkspaceEvent(db, qt.businessId, 'workspace:updated', {
+      reason: 'quotation_converted',
+      quotationId: qt.id,
+      invoiceId: inv.id,
+    });
     res.status(201).json(inv);
   });
 

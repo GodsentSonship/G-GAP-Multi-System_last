@@ -100,7 +100,6 @@ export function CagdPayrollSchedule({
     const paye = Number(item.paye || 0);
     const savings = Number(item.employeeSavings || 0);
     const otherDed = Number(item.otherDeductions || 0);
-    const totalDed = Math.round((ssnitEmp + paye + savings + otherDed) * 100) / 100;
     const payoutMethod = item.payoutMethod || emp?.payoutMethod || 'momo';
     const payoutAccount =
       item.payoutAccount ||
@@ -124,7 +123,6 @@ export function CagdPayrollSchedule({
       paye,
       savings,
       otherDed,
-      totalDed,
       netPay: Number(item.netPay || 0),
       payoutMethod,
       payoutAccount,
@@ -137,15 +135,15 @@ export function CagdPayrollSchedule({
   const sumSsnitEmp = rows.reduce((s, r) => s + r.ssnitEmp, 0);
   const sumSsnitEr = rows.reduce((s, r) => s + r.ssnitEr, 0);
   const sumSsnitTotal = Math.round((sumSsnitEmp + sumSsnitEr) * 100) / 100;
-  // Standard Ghana SSNIT 18.5% split: 13.5% Tier 1 (SSNIT) & 5.0% Tier 2 (Approved Trustee)
-  const eligibleBasic = rows.filter((r) => !r.onProbation && r.ssnitEmp > 0).reduce((s, r) => s + r.basicSalary, 0);
+  const eligibleBasic = rows
+    .filter((r) => !r.onProbation && r.ssnitEmp > 0)
+    .reduce((s, r) => s + r.basicSalary, 0);
   const tier1Ssnit = Math.round(eligibleBasic * 0.135 * 100) / 100;
   const tier2Trustee = Math.max(0, Math.round((sumSsnitTotal - tier1Ssnit) * 100) / 100);
 
   const sumPaye = rows.reduce((s, r) => s + r.paye, 0);
   const sumSavings = rows.reduce((s, r) => s + r.savings, 0);
   const sumOtherDed = rows.reduce((s, r) => s + r.otherDed, 0);
-  const sumTotalDed = rows.reduce((s, r) => s + r.totalDed, 0);
   const sumNet = rows.reduce((s, r) => s + r.netPay, 0);
   const totalEmployerCost = Math.round((sumGross + sumSsnitEr) * 100) / 100;
 
@@ -156,526 +154,337 @@ export function CagdPayrollSchedule({
     business?.address || settings?.address,
     business?.district,
     business?.region ? `${business.region} Region` : '',
-    'Ghana',
   ]
     .filter(Boolean)
     .join(', ');
 
-  const gpsCode = business?.ghanaPostGps || settings?.ghanaPostGps || '';
   const contactLine = [
     business?.phone || settings?.phone ? `Tel: ${business?.phone || settings?.phone}` : '',
-    business?.email || settings?.email ? `Email: ${business?.email || settings?.email}` : '',
-    business?.website ? `Web: ${business.website}` : '',
+    business?.email || settings?.email ? `${business?.email || settings?.email}` : '',
+    business?.taxId ? `TIN: ${business.taxId}` : '',
+    business?.registrationNumber ? `Reg: ${business.registrationNumber}` : '',
   ]
     .filter(Boolean)
-    .join('  |  ');
+    .join(' · ');
 
-  const regLine = [
-    business?.registrationNumber ? `Reg. No: ${business.registrationNumber}` : '',
-    business?.taxId ? `GRA TIN: ${business.taxId}` : '',
-    gpsCode ? `GPS: ${gpsCode}` : '',
-  ]
+  const statusText =
+    run.status === 'paid'
+      ? `PAID${run.paidDate ? ` (${run.paidDate})` : ''}`
+      : run.status.toUpperCase();
+
+  const initials = companyName
+    .split(/\s+/)
     .filter(Boolean)
-    .join('  |  ');
-
-  const payePaid = Number(run.payePaidAmount || 0);
-  const payeBal = Math.max(0, Math.round((sumPaye - payePaid) * 100) / 100);
-  const ssnitPaid = Number(run.ssnitPaidAmount || 0);
-  const ssnitBal = Math.max(0, Math.round((sumSsnitTotal - ssnitPaid) * 100) / 100);
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('') || 'GG';
 
   return (
-    <div className="cagd-payroll-sheet rounded-lg border-2 border-slate-800 bg-white text-slate-900 shadow-sm p-5 sm:p-7 space-y-4">
-      {/* Top Official CAGD-Style Letterhead */}
-      <div className="border-b-2 border-slate-900 pb-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="flex items-start gap-4">
-            {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt={`${companyName} logo`}
-                className="size-16 shrink-0 rounded-sm border border-slate-300 bg-white p-1 object-contain"
-              />
-            ) : (
-              <div className="flex size-16 shrink-0 items-center justify-center rounded-sm border-2 border-slate-900 bg-slate-900 text-xl font-extrabold tracking-tight text-white">
-                {companyName.slice(0, 2).toUpperCase()}
+    <div className="overflow-x-auto pb-2 print:overflow-visible print:pb-0">
+      <div className="cagd-payroll-sheet relative mx-auto flex min-h-[190mm] w-full min-w-[960px] max-w-[297mm] flex-col justify-between overflow-hidden rounded-sm border border-[#CBD5E1] bg-white px-7 py-6 text-[#1E2F42] shadow-[0_6px_26px_rgba(15,23,42,0.08)] print:min-w-0">
+        {/* Centered Business Logo Watermark */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center select-none"
+        >
+          {logoUrl ? (
+            <img
+              src={logoUrl}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="h-[310px] w-[310px] object-contain opacity-[0.075]"
+            />
+          ) : (
+            <svg
+              viewBox="0 0 240 240"
+              className="h-[300px] w-[300px] text-[#1E2F42] opacity-[0.055]"
+              fill="none"
+            >
+              <circle cx="120" cy="120" r="106" stroke="currentColor" strokeWidth="5" />
+              <circle cx="120" cy="120" r="92" stroke="currentColor" strokeWidth="1.5" strokeDasharray="5 5" />
+              <text
+                x="120"
+                y="134"
+                textAnchor="middle"
+                fill="currentColor"
+                fontSize="58"
+                fontWeight="800"
+                letterSpacing="4"
+              >
+                {initials}
+              </text>
+            </svg>
+          )}
+        </div>
+
+        {/* Top Header + Ledger Body */}
+        <div className="relative z-10 space-y-5">
+          {/* Title & Business Logo Row */}
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              {logoUrl ? (
+                <img
+                  src={logoUrl}
+                  alt={`${companyName} logo`}
+                  referrerPolicy="no-referrer"
+                  className="h-12 w-12 shrink-0 rounded-xs object-contain"
+                />
+              ) : (
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xs bg-[#1E2F42] text-sm font-bold tracking-wider text-white">
+                  {initials}
+                </div>
+              )}
+              <div>
+                <h1 className="text-[20px] font-extrabold uppercase tracking-[0.04em] text-[#1E2F42] leading-tight">
+                  SALARIES &amp; WAGES PAYROLL SCHEDULE
+                </h1>
+                {addressLine && (
+                  <p className="text-[11px] text-[#475569]">{addressLine}</p>
+                )}
               </div>
-            )}
-            <div className="space-y-0.5">
-              <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-600">
-                Payroll &amp; Emoluments Division · Statutory Master Register
-              </p>
-              <h1 className="text-xl font-extrabold uppercase tracking-tight text-slate-950 sm:text-2xl">
+            </div>
+
+            <div className="text-right text-[11px] text-[#475569] tabular-nums">
+              <div className="font-semibold text-[#1E2F42] uppercase tracking-wider">
+                {statusText}
+              </div>
+              <div>Run Date: {run.runDate}</div>
+            </div>
+          </div>
+
+          {/* Template-Style Two-Column Underlined Metadata Strip */}
+          <div className="grid grid-cols-2 gap-x-10 gap-y-2.5 text-[11.5px]">
+            <div className="flex items-baseline gap-3">
+              <span className="w-32 shrink-0 font-medium text-[#334155]">Company Name:</span>
+              <span className="flex-1 border-b border-[#CBD5E1] pb-0.5 font-semibold text-[#0F172A]">
                 {companyName}
-              </h1>
-              {business?.tradingName && business.tradingName !== business.name && (
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-700">
-                  Trading as: {business.tradingName}
-                </p>
-              )}
-              {business?.slogan && (
-                <p className="text-[11px] italic text-slate-600">{business.slogan}</p>
-              )}
-              {addressLine && <p className="text-[11px] text-slate-700">{addressLine}</p>}
-              {contactLine && <p className="text-[10.5px] text-slate-600">{contactLine}</p>}
-              {regLine && (
-                <p className="font-mono text-[10.5px] font-semibold text-slate-800">{regLine}</p>
-              )}
+              </span>
+            </div>
+            <div className="flex items-baseline gap-3">
+              <span className="w-36 shrink-0 font-medium text-[#334155]">Voucher Number:</span>
+              <span className="flex-1 border-b border-[#CBD5E1] pb-0.5 font-mono font-semibold text-[#0F172A]">
+                {voucherNo}
+              </span>
+            </div>
+            <div className="flex items-baseline gap-3">
+              <span className="w-32 shrink-0 font-medium text-[#334155]">Pay Period:</span>
+              <span className="flex-1 border-b border-[#CBD5E1] pb-0.5 font-semibold text-[#0F172A]">
+                {run.monthLabel}
+              </span>
+            </div>
+            <div className="flex items-baseline gap-3">
+              <span className="w-36 shrink-0 font-medium text-[#334155]">Account Description:</span>
+              <span className="flex-1 border-b border-[#CBD5E1] pb-0.5 text-[#0F172A] tabular-nums">
+                Salaries &amp; Wages ({currency}) · {rows.length} Staff ({ssnitEligibleCount} SSNIT,{' '}
+                {probationCount} Probation)
+              </span>
             </div>
           </div>
 
-          {/* Right-side Official Document Stamp Box */}
-          <div className="shrink-0 rounded-xs border border-slate-900 bg-slate-50 px-3.5 py-2.5 text-[11px] min-w-[230px]">
-            <div className="border-b border-slate-400 pb-1 text-center text-[10px] font-extrabold uppercase tracking-widest text-slate-900">
-              Payment Voucher Control
-            </div>
-            <dl className="mt-1.5 space-y-1 font-mono text-[10.5px]">
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-600">VOUCHER NO:</dt>
-                <dd className="font-bold text-slate-950">{voucherNo}</dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-600">PAY PERIOD:</dt>
-                <dd className="font-bold uppercase text-slate-950">{run.monthLabel}</dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-600">RUN DATE:</dt>
-                <dd className="font-semibold text-slate-900">{run.runDate}</dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-600">CURRENCY:</dt>
-                <dd className="font-semibold text-slate-900">{currency}</dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-600">STATUS:</dt>
-                <dd
-                  className={`font-extrabold uppercase ${
-                    run.status === 'paid'
-                      ? 'text-emerald-800'
-                      : run.status === 'approved'
-                        ? 'text-blue-800'
-                        : 'text-slate-700'
-                  }`}
-                >
-                  {run.status === 'paid'
-                    ? `PAID${run.paidDate ? ` (${run.paidDate})` : ''}`
-                    : run.status}
-                </dd>
-              </div>
-            </dl>
-          </div>
-        </div>
-      </div>
+          {/* Crisp Dark-Navy Divider Rule (Matches Template) */}
+          <div className="border-b-[1.5px] border-[#1E2F42]" />
 
-      {/* Official Document Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 px-3.5 py-2 text-white">
-        <div className="text-xs font-extrabold uppercase tracking-[0.14em]">
-          Master Payroll Schedule &amp; Salary Payment Voucher — {run.monthLabel}
-        </div>
-        <div className="font-mono text-[10.5px] text-slate-200">
-          STAFF: {rows.length} TOTAL · {ssnitEligibleCount} SSNIT ELIGIBLE · {probationCount}{' '}
-          PROBATION (NO SSNIT)
-        </div>
-      </div>
+          {/* Clean A4 Landscape Payroll Table */}
+          <div className="pt-1">
+            <table className="w-full border-collapse text-[11px] tabular-nums">
+              <thead>
+                <tr className="bg-[#1E2F42] text-[9.5px] font-bold uppercase tracking-wider text-white">
+                  <th className="border-r border-[#33485E] px-2 py-2.5 text-center w-8">S/N</th>
+                  <th className="border-r border-[#33485E] px-2.5 py-2.5 text-left min-w-[170px]">
+                    Employee / Staff ID
+                  </th>
+                  <th className="border-r border-[#33485E] px-2 py-2.5 text-left whitespace-nowrap">
+                    SSNIT No.
+                  </th>
+                  <th className="border-r border-[#33485E] px-2 py-2.5 text-right whitespace-nowrap">
+                    Basic Pay
+                  </th>
+                  <th className="border-r border-[#33485E] px-2 py-2.5 text-right whitespace-nowrap">
+                    Allowances
+                  </th>
+                  <th className="border-r border-[#33485E] px-2 py-2.5 text-right whitespace-nowrap">
+                    Gross Pay
+                  </th>
+                  <th className="border-r border-[#33485E] px-2 py-2.5 text-right whitespace-nowrap">
+                    SSNIT 5.5%
+                  </th>
+                  <th className="border-r border-[#33485E] px-2 py-2.5 text-right whitespace-nowrap">
+                    PAYE Tax
+                  </th>
+                  <th className="border-r border-[#33485E] px-2 py-2.5 text-right whitespace-nowrap">
+                    Savings
+                  </th>
+                  <th className="border-r border-[#33485E] px-2 py-2.5 text-right whitespace-nowrap">
+                    Other Ded.
+                  </th>
+                  <th className="border-r border-[#33485E] px-2.5 py-2.5 text-right whitespace-nowrap">
+                    Net Pay ({currency})
+                  </th>
+                  <th className="border-r border-[#33485E] px-2 py-2.5 text-right whitespace-nowrap">
+                    Er SSNIT 13%
+                  </th>
+                  <th className="px-2.5 py-2.5 text-left min-w-[120px]">Payout Account</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr
+                    key={r.employeeId}
+                    className="border-b border-[#E2E8F0] bg-white/65"
+                  >
+                    <td className="border-r border-[#E2E8F0] px-2 py-2 text-center font-mono text-[10px] text-[#475569]">
+                      {r.sn}
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2.5 py-2">
+                      <div className="font-semibold text-[#0F172A] leading-snug">
+                        {r.fullName}
+                      </div>
+                      <div className="text-[9.5px] text-[#64748B]">
+                        <span className="font-mono">{r.staffNumber}</span>
+                        {' · '}
+                        <span>{r.jobTitle}</span>
+                        {r.onProbation && (
+                          <span className="font-semibold text-amber-700"> · Probation</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2 py-2 font-mono text-[10px] text-[#334155] whitespace-nowrap">
+                      {r.onProbation ? (
+                        <span className="text-amber-700 font-semibold">EXEMPT</span>
+                      ) : (
+                        r.ssnitNumber
+                      )}
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2 py-2 text-right font-mono">
+                      {r.basicSalary.toFixed(2)}
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2 py-2 text-right font-mono">
+                      {r.allowances.toFixed(2)}
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2 py-2 text-right font-mono font-medium text-[#0F172A]">
+                      {r.gross.toFixed(2)}
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2 py-2 text-right font-mono text-[#334155]">
+                      {r.ssnitEmp.toFixed(2)}
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2 py-2 text-right font-mono text-[#334155]">
+                      {r.paye.toFixed(2)}
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2 py-2 text-right font-mono text-[#334155]">
+                      {r.savings.toFixed(2)}
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2 py-2 text-right font-mono text-[#334155]">
+                      {r.otherDed.toFixed(2)}
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2.5 py-2 text-right font-mono font-bold text-[#1E2F42]">
+                      {r.netPay.toFixed(2)}
+                    </td>
+                    <td className="border-r border-[#E2E8F0] px-2 py-2 text-right font-mono text-[#475569]">
+                      {r.ssnitEr.toFixed(2)}
+                    </td>
+                    <td className="px-2.5 py-2 text-[9.5px] text-[#334155]">
+                      <span className="font-semibold uppercase">
+                        {r.payoutMethod === 'bank' ? 'Bank' : 'MoMo'}:
+                      </span>{' '}
+                      <span className="font-mono">{r.payoutAccount}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-[1.5px] border-b-[1.5px] border-[#1E2F42] bg-[#EBF0F4]/95 font-mono text-[10.5px] font-bold text-[#1E2F42]">
+                  <td colSpan={3} className="border-r border-[#CBD5E1] px-2.5 py-2.5 font-sans font-bold">
+                    Total / Payroll Summary ({rows.length} Staff)
+                  </td>
+                  <td className="border-r border-[#CBD5E1] px-2 py-2.5 text-right">
+                    {sumBasic.toFixed(2)}
+                  </td>
+                  <td className="border-r border-[#CBD5E1] px-2 py-2.5 text-right">
+                    {sumAllow.toFixed(2)}
+                  </td>
+                  <td className="border-r border-[#CBD5E1] px-2 py-2.5 text-right">
+                    {sumGross.toFixed(2)}
+                  </td>
+                  <td className="border-r border-[#CBD5E1] px-2 py-2.5 text-right">
+                    {sumSsnitEmp.toFixed(2)}
+                  </td>
+                  <td className="border-r border-[#CBD5E1] px-2 py-2.5 text-right">
+                    {sumPaye.toFixed(2)}
+                  </td>
+                  <td className="border-r border-[#CBD5E1] px-2 py-2.5 text-right">
+                    {sumSavings.toFixed(2)}
+                  </td>
+                  <td className="border-r border-[#CBD5E1] px-2 py-2.5 text-right">
+                    {sumOtherDed.toFixed(2)}
+                  </td>
+                  <td className="border-r border-[#CBD5E1] px-2.5 py-2.5 text-right font-extrabold">
+                    {sumNet.toFixed(2)}
+                  </td>
+                  <td className="border-r border-[#CBD5E1] px-2 py-2.5 text-right">
+                    {sumSsnitEr.toFixed(2)}
+                  </td>
+                  <td className="px-2.5 py-2.5 font-sans text-[9.5px] font-normal text-[#475569]">
+                    * Probation exempt from SSNIT
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
 
-      {/* Executive Summary Strip */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
-        <div className="border border-slate-400 bg-slate-50 px-2.5 py-2">
-          <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-600">
-            Gross Emoluments
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-extrabold tabular-nums text-slate-950">
-            {formatMoney(sumGross, currency)}
-          </div>
-        </div>
-        <div className="border border-slate-400 bg-slate-50 px-2.5 py-2">
-          <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-600">
-            SSNIT Emp (5.5%)
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-extrabold tabular-nums text-slate-950">
-            {formatMoney(sumSsnitEmp, currency)}
-          </div>
-        </div>
-        <div className="border border-slate-400 bg-slate-50 px-2.5 py-2">
-          <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-600">
-            SSNIT Er (13.0%)
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-extrabold tabular-nums text-slate-950">
-            {formatMoney(sumSsnitEr, currency)}
-          </div>
-        </div>
-        <div className="border border-slate-400 bg-slate-50 px-2.5 py-2">
-          <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-600">
-            Total SSNIT (18.5%)
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-extrabold tabular-nums text-slate-950">
-            {formatMoney(sumSsnitTotal, currency)}
-          </div>
-        </div>
-        <div className="border border-slate-400 bg-slate-50 px-2.5 py-2">
-          <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-600">
-            GRA PAYE Tax
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-extrabold tabular-nums text-slate-950">
-            {formatMoney(sumPaye, currency)}
-          </div>
-        </div>
-        <div className="border border-slate-400 bg-slate-50 px-2.5 py-2">
-          <div className="text-[9.5px] font-bold uppercase tracking-wider text-slate-600">
-            Staff Savings
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-extrabold tabular-nums text-slate-950">
-            {formatMoney(sumSavings, currency)}
-          </div>
-        </div>
-        <div className="border-2 border-slate-900 bg-emerald-50 px-2.5 py-2">
-          <div className="text-[9.5px] font-extrabold uppercase tracking-wider text-emerald-900">
-            Total Net Pay
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-black tabular-nums text-emerald-950">
-            {formatMoney(sumNet, currency)}
-          </div>
-        </div>
-      </div>
-
-      {/* Main CAGD-Style Payroll Register Table */}
-      <div className="overflow-x-auto border border-slate-900">
-        <table className="w-full border-collapse text-[11px]">
-          <thead>
-            <tr className="bg-slate-200 text-[9.5px] font-extrabold uppercase tracking-wide text-slate-900">
-              <th className="border border-slate-600 px-1.5 py-2 text-center w-8">S/N</th>
-              <th className="border border-slate-600 px-2 py-2 text-left min-w-[165px]">
-                Staff ID / Full Name / Grade
-              </th>
-              <th className="border border-slate-600 px-1.5 py-2 text-left whitespace-nowrap">
-                SSNIT No.
-              </th>
-              <th className="border border-slate-600 px-1.5 py-2 text-right whitespace-nowrap">
-                Basic Pay
-              </th>
-              <th className="border border-slate-600 px-1.5 py-2 text-right whitespace-nowrap">
-                Allowances
-              </th>
-              <th className="border border-slate-600 px-1.5 py-2 text-right whitespace-nowrap bg-slate-300/70">
-                Gross Pay
-              </th>
-              <th className="border border-slate-600 px-1.5 py-2 text-right whitespace-nowrap">
-                SSNIT Emp
-                <span className="block text-[8.5px] font-semibold">(5.5%)</span>
-              </th>
-              <th className="border border-slate-600 px-1.5 py-2 text-right whitespace-nowrap">
-                GRA PAYE
-                <span className="block text-[8.5px] font-semibold">(Tax)</span>
-              </th>
-              <th className="border border-slate-600 px-1.5 py-2 text-right whitespace-nowrap">
-                Staff
-                <span className="block text-[8.5px] font-semibold">Savings</span>
-              </th>
-              <th className="border border-slate-600 px-1.5 py-2 text-right whitespace-nowrap">
-                Other
-                <span className="block text-[8.5px] font-semibold">Ded.</span>
-              </th>
-              <th className="border border-slate-600 px-1.5 py-2 text-right whitespace-nowrap bg-slate-300/70">
-                Total
-                <span className="block text-[8.5px] font-semibold">Ded.</span>
-              </th>
-              <th className="border border-slate-600 px-2 py-2 text-right whitespace-nowrap bg-emerald-100 text-emerald-950">
-                Net Pay
-                <span className="block text-[8.5px] font-bold">({currency})</span>
-              </th>
-              <th className="border border-slate-600 px-1.5 py-2 text-right whitespace-nowrap">
-                SSNIT Er
-                <span className="block text-[8.5px] font-semibold">(13.0%)</span>
-              </th>
-              <th className="border border-slate-600 px-2 py-2 text-left min-w-[120px]">
-                Payout Account / Mode
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r, i) => (
-              <tr key={r.employeeId} className={i % 2 === 1 ? 'bg-slate-50/90' : 'bg-white'}>
-                <td className="border border-slate-400 px-1.5 py-1.5 text-center font-mono text-[10px]">
-                  {r.sn}
-                </td>
-                <td className="border border-slate-400 px-2 py-1.5">
-                  <div className="font-bold uppercase leading-tight text-slate-950">
-                    {r.fullName}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-[9.5px] text-slate-600">
-                    <span className="font-mono font-semibold text-slate-800">{r.staffNumber}</span>
-                    <span>·</span>
-                    <span>{r.jobTitle}</span>
-                    {r.onProbation && (
-                      <span className="border border-amber-700 bg-amber-100 px-1 text-[8.5px] font-bold uppercase text-amber-900">
-                        Probation
-                      </span>
-                    )}
-                  </div>
-                </td>
-                <td className="border border-slate-400 px-1.5 py-1.5 font-mono text-[10px] text-slate-700 whitespace-nowrap">
-                  {r.onProbation ? (
-                    <span className="font-semibold text-amber-800">EXEMPT</span>
-                  ) : (
-                    r.ssnitNumber
-                  )}
-                </td>
-                <td className="border border-slate-400 px-1.5 py-1.5 text-right font-mono tabular-nums">
-                  {r.basicSalary.toFixed(2)}
-                </td>
-                <td className="border border-slate-400 px-1.5 py-1.5 text-right font-mono tabular-nums">
-                  {r.allowances.toFixed(2)}
-                </td>
-                <td className="border border-slate-400 bg-slate-100/80 px-1.5 py-1.5 text-right font-mono font-semibold tabular-nums">
-                  {r.gross.toFixed(2)}
-                </td>
-                <td className="border border-slate-400 px-1.5 py-1.5 text-right font-mono tabular-nums">
-                  {r.onProbation ? (
-                    <span className="text-[9.5px] text-slate-500">0.00*</span>
-                  ) : (
-                    r.ssnitEmp.toFixed(2)
-                  )}
-                </td>
-                <td className="border border-slate-400 px-1.5 py-1.5 text-right font-mono tabular-nums">
-                  {r.paye.toFixed(2)}
-                </td>
-                <td className="border border-slate-400 px-1.5 py-1.5 text-right font-mono tabular-nums">
-                  {r.savings.toFixed(2)}
-                </td>
-                <td className="border border-slate-400 px-1.5 py-1.5 text-right font-mono tabular-nums">
-                  {r.otherDed.toFixed(2)}
-                </td>
-                <td className="border border-slate-400 bg-slate-100/80 px-1.5 py-1.5 text-right font-mono font-semibold tabular-nums">
-                  {r.totalDed.toFixed(2)}
-                </td>
-                <td className="border border-slate-400 bg-emerald-50/70 px-2 py-1.5 text-right font-mono font-extrabold tabular-nums text-emerald-950">
-                  {r.netPay.toFixed(2)}
-                </td>
-                <td className="border border-slate-400 px-1.5 py-1.5 text-right font-mono tabular-nums">
-                  {r.onProbation ? (
-                    <span className="text-[9.5px] text-slate-500">0.00*</span>
-                  ) : (
-                    r.ssnitEr.toFixed(2)
-                  )}
-                </td>
-                <td className="border border-slate-400 px-2 py-1.5 text-[9.5px] text-slate-700">
-                  <span className="font-semibold uppercase text-slate-900">
-                    {r.payoutMethod === 'bank' ? 'BANK' : 'MOMO'}:
-                  </span>{' '}
-                  <span className="font-mono">{r.payoutAccount}</span>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr className="bg-slate-900 font-mono text-[10.5px] font-extrabold text-white">
-              <td colSpan={3} className="border border-slate-900 px-2 py-2 uppercase tracking-wider">
-                Grand Total ({rows.length} Staff)
-              </td>
-              <td className="border border-slate-700 px-1.5 py-2 text-right tabular-nums">
-                {sumBasic.toFixed(2)}
-              </td>
-              <td className="border border-slate-700 px-1.5 py-2 text-right tabular-nums">
-                {sumAllow.toFixed(2)}
-              </td>
-              <td className="border border-slate-700 px-1.5 py-2 text-right tabular-nums">
-                {sumGross.toFixed(2)}
-              </td>
-              <td className="border border-slate-700 px-1.5 py-2 text-right tabular-nums">
-                {sumSsnitEmp.toFixed(2)}
-              </td>
-              <td className="border border-slate-700 px-1.5 py-2 text-right tabular-nums">
-                {sumPaye.toFixed(2)}
-              </td>
-              <td className="border border-slate-700 px-1.5 py-2 text-right tabular-nums">
-                {sumSavings.toFixed(2)}
-              </td>
-              <td className="border border-slate-700 px-1.5 py-2 text-right tabular-nums">
-                {sumOtherDed.toFixed(2)}
-              </td>
-              <td className="border border-slate-700 px-1.5 py-2 text-right tabular-nums">
-                {sumTotalDed.toFixed(2)}
-              </td>
-              <td className="border border-slate-700 bg-emerald-800 px-2 py-2 text-right tabular-nums text-white">
-                {sumNet.toFixed(2)}
-              </td>
-              <td className="border border-slate-700 px-1.5 py-2 text-right tabular-nums">
-                {sumSsnitEr.toFixed(2)}
-              </td>
-              <td className="border border-slate-900 px-2 py-2 text-[9px] font-normal text-slate-300">
-                * Probation = SSNIT Exempt
-              </td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
-
-      {/* Amount in Words Strip */}
-      <div className="border border-slate-700 bg-slate-50 px-3 py-2 text-[10.5px]">
-        <span className="font-extrabold uppercase tracking-wider text-slate-700">
-          Net Amount Payable in Words:{' '}
-        </span>
-        <span className="font-mono font-bold text-slate-950">
-          {numberToWordsGhana(sumNet, currency)}
-        </span>
-      </div>
-
-      {/* Statutory & Employer Cost Reconciliation (3 Boxes) */}
-      <div className="cagd-page-break-avoid grid grid-cols-1 gap-3 md:grid-cols-3 text-[10.5px]">
-        {/* GRA PAYE */}
-        <div className="border border-slate-600">
-          <div className="border-b border-slate-600 bg-slate-100 px-2.5 py-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-900">
-            A. GRA PAYE Tax Summary
-          </div>
-          <dl className="divide-y divide-slate-200 px-2.5 py-1 font-mono">
-            <div className="flex justify-between py-1">
-              <dt className="text-slate-600">PAYE Withheld:</dt>
-              <dd className="font-bold">{formatMoney(sumPaye, currency)}</dd>
-            </div>
-            <div className="flex justify-between py-1">
-              <dt className="text-slate-600">Amount Remitted:</dt>
-              <dd className="font-bold text-emerald-800">{formatMoney(payePaid, currency)}</dd>
-            </div>
-            <div className="flex justify-between py-1">
-              <dt className="text-slate-600">Balance Due (15th):</dt>
-              <dd className="font-bold">{formatMoney(payeBal, currency)}</dd>
-            </div>
-            <div className="flex justify-between py-1 text-[9.5px]">
-              <dt className="text-slate-600">Status / Ref:</dt>
-              <dd className="font-bold uppercase">
-                {sumPaye <= 0
-                  ? 'NIL'
-                  : run.payeStatus === 'paid'
-                    ? `PAID · ${run.payePaymentRef || ''}`
-                    : run.payeStatus === 'partial'
-                      ? 'PARTIAL'
-                      : 'UNPAID'}
-              </dd>
-            </div>
-          </dl>
-        </div>
-
-        {/* SSNIT */}
-        <div className="border border-slate-600">
-          <div className="border-b border-slate-600 bg-slate-100 px-2.5 py-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-900">
-            B. SSNIT Statutory Summary (18.5%)
-          </div>
-          <dl className="divide-y divide-slate-200 px-2.5 py-1 font-mono">
-            <div className="flex justify-between py-1">
-              <dt className="text-slate-600">Emp (5.5%) + Er (13%):</dt>
-              <dd className="font-bold">{formatMoney(sumSsnitTotal, currency)}</dd>
-            </div>
-            <div className="flex justify-between py-1 text-[9.5px]">
-              <dt className="text-slate-600">Tier 1 (13.5%) / Tier 2 (5%):</dt>
-              <dd>
-                {tier1Ssnit.toFixed(2)} / {tier2Trustee.toFixed(2)}
-              </dd>
-            </div>
-            <div className="flex justify-between py-1">
-              <dt className="text-slate-600">Balance Due (14th):</dt>
-              <dd className="font-bold">{formatMoney(ssnitBal, currency)}</dd>
-            </div>
-            <div className="flex justify-between py-1 text-[9.5px]">
-              <dt className="text-slate-600">Status / Ref:</dt>
-              <dd className="font-bold uppercase">
-                {sumSsnitTotal <= 0
-                  ? 'NIL'
-                  : run.ssnitStatus === 'paid'
-                    ? `PAID · ${run.ssnitPaymentRef || ''}`
-                    : 'PENDING CEO'}
-              </dd>
-            </div>
-          </dl>
-        </div>
-
-        {/* Total Employer Cost */}
-        <div className="border border-slate-600">
-          <div className="border-b border-slate-600 bg-slate-100 px-2.5 py-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-900">
-            C. Total Payroll Cost Reconciliation
-          </div>
-          <dl className="divide-y divide-slate-200 px-2.5 py-1 font-mono">
-            <div className="flex justify-between py-1">
-              <dt className="text-slate-600">Total Gross Pay:</dt>
-              <dd className="font-bold">{formatMoney(sumGross, currency)}</dd>
-            </div>
-            <div className="flex justify-between py-1">
-              <dt className="text-slate-600">Add Employer SSNIT (13%):</dt>
-              <dd className="font-bold">{formatMoney(sumSsnitEr, currency)}</dd>
-            </div>
-            <div className="flex justify-between py-1">
-              <dt className="text-slate-600">Staff Savings Held:</dt>
-              <dd className="font-bold">{formatMoney(sumSavings, currency)}</dd>
-            </div>
-            <div className="flex justify-between py-1 bg-slate-100 px-1 -mx-1">
-              <dt className="font-extrabold text-slate-900">Total Employer Cost:</dt>
-              <dd className="font-extrabold text-slate-950">
-                {formatMoney(totalEmployerCost, currency)}
-              </dd>
-            </div>
-          </dl>
-        </div>
-      </div>
-
-      {/* Certification Statement */}
-      <p className="text-[9.5px] leading-relaxed text-slate-700 border-t border-slate-300 pt-2">
-        <span className="font-bold uppercase text-slate-900">Certification:</span> I certify that
-        the salaries, allowances, statutory deductions (SSNIT &amp; GRA PAYE), and staff savings
-        listed on this Master Payroll Schedule for <span className="font-semibold">{run.monthLabel}</span>{' '}
-        are correct, duly authorized, and payable only to bona fide employees of{' '}
-        <span className="font-semibold">{companyName}</span>. Employees marked{' '}
-        <span className="font-semibold">PROBATION</span> are exempt from SSNIT contributions (5.5%
-        and 13%) while retaining staff savings deductions.
-      </p>
-
-      {/* Official CAGD-Style Authorization & Signature Grid */}
-      <div className="cagd-page-break-avoid grid grid-cols-2 gap-4 pt-3 lg:grid-cols-4 text-[10px]">
-        <div className="border border-slate-400 p-2.5 space-y-6">
-          <div className="text-[9px] font-extrabold uppercase tracking-wider text-slate-700">
-            1. Prepared By (HR / Payroll)
-          </div>
-          <div className="border-t border-dashed border-slate-500 pt-1 space-y-0.5 text-[9.5px] text-slate-600">
-            <div>Name / Sign: ________________</div>
-            <div>Date: {run.runDate}</div>
-          </div>
-        </div>
-        <div className="border border-slate-400 p-2.5 space-y-6">
-          <div className="text-[9px] font-extrabold uppercase tracking-wider text-slate-700">
-            2. Checked By (Accounts)
-          </div>
-          <div className="border-t border-dashed border-slate-500 pt-1 space-y-0.5 text-[9.5px] text-slate-600">
-            <div>Name / Sign: ________________</div>
-            <div>Date: ____ / ____ / 20____</div>
-          </div>
-        </div>
-        <div className="border border-slate-400 p-2.5 space-y-6">
-          <div className="text-[9px] font-extrabold uppercase tracking-wider text-slate-700">
-            3. Internal Audit / Control
-          </div>
-          <div className="border-t border-dashed border-slate-500 pt-1 space-y-0.5 text-[9.5px] text-slate-600">
-            <div>Name / Sign: ________________</div>
-            <div>Date: ____ / ____ / 20____</div>
-          </div>
-        </div>
-        <div className="border border-slate-900 bg-slate-50 p-2.5 space-y-6">
-          <div className="text-[9px] font-extrabold uppercase tracking-wider text-slate-900">
-            4. Approved By (CEO / MD)
-          </div>
-          <div className="border-t border-dashed border-slate-600 pt-1 space-y-0.5 text-[9.5px] text-slate-700">
+          {/* Quiet Statutory & Net-in-Words Line */}
+          <div className="cagd-page-break-avoid flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 text-[10.5px] text-[#475569]">
             <div>
-              {run.paidBy ? `Authorized: ${run.paidBy}` : 'Name / Sign: ________________'}
+              <span className="font-semibold text-[#1E2F42]">Net Payable in Words:</span>{' '}
+              <span className="font-medium text-[#0F172A]">
+                {numberToWordsGhana(sumNet, currency)}
+              </span>
             </div>
-            <div>Date: {run.paidDate || '____ / ____ / 20____'}</div>
+            <div className="font-mono text-[10px] tabular-nums">
+              SSNIT 18.5%: {formatMoney(sumSsnitTotal, currency)} (T1 {tier1Ssnit.toFixed(2)} / T2{' '}
+              {tier2Trustee.toFixed(2)}) · Total Cost: {formatMoney(totalEmployerCost, currency)}
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Document Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-300 pt-2 text-[9px] font-mono text-slate-500">
-        <span>
-          {companyName} · OFFICIAL PAYROLL VOUCHER ({voucherNo})
-        </span>
-        <span>
-          PRINTED: {new Date().toLocaleDateString('en-GH', { year: 'numeric', month: 'short', day: 'numeric' })} · CONFIDENTIAL
-        </span>
+        {/* Bottom Signature Lines (Matching Template Clean Underline Style) */}
+        <div className="cagd-page-break-avoid relative z-10 mt-10 space-y-4">
+          <div className="grid grid-cols-3 gap-10 text-[10.5px] text-[#475569]">
+            <div>
+              <div className="h-7 border-b border-[#94A3B8]" />
+              <div className="mt-1.5 font-medium text-[#334155]">
+                Prepared By (Payroll Clerk / Accountant)
+              </div>
+              <div className="text-[9.5px] text-[#64748B]">Date: {run.runDate}</div>
+            </div>
+            <div>
+              <div className="h-7 border-b border-[#94A3B8]" />
+              <div className="mt-1.5 font-medium text-[#334155]">
+                Checked By (Finance / Internal Audit)
+              </div>
+              <div className="text-[9.5px] text-[#64748B]">Date: ____ / ____ / 20____</div>
+            </div>
+            <div>
+              <div className="flex h-7 items-end border-b border-[#94A3B8] pb-1 text-[10px] font-medium text-[#1E2F42]">
+                {run.paidBy ? run.paidBy : ''}
+              </div>
+              <div className="mt-1.5 font-medium text-[#334155]">
+                Approved By (CEO / Managing Director)
+              </div>
+              <div className="text-[9.5px] text-[#64748B]">
+                Date: {run.paidDate || '____ / ____ / 20____'}
+              </div>
+            </div>
+          </div>
+
+          {contactLine && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-2 text-[9.5px] text-[#64748B]">
+              <span>{contactLine}</span>
+              <span className="font-mono">
+                {voucherNo} · {run.monthLabel}
+              </span>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

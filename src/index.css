@@ -408,17 +408,30 @@
   }
   body {
     background: #ffffff !important;
-    color: #000000 !important;
+    color: #1e2f42 !important;
+    margin: 0 !important;
+    padding: 0 !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
+  .business-main {
+    padding: 0 !important;
+    margin: 0 !important;
+  }
   .cagd-payroll-sheet {
-    border: 1.5px solid #111827 !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 192mm !important;
+    border: none !important;
     box-shadow: none !important;
     border-radius: 0 !important;
     background: #ffffff !important;
-    color: #111827 !important;
-    padding: 12px !important;
+    color: #1e2f42 !important;
+    padding: 4mm 6mm !important;
+    margin: 0 !important;
+  }
+  .cagd-payroll-sheet thead {
+    display: table-header-group;
   }
   .cagd-payroll-sheet table {
     font-size: 9px !important;
@@ -426,7 +439,7 @@
   }
   .cagd-payroll-sheet th,
   .cagd-payroll-sheet td {
-    padding: 4px 5px !important;
+    padding: 5px 6px !important;
   }
   .cagd-page-break-avoid {
     break-inside: avoid !important;
@@ -434,6 +447,6 @@
   }
   @page {
     size: A4 landscape;
-    margin: 8mm;
+    margin: 7mm;
   }
 }

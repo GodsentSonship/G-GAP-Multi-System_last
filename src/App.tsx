@@ -17,6 +17,7 @@ import {
   ApprenticeshipDocPage,
   PublicOfferPage,
   PublicQrPayPage,
+  PublicQuotationPage,
   PublicReceiptPage,
   PublicReviewPage,
 } from './components/PublicExtras';
@@ -222,6 +223,10 @@ function AppRouter() {
   if (path.startsWith('/offer/')) {
     const token = path.replace('/offer/', '');
     return <PublicOfferPage token={token} />;
+  }
+  if (path.startsWith('/quote/') || path.startsWith('/quotation/')) {
+    const quoteId = path.split('/')[2] || '';
+    return <PublicQuotationPage quoteId={quoteId} />;
   }
 
   // Auth Routes

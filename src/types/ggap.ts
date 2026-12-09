@@ -353,7 +353,11 @@ export interface Quotation {
   covidAmount?: number;
   vatAmount?: number;
   total: number;
-  status: 'draft' | 'sent' | 'accepted' | 'converted';
+  status: 'draft' | 'sent' | 'accepted' | 'declined' | 'converted';
+  respondedAt?: string;
+  customerResponseNote?: string;
+  smsSentAt?: string;
+  whatsappSentAt?: string;
   notes: string;
 }
 
