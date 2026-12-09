@@ -1216,9 +1216,37 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ businessId }),
     }),
+  generateClockTimerToken: (businessId: string) =>
+    request<{ token: string; business: Business }>(
+      `/api/workspace/businesses/${encodeURIComponent(businessId)}/clock-timer/token`,
+      { method: 'POST' }
+    ),
   recordAttendance: (body: Record<string, unknown>) =>
     request<AttendanceRecord>('/api/workspace/hr/attendance', {
       method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  punchAttendance: (body: {
+    businessId: string;
+    employeeId?: string;
+    staffNumber?: string;
+    clockPin?: string;
+    event?: 'in' | 'out' | 'auto';
+    date?: string;
+    time?: string;
+    deviceId?: string;
+    notes?: string;
+  }) =>
+    request<{ ok: boolean; action: 'clock_in' | 'clock_out' | 'already_clocked_in'; record: AttendanceRecord }>(
+      '/api/workspace/hr/attendance/punch',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  updateAttendance: (id: string, body: Record<string, unknown>) =>
+    request<AttendanceRecord>(`/api/workspace/hr/attendance/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify(body),
     }),
   createLeaveRequest: (body: Record<string, unknown>) =>

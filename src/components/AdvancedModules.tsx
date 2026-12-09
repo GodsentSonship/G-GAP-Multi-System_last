@@ -19,8 +19,10 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
+import { computeEmployeeAttendanceForPeriod } from '../lib/attendance';
 import { exportCsv, formatDate, formatDateTime, formatMoney } from '../lib/format';
 import { readOutbox, removeOutboxItem, writeOutbox, type OutboxItem } from '../lib/outbox';
+import { ClockTimerSettingsPanel } from './ClockTimerSettingsPanel';
 
 export function LiquidityPage() {
   const { workspace, activeBusiness, navigate } = useApp();
@@ -672,16 +674,20 @@ export function JournalPage() {
 }
 
 export function HrCentrePage() {
-  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
+  const canManageClock = Boolean(
+    user && ['ceo', 'business_manager', 'hr_manager'].includes(user.role)
+  );
   const employees = (workspace?.employees || []).filter((e) => e.businessId === bizId);
   const attendance = (workspace?.attendanceRecords || []).filter((a) => a.businessId === bizId);
   const leaveRequests = (workspace?.leaveRequests || []).filter((l) => l.businessId === bizId);
   const letters = (workspace?.hrLetters || []).filter((l) => l.businessId === bizId);
   const resignations = (workspace?.resignations || []).filter((r) => r.businessId === bizId);
 
-  const [tab, setTab] = useState<'attendance' | 'leave' | 'letters' | 'resignations'>('attendance');
-  const [attForm, setAttForm] = useState({ employeeId: employees[0]?.id || '', checkIn: '08:00', checkOut: '17:00', status: 'present' });
+  const [tab, setTab] = useState<'attendance' | 'clock_setup' | 'leave' | 'letters' | 'resignations'>('attendance');
+  const [attForm, setAttForm] = useState({ employeeId: employees[0]?.id || '', checkIn: '08:00', checkOut: '', status: 'auto' });
+  const [punchBusy, setPunchBusy] = useState(false);
   const [leaveForm, setLeaveForm] = useState({ employeeId: employees[0]?.id || '', leaveType: 'Annual', startDate: '', endDate: '', reason: '' });
   const [letterForm, setLetterForm] = useState({
     letterType: 'offer',
@@ -704,12 +710,70 @@ export function HrCentrePage() {
     ? resForm.employeeId
     : employees[0]?.id || '';
 
+  const currentMonthStr = new Date().toISOString().slice(0, 7);
+  const monthlyStaffSummary = useMemo(
+    () =>
+      employees
+        .filter((emp) => emp.status === 'active')
+        .map((emp) => ({
+          employee: emp,
+          summary: computeEmployeeAttendanceForPeriod(
+            attendance,
+            bizId,
+            emp.id,
+            currentMonthStr
+          ),
+        })),
+    [employees, attendance, bizId, currentMonthStr]
+  );
+
   async function submitAttendance(e: React.FormEvent) {
     e.preventDefault();
+    if (!resolvedAttEmpId) {
+      toast('Select an employee first.', 'error');
+      return;
+    }
     try {
       await api.recordAttendance({ businessId: bizId, ...attForm, employeeId: resolvedAttEmpId });
       await refreshWorkspace();
       toast('Attendance logged.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleLivePunch(event: 'in' | 'out' | 'auto') {
+    if (!resolvedAttEmpId) {
+      toast('Select an employee first.', 'error');
+      return;
+    }
+    setPunchBusy(true);
+    try {
+      const res = await api.punchAttendance({
+        businessId: bizId,
+        employeeId: resolvedAttEmpId,
+        event,
+        deviceId: activeBusiness?.clockTimerSettings?.deviceName || 'HR Attendance Desk',
+      });
+      await refreshWorkspace();
+      const timeText = res.action === 'clock_out' ? res.record.checkOut : res.record.checkIn;
+      toast(
+        `${res.record.employeeName}: ${res.action.replace(/_/g, ' ')} at ${timeText || 'now'} (${res.record.status.toUpperCase()})`
+      );
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setPunchBusy(false);
+    }
+  }
+
+  async function handleClockOutRecord(recordId: string) {
+    const now = new Date();
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    try {
+      await api.updateAttendance(recordId, { checkOut: hhmm });
+      await refreshWorkspace();
+      toast(`Clocked out at ${hhmm}.`);
     } catch (err) {
       toast((err as Error).message, 'error');
     }
@@ -780,6 +844,7 @@ export function HrCentrePage() {
       <div className="flex gap-1 overflow-x-auto border-b border-border">
         {[
           { id: 'attendance', label: `Attendance (${attendance.length})` },
+          ...(canManageClock ? [{ id: 'clock_setup', label: 'Time Clock Setup' }] : []),
           { id: 'leave', label: `Leave Requests (${leaveRequests.length})` },
           { id: 'letters', label: `Letters & Offers (${letters.length})` },
           { id: 'resignations', label: `Resignations (${resignations.length})` },
@@ -799,47 +864,138 @@ export function HrCentrePage() {
 
       {tab === 'attendance' && (
         <div className="space-y-5">
-          <form onSubmit={submitAttendance} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-5 items-end">
-            <label className="block space-y-1 text-xs font-medium sm:col-span-2">
-              <span>Employee</span>
-              <select
-                value={resolvedAttEmpId}
-                onChange={(e) => setAttForm({ ...attForm, employeeId: e.target.value })}
-                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+          {/* Clock Timer Link Summary Bar */}
+          <div className="rounded-xl border border-border bg-card p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 text-xs">
+              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+                <Clock className="size-4" />
+              </div>
+              <div>
+                <div className="font-semibold text-foreground">
+                  {activeBusiness?.clockTimerSettings?.enabled
+                    ? `Clock Timer Linked · ${activeBusiness.clockTimerSettings.deviceName || 'Office Clock'}`
+                    : 'Clock Timer Link Not Enabled'}
+                </div>
+                <div className="text-muted-foreground">
+                  Start time {activeBusiness?.clockTimerSettings?.workStartTime || '08:00'} (+
+                  {activeBusiness?.clockTimerSettings?.graceMinutes ?? 15}m grace)
+                  {activeBusiness?.clockTimerSettings?.lastSyncAt
+                    ? ` · Last punch: ${formatDateTime(activeBusiness.clockTimerSettings.lastSyncAt)}`
+                    : ''}
+                </div>
+              </div>
+            </div>
+            {canManageClock && (
+              <button
+                type="button"
+                onClick={() => setTab('clock_setup')}
+                className="inline-flex h-8 items-center rounded-md border border-border px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
               >
-                {employees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.fullName}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block space-y-1 text-xs font-medium">
-              <span>Check-in</span>
-              <input
-                type="time"
-                value={attForm.checkIn}
-                onChange={(e) => setAttForm({ ...attForm, checkIn: e.target.value })}
-                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-              />
-            </label>
-            <label className="block space-y-1 text-xs font-medium">
-              <span>Status</span>
-              <select
-                value={attForm.status}
-                onChange={(e) => setAttForm({ ...attForm, status: e.target.value })}
-                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                Configure Clock Timer
+              </button>
+            )}
+          </div>
+
+          <form onSubmit={submitAttendance} className="rounded-xl border border-border bg-card p-4 space-y-3">
+            <div className="grid gap-3 sm:grid-cols-5 items-end">
+              <label className="block space-y-1 text-xs font-medium sm:col-span-2">
+                <span>Employee</span>
+                <select
+                  value={resolvedAttEmpId}
+                  onChange={(e) => setAttForm({ ...attForm, employeeId: e.target.value })}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.fullName} ({emp.clockPin || emp.staffNumber})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block space-y-1 text-xs font-medium">
+                <span>Check-in</span>
+                <input
+                  type="time"
+                  value={attForm.checkIn}
+                  onChange={(e) => setAttForm({ ...attForm, checkIn: e.target.value })}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono"
+                />
+              </label>
+              <label className="block space-y-1 text-xs font-medium">
+                <span>Status</span>
+                <select
+                  value={attForm.status}
+                  onChange={(e) => setAttForm({ ...attForm, status: e.target.value })}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="auto">Auto (Clock Rule)</option>
+                  <option value="present">Present</option>
+                  <option value="late">Late</option>
+                  <option value="absent">Absent</option>
+                  <option value="on_leave">On Leave</option>
+                </select>
+              </label>
+              <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
+                Log time
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+              <span className="text-xs text-muted-foreground mr-1">Live Clock Punch:</span>
+              <button
+                type="button"
+                disabled={punchBusy || !resolvedAttEmpId}
+                onClick={() => void handleLivePunch('auto')}
+                className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
-                <option value="present">Present</option>
-                <option value="late">Late</option>
-                <option value="absent">Absent</option>
-                <option value="on_leave">On Leave</option>
-              </select>
-            </label>
-            <button type="submit" className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer">
-              Clock staff
-            </button>
+                <Clock className="size-3" />
+                Auto Thumb Punch (In / Out)
+              </button>
+              <button
+                type="button"
+                disabled={punchBusy || !resolvedAttEmpId}
+                onClick={() => void handleLivePunch('in')}
+                className="inline-flex h-8 items-center gap-1 rounded-md bg-emerald-700 px-3 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+              >
+                Clock In Now
+              </button>
+              <button
+                type="button"
+                disabled={punchBusy || !resolvedAttEmpId}
+                onClick={() => void handleLivePunch('out')}
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-50 cursor-pointer"
+              >
+                Clock Out Now
+              </button>
+            </div>
           </form>
+
+          {monthlyStaffSummary.length > 0 && (
+            <div className="rounded-xl border border-border bg-card p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  This Month Attendance Totals ({currentMonthStr}) · Synced to Payslips
+                </h2>
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+                {monthlyStaffSummary.map(({ employee: emp, summary }) => (
+                  <div key={emp.id} className="rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs">
+                    <div className="font-semibold truncate text-foreground">{emp.fullName}</div>
+                    <div className="mt-1 flex items-center justify-between text-muted-foreground tabular-nums">
+                      <span>
+                        Worked: <strong className="text-foreground">{summary.daysWorked}d</strong>
+                      </span>
+                      <span>
+                        Late:{' '}
+                        <strong className={summary.daysLate > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-foreground'}>
+                          {summary.daysLate}d
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="rounded-xl border border-border bg-card overflow-x-auto">
             <table className="w-full text-sm">
@@ -847,9 +1003,12 @@ export function HrCentrePage() {
                 <tr>
                   <th className="px-4 py-3 text-left">Date</th>
                   <th className="px-4 py-3 text-left">Employee</th>
-                  <th className="px-4 py-3 text-left">Check-in</th>
-                  <th className="px-4 py-3 text-left">Check-out</th>
+                  <th className="px-4 py-3 text-left">Time In</th>
+                  <th className="px-4 py-3 text-left">Time Out</th>
+                  <th className="px-4 py-3 text-left">Hours</th>
+                  <th className="px-4 py-3 text-left">Source</th>
                   <th className="px-4 py-3 text-left">Status</th>
+                  <th className="px-4 py-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -859,13 +1018,56 @@ export function HrCentrePage() {
                     <td className="px-4 py-3 font-medium">{a.employeeName}</td>
                     <td className="px-4 py-3 font-mono text-xs">{a.checkIn}</td>
                     <td className="px-4 py-3 font-mono text-xs">{a.checkOut || '—'}</td>
-                    <td className="px-4 py-3 capitalize font-medium text-primary">{a.status.replace('_', ' ')}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
+                      {a.hoursWorked !== undefined ? `${a.hoursWorked}h` : '—'}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-muted-foreground">
+                      {a.source === 'clock_timer'
+                        ? a.deviceId || 'Clock Timer'
+                        : a.source === 'kiosk'
+                        ? 'Kiosk'
+                        : 'Manual'}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`capitalize font-medium ${
+                          a.status === 'late'
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : a.status === 'absent'
+                            ? 'text-destructive'
+                            : 'text-primary'
+                        }`}
+                      >
+                        {a.status.replace('_', ' ')}
+                        {a.status === 'late' && a.minutesLate ? ` (${a.minutesLate}m)` : ''}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {!a.checkOut && (a.status === 'present' || a.status === 'late') ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleClockOutRecord(a.id)}
+                          className="rounded border border-border px-2.5 py-1 text-xs font-medium hover:bg-secondary cursor-pointer"
+                        >
+                          Clock out
+                        </button>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         </div>
+      )}
+
+      {tab === 'clock_setup' && canManageClock && activeBusiness && (
+        <ClockTimerSettingsPanel
+          business={activeBusiness}
+          employees={employees.filter((e) => e.status === 'active')}
+        />
       )}
 
       {tab === 'leave' && (

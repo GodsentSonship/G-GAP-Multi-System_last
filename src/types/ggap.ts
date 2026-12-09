@@ -114,6 +114,21 @@ export interface BusinessPaymentSettings {
   counterQrToken?: string;
 }
 
+export interface BusinessClockTimerSettings {
+  enabled: boolean;
+  provider: 'zkteco' | 'hikvision' | 'rfid' | 'webhook' | 'kiosk';
+  deviceName: string;
+  deviceUrl?: string;
+  workStartTime: string; // HH:mm e.g. '08:00'
+  workEndTime: string; // HH:mm e.g. '17:00'
+  graceMinutes: number;
+  webhookTokenHash?: string;
+  hasWebhookToken?: boolean;
+  webhookTokenMasked?: string;
+  lastSyncAt?: string;
+  lastEventDetail?: string;
+}
+
 export interface Business {
   id: string;
   name: string;
@@ -146,6 +161,7 @@ export interface Business {
   smsSettings?: BusinessSmsSettings;
   paymentSettings?: BusinessPaymentSettings;
   taxSettings?: BusinessTaxSettings;
+  clockTimerSettings?: BusinessClockTimerSettings;
   createdAt: string;
 }
 
@@ -628,6 +644,7 @@ export interface Employee {
   probationEndDate?: string;
   ssnitNumber?: string;
   tinNumber?: string;
+  clockPin?: string;
   ghanaCardNumber?: string;
   passportPhotoUrl?: string;
   dateOfBirth?: string;
@@ -769,6 +786,9 @@ export interface PayrollRun {
     loanDeduction?: number;
     otherDeductions?: number;
     netPay: number;
+    daysWorked?: number;
+    daysLate?: number;
+    daysAbsent?: number;
     earningsBreakdown?: Array<{
       label: string;
       amount: number;
@@ -1232,6 +1252,10 @@ export interface AttendanceRecord {
   checkIn: string;
   checkOut: string;
   status: 'present' | 'late' | 'absent' | 'on_leave';
+  source?: 'manual' | 'clock_timer' | 'kiosk';
+  deviceId?: string;
+  minutesLate?: number;
+  hoursWorked?: number;
   notes: string;
 }
 

@@ -25,6 +25,7 @@ import type { DatabaseState } from './server/store.ts';
 import type {
   AccountAuditFinding,
   ApprenticeshipFormVoucher,
+  AttendanceRecord,
   Business,
   Customer,
   DailyClosingBankReconciliation,
@@ -47,6 +48,7 @@ import type {
   UserAccount,
   UserRoleCode,
 } from './src/types/ggap.ts';
+import { computeEmployeeAttendanceForPeriod } from './src/lib/attendance.ts';
 
 function sanitizeRichHtml(raw: unknown): string {
   const str = String(raw || '').trim();
@@ -298,7 +300,8 @@ function resolveWorkspacePermission(
     (p === '/api/workspace/savings/withdrawals' ||
       p === '/api/workspace/staff-loans' ||
       p === '/api/workspace/hr/leave' ||
-      p === '/api/workspace/hr/resignations')
+      p === '/api/workspace/hr/resignations' ||
+      p === '/api/workspace/hr/attendance/punch')
   ) {
     return null;
   }
@@ -398,6 +401,7 @@ function resolveWorkspacePermission(
 
   // Business updates & deletion
   if (p.startsWith('/api/workspace/businesses') && m !== 'GET') {
+    if (p.endsWith('/clock-timer/token')) return 'settings';
     return m === 'POST' || m === 'DELETE' ? 'ceo_only' : 'settings';
   }
 
@@ -675,6 +679,24 @@ function sanitizeBusinessForClient(biz: Business): Business {
       invoicePaymentInstructions: '',
       qrAutoReceipt: true,
       counterQrToken: biz.id,
+    };
+  }
+  if (biz.clockTimerSettings) {
+    const { webhookTokenHash, ...restClock } = biz.clockTimerSettings;
+    cloned.clockTimerSettings = {
+      ...restClock,
+      hasWebhookToken: Boolean(webhookTokenHash && webhookTokenHash.trim().length > 0),
+    };
+  } else {
+    cloned.clockTimerSettings = {
+      enabled: false,
+      provider: 'zkteco',
+      deviceName: 'Main Entrance Clock Timer',
+      deviceUrl: '',
+      workStartTime: '08:00',
+      workEndTime: '17:00',
+      graceMinutes: 15,
+      hasWebhookToken: false,
     };
   }
   return cloned;
@@ -4549,9 +4571,72 @@ async function startServer() {
         ).trim(),
       };
     }
+    if (body.clockTimerSettings && typeof body.clockTimerSettings === 'object') {
+      const ct = body.clockTimerSettings as Record<string, unknown>;
+      const validProviders = ['zkteco', 'hikvision', 'rfid', 'webhook', 'kiosk'] as const;
+      const rawProv = String(ct.provider || biz.clockTimerSettings?.provider || 'zkteco');
+      const provider = validProviders.includes(rawProv as (typeof validProviders)[number])
+        ? (rawProv as (typeof validProviders)[number])
+        : 'zkteco';
+      const rawStart = String(ct.workStartTime || biz.clockTimerSettings?.workStartTime || '08:00').trim();
+      const rawEnd = String(ct.workEndTime || biz.clockTimerSettings?.workEndTime || '17:00').trim();
+      const workStartTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawStart) ? rawStart : '08:00';
+      const workEndTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawEnd) ? rawEnd : '17:00';
+      const rawGrace = Number(ct.graceMinutes ?? biz.clockTimerSettings?.graceMinutes ?? 15);
+      const graceMinutes = Number.isFinite(rawGrace) ? Math.min(180, Math.max(0, Math.round(rawGrace))) : 15;
+      biz.clockTimerSettings = {
+        enabled: Boolean(ct.enabled),
+        provider,
+        deviceName: String(ct.deviceName || biz.clockTimerSettings?.deviceName || 'Main Entrance Clock Timer').trim().slice(0, 100),
+        deviceUrl: sanitizeHttpUrl(ct.deviceUrl ?? biz.clockTimerSettings?.deviceUrl ?? ''),
+        workStartTime,
+        workEndTime,
+        graceMinutes,
+        webhookTokenHash: biz.clockTimerSettings?.webhookTokenHash,
+        webhookTokenMasked: biz.clockTimerSettings?.webhookTokenMasked,
+        hasWebhookToken: Boolean(biz.clockTimerSettings?.webhookTokenHash),
+        lastSyncAt: biz.clockTimerSettings?.lastSyncAt,
+        lastEventDetail: biz.clockTimerSettings?.lastEventDetail,
+      };
+    }
     appendAudit(db, user, 'updated business', biz.name, 'Updated configuration & settings');
     saveDb(db);
     res.json(sanitizeBusinessForClient(biz));
+  });
+
+  app.post('/api/workspace/businesses/:id/clock-timer/token', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (!['ceo', 'business_manager', 'hr_manager'].includes(user.role)) {
+      res.status(403).json({ error: 'Only administrators or HR managers can generate a clock timer API token.' });
+      return;
+    }
+    const biz = db.businesses.find((b) => b.id === req.params.id);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, user, biz.id, res)) return;
+    const rawToken = `ggap_clk_${crypto.randomBytes(24).toString('hex')}`;
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const masked = `${rawToken.slice(0, 13)}••••${rawToken.slice(-4)}`;
+    biz.clockTimerSettings = {
+      enabled: biz.clockTimerSettings?.enabled ?? true,
+      provider: biz.clockTimerSettings?.provider ?? 'zkteco',
+      deviceName: biz.clockTimerSettings?.deviceName ?? 'Main Entrance Clock Timer',
+      deviceUrl: biz.clockTimerSettings?.deviceUrl ?? '',
+      workStartTime: biz.clockTimerSettings?.workStartTime ?? '08:00',
+      workEndTime: biz.clockTimerSettings?.workEndTime ?? '17:00',
+      graceMinutes: biz.clockTimerSettings?.graceMinutes ?? 15,
+      webhookTokenHash: tokenHash,
+      webhookTokenMasked: masked,
+      hasWebhookToken: true,
+      lastSyncAt: biz.clockTimerSettings?.lastSyncAt,
+      lastEventDetail: biz.clockTimerSettings?.lastEventDetail,
+    };
+    appendAudit(db, user, 'generated clock timer token', biz.name, masked);
+    saveDb(db);
+    res.json({ token: rawToken, business: sanitizeBusinessForClient(biz) });
   });
 
   app.delete('/api/workspace/businesses/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -6084,9 +6169,19 @@ async function startServer() {
     }
     const qt = db.quotations[idx];
     if (!assertBusinessAccess(db, req.authUser!, qt.businessId, res)) return;
+    if ((qt.status === 'accepted' || qt.status === 'converted') && req.authUser!.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Only the CEO can delete a quotation after it has been accepted.',
+      });
+      return;
+    }
     db.quotations.splice(idx, 1);
-    appendAudit(db, req.authUser!, 'deleted quotation', qt.quoteNumber, qt.customerName);
+    appendAudit(db, req.authUser!, 'deleted quotation', qt.quoteNumber, `${qt.customerName} (${qt.status})`);
     saveDb(db);
+    broadcastWorkspaceEvent(db, qt.businessId, 'workspace:updated', {
+      reason: 'quotation_deleted',
+      quotationId: qt.id,
+    });
     res.json({ ok: true });
   });
 
@@ -7920,6 +8015,7 @@ async function startServer() {
       momoNumber: String(req.body.momoNumber || phone).trim(),
       bankName: String(req.body.bankName || '').trim(),
       bankAccount: String(req.body.bankAccount || '').trim(),
+      clockPin: String(req.body.clockPin || '').trim() || undefined,
       savingsDeduction: Math.max(0, Number(req.body.savingsDeduction || 0)),
       savingsBalance: Math.max(0, Number(req.body.savingsBalance || 0)),
       loanBalance: Math.max(0, Number(req.body.loanBalance || 0)),
@@ -8010,6 +8106,7 @@ async function startServer() {
     if (b.momoNumber !== undefined) emp.momoNumber = String(b.momoNumber).trim();
     if (b.bankName !== undefined) emp.bankName = String(b.bankName).trim();
     if (b.bankAccount !== undefined) emp.bankAccount = String(b.bankAccount).trim();
+    if (b.clockPin !== undefined) emp.clockPin = String(b.clockPin || '').trim() || undefined;
     if (b.status === 'active' || b.status === 'on_leave' || b.status === 'inactive') emp.status = b.status;
     appendAudit(db, req.authUser!, 'updated employee', emp.fullName, emp.jobTitle);
     saveDb(db);
@@ -8166,6 +8263,14 @@ async function startServer() {
         e.payoutMethod === 'bank'
           ? [e.bankName, e.bankAccount].filter(Boolean).join(' · ') || 'Bank'
           : [e.momoNetwork || 'MTN', e.momoNumber || e.phone].filter(Boolean).join(' · ');
+      const runDateStr = new Date().toISOString().slice(0, 10);
+      const attSummary = computeEmployeeAttendanceForPeriod(
+        db.attendanceRecords,
+        businessId,
+        e.id,
+        monthLabel,
+        runDateStr
+      );
       return {
         employeeId: e.id,
         fullName: e.fullName,
@@ -8185,6 +8290,9 @@ async function startServer() {
         loanDeduction,
         otherDeductions,
         netPay,
+        daysWorked: attSummary.daysWorked,
+        daysLate: attSummary.daysLate,
+        daysAbsent: attSummary.daysAbsent,
         earningsBreakdown,
         deductionsBreakdown,
       };
@@ -11933,24 +12041,620 @@ async function startServer() {
     });
   });
 
+  const parseClockMinutes = (hhmm: string, fallback = 8 * 60): number => {
+    const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(hhmm || '').trim());
+    if (!m) return fallback;
+    return Number(m[1]) * 60 + Number(m[2]);
+  };
+
+  const formatGhanaNow = (): { date: string; time: string } => {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Accra',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(new Date());
+      const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+      const yr = get('year');
+      const mo = get('month');
+      const dy = get('day');
+      const hr = get('hour') === '24' ? '00' : get('hour');
+      const mn = get('minute');
+      if (yr && mo && dy && hr && mn) {
+        return { date: `${yr}-${mo}-${dy}`, time: `${hr}:${mn}` };
+      }
+    } catch {
+      // fallback below
+    }
+    const iso = new Date().toISOString();
+    return { date: iso.slice(0, 10), time: iso.slice(11, 16) };
+  };
+
+  const resolvePunchDateTime = (rawTs?: unknown, rawDate?: unknown, rawTime?: unknown) => {
+    const tsStr = String(rawTs || '').trim();
+    if (tsStr) {
+      // Preserve naive local hardware timestamps such as "2026-12-09 08:04:12" without TZ shift
+      const naiveMatch = /^(\d{4}-\d{2}-\d{2})[T\s]([01]?\d|2[0-3]):([0-5]\d)(?::\d{2})?$/.exec(tsStr);
+      if (naiveMatch) {
+        return {
+          date: naiveMatch[1],
+          time: `${naiveMatch[2].padStart(2, '0')}:${naiveMatch[3]}`,
+        };
+      }
+      const parsed = new Date(tsStr);
+      if (!Number.isNaN(parsed.getTime())) {
+        try {
+          const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Africa/Accra',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          }).formatToParts(parsed);
+          const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+          const hr = get('hour') === '24' ? '00' : get('hour');
+          return {
+            date: `${get('year')}-${get('month')}-${get('day')}`,
+            time: `${hr}:${get('minute')}`,
+          };
+        } catch {
+          const iso = parsed.toISOString();
+          return { date: iso.slice(0, 10), time: iso.slice(11, 16) };
+        }
+      }
+    }
+    const nowGh = formatGhanaNow();
+    const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(String(rawDate || '').trim())
+      ? String(rawDate).trim()
+      : nowGh.date;
+    const rawTimeStr = String(rawTime || '').trim();
+    const timeMatch = /^([01]?\d|2[0-3]):([0-5]\d)(?::\d{2})?$/.exec(rawTimeStr);
+    const timeStr = timeMatch
+      ? `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`
+      : nowGh.time;
+    return { date: dateStr, time: timeStr };
+  };
+
+  const computeHoursWorked = (checkIn?: string, checkOut?: string): number | undefined => {
+    if (!checkIn || !checkOut) return undefined;
+    const inM = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(checkIn).trim());
+    const outM = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(checkOut).trim());
+    if (!inM || !outM) return undefined;
+    const start = Number(inM[1]) * 60 + Number(inM[2]);
+    const end = Number(outM[1]) * 60 + Number(outM[2]);
+    if (end <= start) return 0;
+    return Math.round(((end - start) / 60) * 100) / 100;
+  };
+
+  const normalizePunchEvent = (rawEvent: unknown): 'in' | 'out' | 'auto' => {
+    const ev = String(rawEvent ?? '').trim().toLowerCase();
+    if (!ev || ev === 'auto' || ev === '255' || ev === '2' || ev === '4' || ev === '5') {
+      return 'auto';
+    }
+    if (ev === 'out' || ev === '1' || ev === 'o' || ev === 'check_out' || ev === 'checkout' || ev === 'clock_out') {
+      return 'out';
+    }
+    if (ev === 'in' || ev === '0' || ev === 'i' || ev === 'check_in' || ev === 'checkin' || ev === 'clock_in') {
+      return 'in';
+    }
+    return 'auto';
+  };
+
+  const applyClockPunchToDb = (
+    db: DatabaseState,
+    biz: Business,
+    emp: DatabaseState['employees'][number],
+    opts: {
+      timestamp?: unknown;
+      date?: unknown;
+      time?: unknown;
+      event?: unknown;
+      source: 'clock_timer' | 'kiosk' | 'manual';
+      deviceId?: string;
+      notes?: string;
+    }
+  ): { action: 'clock_in' | 'clock_out' | 'already_clocked_in'; record: AttendanceRecord } => {
+    const { date, time } = resolvePunchDateTime(opts.timestamp, opts.date, opts.time);
+    const event = normalizePunchEvent(opts.event);
+    const workStart = biz.clockTimerSettings?.workStartTime || '08:00';
+    const grace = Math.max(0, Number(biz.clockTimerSettings?.graceMinutes ?? 15));
+    const punchMins = parseClockMinutes(time, 8 * 60);
+    const startMins = parseClockMinutes(workStart, 8 * 60);
+    const isLate = punchMins > startMins + grace;
+    const minutesLate = isLate ? Math.max(1, punchMins - startMins) : 0;
+
+    const existing = db.attendanceRecords.find(
+      (a) => a.businessId === biz.id && a.employeeId === emp.id && a.date === date
+    );
+
+    if (!existing) {
+      const rec: AttendanceRecord = {
+        id: `att-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        businessId: biz.id,
+        employeeId: emp.id,
+        employeeName: emp.fullName,
+        date,
+        checkIn: time,
+        checkOut: event === 'out' ? time : '',
+        status: isLate ? 'late' : 'present',
+        source: opts.source,
+        deviceId: opts.deviceId || biz.clockTimerSettings?.deviceName || undefined,
+        minutesLate,
+        hoursWorked: event === 'out' ? 0 : undefined,
+        notes:
+          opts.notes ||
+          (isLate
+            ? `Clocked in ${minutesLate} min after ${workStart}`
+            : `Clocked in on time (${workStart})`),
+      };
+      db.attendanceRecords.unshift(rec);
+      biz.clockTimerSettings = {
+        enabled: biz.clockTimerSettings?.enabled ?? false,
+        provider: biz.clockTimerSettings?.provider ?? 'zkteco',
+        deviceName: biz.clockTimerSettings?.deviceName ?? 'Main Entrance Clock Timer',
+        deviceUrl: biz.clockTimerSettings?.deviceUrl ?? '',
+        workStartTime: workStart,
+        workEndTime: biz.clockTimerSettings?.workEndTime ?? '17:00',
+        graceMinutes: grace,
+        webhookTokenHash: biz.clockTimerSettings?.webhookTokenHash,
+        webhookTokenMasked: biz.clockTimerSettings?.webhookTokenMasked,
+        hasWebhookToken: Boolean(biz.clockTimerSettings?.webhookTokenHash),
+        lastSyncAt: new Date().toISOString(),
+        lastEventDetail: `${emp.fullName} reported IN at ${time} (${rec.status.toUpperCase()})`,
+      };
+      return { action: 'clock_in', record: rec };
+    }
+
+    // If an employee was earlier logged absent/on_leave and now places thumb on clock, record real reporting time in
+    if (existing.status === 'absent' || existing.status === 'on_leave') {
+      existing.checkIn = time;
+      existing.checkOut = event === 'out' ? time : '';
+      existing.status = isLate ? 'late' : 'present';
+      existing.minutesLate = minutesLate;
+      existing.source = opts.source;
+      if (opts.deviceId) existing.deviceId = opts.deviceId;
+      existing.hoursWorked = event === 'out' ? 0 : undefined;
+      existing.notes =
+        opts.notes ||
+        (isLate
+          ? `Clocked in ${minutesLate} min after ${workStart}`
+          : `Clocked in on time (${workStart})`);
+      biz.clockTimerSettings = {
+        enabled: biz.clockTimerSettings?.enabled ?? false,
+        provider: biz.clockTimerSettings?.provider ?? 'zkteco',
+        deviceName: biz.clockTimerSettings?.deviceName ?? 'Main Entrance Clock Timer',
+        deviceUrl: biz.clockTimerSettings?.deviceUrl ?? '',
+        workStartTime: workStart,
+        workEndTime: biz.clockTimerSettings?.workEndTime ?? '17:00',
+        graceMinutes: grace,
+        webhookTokenHash: biz.clockTimerSettings?.webhookTokenHash,
+        webhookTokenMasked: biz.clockTimerSettings?.webhookTokenMasked,
+        hasWebhookToken: Boolean(biz.clockTimerSettings?.webhookTokenHash),
+        lastSyncAt: new Date().toISOString(),
+        lastEventDetail: `${emp.fullName} reported IN at ${time} (${existing.status.toUpperCase()})`,
+      };
+      return { action: 'clock_in', record: existing };
+    }
+
+    const existingCheckInMins = parseClockMinutes(existing.checkIn, punchMins);
+    const shouldClockOut =
+      event === 'out' ||
+      (event === 'auto' && punchMins >= existingCheckInMins + 1);
+
+    if (shouldClockOut) {
+      existing.checkOut = time;
+      existing.hoursWorked = computeHoursWorked(existing.checkIn, time);
+      if (opts.deviceId) existing.deviceId = opts.deviceId;
+      biz.clockTimerSettings = {
+        enabled: biz.clockTimerSettings?.enabled ?? false,
+        provider: biz.clockTimerSettings?.provider ?? 'zkteco',
+        deviceName: biz.clockTimerSettings?.deviceName ?? 'Main Entrance Clock Timer',
+        deviceUrl: biz.clockTimerSettings?.deviceUrl ?? '',
+        workStartTime: workStart,
+        workEndTime: biz.clockTimerSettings?.workEndTime ?? '17:00',
+        graceMinutes: grace,
+        webhookTokenHash: biz.clockTimerSettings?.webhookTokenHash,
+        webhookTokenMasked: biz.clockTimerSettings?.webhookTokenMasked,
+        hasWebhookToken: Boolean(biz.clockTimerSettings?.webhookTokenHash),
+        lastSyncAt: new Date().toISOString(),
+        lastEventDetail: `${emp.fullName} clocked OUT at ${time}${
+          existing.hoursWorked !== undefined ? ` (${existing.hoursWorked} hrs)` : ''
+        }`,
+      };
+      return { action: 'clock_out', record: existing };
+    }
+
+    return { action: 'already_clocked_in', record: existing };
+  };
+
+  const verifyClockTokenBusiness = (
+    db: DatabaseState,
+    req: Request,
+    allowQueryToken = false
+  ): Business | undefined => {
+    const headerToken = String(req.headers['x-clock-token'] || '').trim();
+    const authHeader = String(req.headers.authorization || '').trim();
+    const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const queryToken = allowQueryToken ? String(req.query.token || '').trim() : '';
+    const rawToken = headerToken || bearerToken || queryToken;
+    if (!rawToken || rawToken.length < 12) return undefined;
+
+    const incomingHashBuf = crypto
+      .createHash('sha256')
+      .update(rawToken)
+      .digest();
+
+    return db.businesses.find((b) => {
+      const hashHex = b.clockTimerSettings?.webhookTokenHash;
+      if (!b.clockTimerSettings?.enabled || !hashHex) return false;
+      try {
+        const storedBuf = Buffer.from(hashHex, 'hex');
+        return (
+          storedBuf.length === incomingHashBuf.length &&
+          crypto.timingSafeEqual(storedBuf, incomingHashBuf)
+        );
+      } catch {
+        return false;
+      }
+    });
+  };
+
+  const findEmployeeByBiometricId = (
+    db: DatabaseState,
+    businessId: string,
+    lookup: {
+      employeeId?: unknown;
+      staffNumber?: unknown;
+      clockPin?: unknown;
+      email?: unknown;
+    }
+  ) => {
+    const rawEmpId = String(lookup.employeeId || '').trim();
+    const rawStaffNo = String(lookup.staffNumber || '').trim().toLowerCase();
+    const rawPin = String(lookup.clockPin || '').trim().toLowerCase();
+    const rawEmail = String(lookup.email || '').trim().toLowerCase();
+
+    return db.employees.find(
+      (e) =>
+        e.businessId === businessId &&
+        e.status === 'active' &&
+        ((rawEmpId && e.id === rawEmpId) ||
+          (rawStaffNo && e.staffNumber.trim().toLowerCase() === rawStaffNo) ||
+          (rawPin &&
+            ((e.clockPin || '').trim().toLowerCase() === rawPin ||
+              e.staffNumber.trim().toLowerCase() === rawPin)) ||
+          (rawEmail && (e.email || '').trim().toLowerCase() === rawEmail))
+    );
+  };
+
+  // External Hardware / Bridge Clock Timer Webhook (JSON)
+  app.post('/api/clock-timer/punch', (req, res) => {
+    const db = getDb();
+    const biz = verifyClockTokenBusiness(db, req, false);
+    if (!biz) {
+      const hasAnyHeader = Boolean(req.headers['x-clock-token'] || req.headers.authorization);
+      res.status(401).json({
+        error: hasAnyHeader
+          ? 'Invalid or disabled clock timer token.'
+          : 'Clock timer token required (x-clock-token or Bearer token).',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const emp = findEmployeeByBiometricId(db, biz.id, {
+      employeeId: body.employeeId,
+      staffNumber: body.staffNumber ?? body.staff_number ?? body.emp_code ?? body.empCode,
+      clockPin:
+        body.clockPin ??
+        body.pin ??
+        body.PIN ??
+        body.badgeId ??
+        body.cardNumber ??
+        body.biometricId ??
+        body.userId ??
+        body.UserID,
+      email: body.email,
+    });
+
+    if (!emp) {
+      res.status(404).json({
+        error: 'Matching active employee not found for this business. Provide employeeId, staffNumber, clockPin, or email.',
+      });
+      return;
+    }
+
+    const rawEvent =
+      body.event ??
+      body.inOutMode ??
+      body.punchState ??
+      body.CheckType ??
+      body.VerifyCode ??
+      body.status ??
+      'auto';
+
+    const result = applyClockPunchToDb(db, biz, emp, {
+      timestamp:
+        body.timestamp ??
+        body.punch_time ??
+        body.punchTime ??
+        body.attTime ??
+        body.VerifyTime ??
+        body.dateTime,
+      date: body.date,
+      time: body.time,
+      event: rawEvent,
+      source: 'clock_timer',
+      deviceId: String(body.deviceId || body.deviceName || biz.clockTimerSettings?.deviceName || 'Clock Timer').trim(),
+      notes: body.notes ? String(body.notes).trim() : undefined,
+    });
+
+    db.auditLogs.unshift({
+      id: `aud-${Date.now()}`,
+      userId: 'clock-timer',
+      userName: result.record.deviceId || 'Clock Timer',
+      action: result.action === 'clock_out' ? 'clocked out (timer)' : 'clocked in (timer)',
+      entity: emp.fullName,
+      detail: `${result.record.date} In:${result.record.checkIn}${
+        result.record.checkOut ? ` Out:${result.record.checkOut}` : ''
+      } · ${result.record.status}`,
+      createdAt: new Date().toISOString(),
+    });
+    if (db.auditLogs.length > 500) db.auditLogs.length = 500;
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', {
+      reason: 'clock_timer_punch',
+      employeeId: emp.id,
+      status: result.record.status,
+    });
+    res.status(result.action === 'clock_in' ? 201 : 200).json({ ok: true, ...result });
+  });
+
+  // ZKTeco ADMS / iClock Biometric Device Push Protocol (Handshake + ATTLOG)
+  app.get('/iclock/cdata', (req, res) => {
+    const db = getDb();
+    const biz = verifyClockTokenBusiness(db, req, true);
+    if (!biz) {
+      res.status(401).type('text/plain').send('ERROR: Unauthorized clock token\n');
+      return;
+    }
+    const sn = String(req.query.SN || biz.clockTimerSettings?.deviceName || 'ZK-DEVICE').trim();
+    if (biz.clockTimerSettings) {
+      biz.clockTimerSettings.lastSyncAt = new Date().toISOString();
+      biz.clockTimerSettings.lastEventDetail = `Device handshake OK (${sn})`;
+      saveDb(db);
+    }
+    res
+      .status(200)
+      .type('text/plain')
+      .send(`GET OPTION FROM: ${sn}\nATTLOGStamp=0\nOPERLOGStamp=9999\nATTPHOTOStamp=None\nErrorDelay=30\nDelay=10\nRealtime=1\nEncrypt=0\n`);
+  });
+
+  app.post(
+    '/iclock/cdata',
+    express.text({ type: '*/*', limit: '256kb' }),
+    (req, res) => {
+      const db = getDb();
+      const biz = verifyClockTokenBusiness(db, req, true);
+      if (!biz) {
+        res.status(401).type('text/plain').send('ERROR: Unauthorized clock token\n');
+        return;
+      }
+      const sn = String(req.query.SN || biz.clockTimerSettings?.deviceName || 'Biometric Clock').trim();
+      const rawText = typeof req.body === 'string' ? req.body : '';
+      const lines = rawText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+
+      let recorded = 0;
+      for (const line of lines) {
+        // ZKTeco ATTLOG line: PIN\tYYYY-MM-DD HH:mm:ss\tStatus\tVerify\tWorkCode...
+        const cols = line.split(/\t+/);
+        if (cols.length < 2) continue;
+        const pin = cols[0]?.trim();
+        const ts = cols[1]?.trim();
+        const rawState = cols[2]?.trim() || '';
+        const emp = findEmployeeByBiometricId(db, biz.id, {
+          clockPin: pin,
+          staffNumber: pin,
+        });
+        if (!emp) continue;
+
+        // ZKTeco terminals commonly default Status=0 on all thumb scans unless an Out key was pressed;
+        // use 'auto' for Status=0/255 so 1st thumb scan records In and later thumb scan records Out.
+        const mappedEvent = rawState === '1' || rawState === '5' ? 'out' : 'auto';
+        const result = applyClockPunchToDb(db, biz, emp, {
+          timestamp: ts,
+          event: mappedEvent,
+          source: 'clock_timer',
+          deviceId: sn,
+        });
+        db.auditLogs.unshift({
+          id: `aud-${Date.now()}-${recorded}`,
+          userId: 'clock-timer',
+          userName: sn,
+          action: result.action === 'clock_out' ? 'clocked out (biometric)' : 'clocked in (biometric)',
+          entity: emp.fullName,
+          detail: `${result.record.date} In:${result.record.checkIn}${
+            result.record.checkOut ? ` Out:${result.record.checkOut}` : ''
+          } · ${result.record.status}`,
+          createdAt: new Date().toISOString(),
+        });
+        recorded += 1;
+      }
+
+      if (db.auditLogs.length > 500) db.auditLogs.length = 500;
+      if (recorded > 0) {
+        saveDb(db);
+        broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', {
+          reason: 'clock_timer_punch',
+          count: recorded,
+        });
+      }
+      res.status(200).type('text/plain').send(`OK: ${recorded}\n`);
+    }
+  );
+
+  // Authenticated In-App Clock-In / Clock-Out Punch (or Admin Test Punch)
+  app.post('/api/workspace/hr/attendance/punch', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(body.businessId || '').trim();
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const biz = db.businesses.find((b) => b.id === businessId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+
+    const isPrivileged = ['ceo', 'business_manager', 'branch_manager', 'hr_manager', 'supervisor'].includes(
+      req.authUser!.role
+    );
+    const reqEmpId = String(body.employeeId || '').trim();
+    const reqStaffNo = String(body.staffNumber || '').trim().toLowerCase();
+    const reqPin = String(body.clockPin || '').trim().toLowerCase();
+
+    let emp = db.employees.find(
+      (e) =>
+        e.businessId === biz.id &&
+        ((reqEmpId && e.id === reqEmpId) ||
+          (reqStaffNo && e.staffNumber.trim().toLowerCase() === reqStaffNo) ||
+          (reqPin &&
+            ((e.clockPin || '').trim().toLowerCase() === reqPin ||
+              e.staffNumber.trim().toLowerCase() === reqPin)))
+    );
+
+    if (!emp) {
+      const userEmail = (req.authUser!.email || '').trim().toLowerCase();
+      emp = db.employees.find(
+        (e) =>
+          e.businessId === biz.id &&
+          (e.userId === req.authUser!.id || (userEmail && (e.email || '').trim().toLowerCase() === userEmail))
+      );
+    }
+
+    if (!emp) {
+      res.status(404).json({ error: 'Employee record not found for clock-in.' });
+      return;
+    }
+
+    if (!isPrivileged) {
+      const userEmail = (req.authUser!.email || '').trim().toLowerCase();
+      const ownsRecord =
+        emp.userId === req.authUser!.id ||
+        (userEmail && (emp.email || '').trim().toLowerCase() === userEmail);
+      if (!ownsRecord) {
+        res.status(403).json({ error: 'You can only clock in or out for your own employee profile.' });
+        return;
+      }
+    }
+
+    const result = applyClockPunchToDb(db, biz, emp, {
+      timestamp: body.timestamp,
+      date: body.date,
+      time: body.time,
+      event: body.event,
+      source: 'kiosk',
+      deviceId: String(body.deviceId || 'Staff Clock Station').trim(),
+      notes: body.notes ? String(body.notes).trim() : undefined,
+    });
+
+    appendAudit(
+      db,
+      req.authUser!,
+      result.action === 'clock_out' ? 'clocked out' : 'clocked in',
+      emp.fullName,
+      `${result.record.date} ${result.record.checkIn} · ${result.record.status}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', {
+      reason: 'attendance_punch',
+      employeeId: emp.id,
+    });
+    res.status(result.action === 'clock_in' ? 201 : 200).json({ ok: true, ...result });
+  });
+
   app.post('/api/workspace/hr/attendance', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
+    const biz = db.businesses.find((b) => b.id === req.body.businessId);
     const emp = db.employees.find((e) => e.id === req.body.employeeId);
-    const rec = {
+    const checkIn = String(req.body.checkIn || '08:00').trim();
+    const rawStatus = String(req.body.status || 'auto').trim();
+    let computedStatus: AttendanceRecord['status'] = 'present';
+    let minutesLate = 0;
+
+    if (rawStatus === 'auto' && biz?.clockTimerSettings) {
+      const startMins = parseClockMinutes(biz.clockTimerSettings.workStartTime || '08:00', 8 * 60);
+      const grace = Math.max(0, Number(biz.clockTimerSettings.graceMinutes ?? 15));
+      const inMins = parseClockMinutes(checkIn, 8 * 60);
+      if (inMins > startMins + grace) {
+        computedStatus = 'late';
+        minutesLate = Math.max(1, inMins - startMins);
+      } else {
+        computedStatus = 'present';
+      }
+    } else if (
+      rawStatus === 'present' ||
+      rawStatus === 'late' ||
+      rawStatus === 'absent' ||
+      rawStatus === 'on_leave'
+    ) {
+      computedStatus = rawStatus;
+      if (computedStatus === 'late' && biz?.clockTimerSettings) {
+        const startMins = parseClockMinutes(biz.clockTimerSettings.workStartTime || '08:00', 8 * 60);
+        const inMins = parseClockMinutes(checkIn, startMins);
+        minutesLate = Math.max(0, inMins - startMins);
+      }
+    }
+
+    const rec: AttendanceRecord = {
       id: `att-${Date.now()}`,
       businessId: req.body.businessId,
       employeeId: emp?.id || req.body.employeeId || '',
       employeeName: emp?.fullName || req.body.employeeName || req.authUser!.fullName,
       date: req.body.date || new Date().toISOString().slice(0, 10),
-      checkIn: req.body.checkIn || '08:00',
+      checkIn,
       checkOut: req.body.checkOut || '',
-      status: req.body.status || 'present',
+      status: computedStatus,
+      source: 'manual',
+      minutesLate,
       notes: req.body.notes || '',
     };
     db.attendanceRecords.unshift(rec);
     saveDb(db);
     res.status(201).json(rec);
+  });
+
+  app.patch('/api/workspace/hr/attendance/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const rec = db.attendanceRecords.find((a) => a.id === req.params.id);
+    if (!rec) {
+      res.status(404).json({ error: 'Attendance record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, rec.businessId, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    if (b.checkOut !== undefined) rec.checkOut = String(b.checkOut || '').trim();
+    if (b.checkIn !== undefined) rec.checkIn = String(b.checkIn || '').trim();
+    if (rec.checkIn && rec.checkOut) {
+      rec.hoursWorked = computeHoursWorked(rec.checkIn, rec.checkOut);
+    }
+    if (b.status === 'present' || b.status === 'late' || b.status === 'absent' || b.status === 'on_leave') {
+      rec.status = b.status;
+    }
+    if (b.notes !== undefined) rec.notes = String(b.notes || '').trim();
+    saveDb(db);
+    res.json(rec);
   });
 
   app.post('/api/workspace/hr/leave', requireAuth, (req: AuthedRequest, res) => {

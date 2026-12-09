@@ -2647,7 +2647,8 @@ function computeLineTotal(line: Pick<InvoiceLine, 'quantity' | 'unitPrice' | 'di
 }
 
 export function QuotationsPage() {
-  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const [search, setSearch] = useState('');
@@ -2939,15 +2940,18 @@ export function QuotationsPage() {
                             >
                               Convert →
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteId(q.id)}
-                              aria-label={`Delete ${q.quoteNumber}`}
-                              className="inline-flex items-center rounded border border-destructive/30 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 cursor-pointer"
-                            >
-                              <Trash2 className="size-3" />
-                            </button>
                           </>
+                        )}
+                        {(isCeo || (q.status !== 'accepted' && q.status !== 'converted')) && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteId(q.id)}
+                            aria-label={`Delete ${q.quoteNumber}`}
+                            title={`Delete ${q.quoteNumber}`}
+                            className="inline-flex items-center rounded border border-destructive/30 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 cursor-pointer"
+                          >
+                            <Trash2 className="size-3" />
+                          </button>
                         )}
                       </div>
                     </td>
@@ -2959,25 +2963,38 @@ export function QuotationsPage() {
         </div>
       )}
 
-      <ConfirmDialog
-        open={Boolean(deleteId)}
-        title="Delete quotation?"
-        message="This will permanently remove the selected quotation."
-        confirmLabel="Delete quotation"
-        busy={busy}
-        onConfirm={() => void confirmDeleteQuote()}
-        onCancel={() => setDeleteId(null)}
-      />
+      {(() => {
+        const target = deleteId ? allQuotes.find((q) => q.id === deleteId) : null;
+        const msg =
+          target?.status === 'converted'
+            ? `Delete ${target.quoteNumber}? This quotation was already converted to an invoice — removing it from the quotations list keeps your created invoice intact.`
+            : target?.status === 'accepted'
+              ? `Delete accepted quotation ${target.quoteNumber} (${target.customerName}) permanently from the list?`
+              : 'This will permanently remove the selected quotation.';
+        return (
+          <ConfirmDialog
+            open={Boolean(deleteId)}
+            title={`Delete quotation${target ? ` ${target.quoteNumber}` : ''}?`}
+            message={msg}
+            confirmLabel="Delete quotation"
+            busy={busy}
+            onConfirm={() => void confirmDeleteQuote()}
+            onCancel={() => setDeleteId(null)}
+          />
+        );
+      })()}
     </div>
   );
 }
 
 export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
-  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const qt = workspace?.quotations.find((q) => q.id === quoteId);
   const cust = workspace?.customers.find((c) => c.id === qt?.customerId);
   const [busy, setBusy] = useState(false);
   const [sendingSms, setSendingSms] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [recipientPhone, setRecipientPhone] = useState(cust?.phone || '');
 
   useEffect(() => {
@@ -3128,6 +3145,17 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
               className="min-h-[38px] rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:bg-primary/90 cursor-pointer"
             >
               Convert to invoice →
+            </button>
+          )}
+          {(isCeo || (qt.status !== 'accepted' && qt.status !== 'converted')) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmDelete(true)}
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-destructive/35 px-3 text-xs font-medium text-destructive hover:bg-destructive/10 cursor-pointer"
+            >
+              <Trash2 className="size-3.5" />
+              Delete
             </button>
           )}
         </div>
@@ -3356,6 +3384,35 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title={`Delete ${qt.quoteNumber}?`}
+        message={
+          qt.status === 'converted'
+            ? `Permanently delete ${qt.quoteNumber} from quotations? Any invoice already created from it will remain intact.`
+            : qt.status === 'accepted'
+              ? `This quotation has been accepted by ${qt.customerName}. Permanently delete it?`
+              : `Permanently delete quotation ${qt.quoteNumber}?`
+        }
+        confirmLabel="Delete quotation"
+        busy={busy}
+        onCancel={() => setConfirmDelete(false)}
+        onConfirm={async () => {
+          setBusy(true);
+          try {
+            await api.deleteQuotation(qt.id);
+            setConfirmDelete(false);
+            await refreshWorkspace();
+            toast(`Deleted quotation ${qt.quoteNumber}.`);
+            navigate('/sales/quotations', { replace: true });
+          } catch (err) {
+            toast((err as Error).message, 'error');
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -1,10 +1,12 @@
 import React from 'react';
-import type { Business, Employee, GlobalSettings, PayrollRun } from '../types/ggap';
+import { computeEmployeeAttendanceForPeriod } from '../lib/attendance';
+import type { AttendanceRecord, Business, Employee, GlobalSettings, PayrollRun } from '../types/ggap';
 
 export interface PayslipDocumentProps {
   run: PayrollRun;
   item: PayrollRun['items'][number];
   allRuns?: PayrollRun[];
+  attendanceRecords?: AttendanceRecord[];
   business?: Business | null;
   settings?: GlobalSettings | null;
   employee?: Employee | null;
@@ -159,6 +161,7 @@ export function PayslipDocument({
   run,
   item,
   allRuns = [],
+  attendanceRecords = [],
   business,
   settings,
   employee,
@@ -275,6 +278,16 @@ export function PayslipDocument({
   const currentTotalDeductions = computeTotalDeductions(item);
   const currentNetPay = Number(item.netPay || 0);
 
+  const attSummary = computeEmployeeAttendanceForPeriod(
+    attendanceRecords,
+    run.businessId,
+    item.employeeId,
+    run.monthLabel,
+    run.runDate
+  );
+  const daysWorked = attSummary.hasRecords ? attSummary.daysWorked : Number(item.daysWorked ?? 0);
+  const daysLate = attSummary.hasRecords ? attSummary.daysLate : Number(item.daysLate ?? 0);
+
   const earningsRowsCount = Math.max(7, currentEarnings.length);
   const deductionRowsCount = Math.max(6, currentDeductions.length);
 
@@ -380,6 +393,31 @@ export function PayslipDocument({
               <span className="font-bold">Payment Method:</span>
               <span>{payoutLabel}</span>
             </div>
+
+            <table className="mt-2.5 w-full border-collapse text-center text-[10.5px] tabular-nums">
+              <colgroup>
+                <col className="w-1/2" />
+                <col className="w-1/2" />
+              </colgroup>
+              <tbody>
+                <tr className="bg-[#6393C4] text-white">
+                  <th className="border-r border-white px-2 py-1 font-semibold uppercase tracking-wide">
+                    DAYS WORKED
+                  </th>
+                  <th className="px-2 py-1 font-semibold uppercase tracking-wide">
+                    DAYS LATE
+                  </th>
+                </tr>
+                <tr className="bg-[#E9EDF2] text-[11px] font-medium text-[#111827]">
+                  <td className="border-r border-white px-2 py-1.5">
+                    {daysWorked} {daysWorked === 1 ? 'day' : 'days'}
+                  </td>
+                  <td className="px-2 py-1.5">
+                    {daysLate} {daysLate === 1 ? 'day' : 'days'}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
 

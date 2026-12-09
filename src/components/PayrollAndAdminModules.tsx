@@ -51,6 +51,7 @@ export function EmployeesPage() {
     payoutMethod: 'momo' as 'momo' | 'bank',
     momoNetwork: 'MTN',
     momoNumber: '',
+    clockPin: '',
   });
   const [deleteTarget, setDeleteTarget] = useState<Employee | null>(null);
   const [busy, setBusy] = useState(false);
@@ -99,6 +100,7 @@ export function EmployeesPage() {
       payoutMethod: emp.payoutMethod,
       momoNetwork: emp.momoNetwork || 'MTN',
       momoNumber: emp.momoNumber || emp.phone,
+      clockPin: emp.clockPin || '',
     });
   }
 
@@ -117,6 +119,7 @@ export function EmployeesPage() {
         payoutMethod: editForm.payoutMethod,
         momoNetwork: editForm.momoNetwork,
         momoNumber: editForm.momoNumber,
+        clockPin: editForm.clockPin.trim(),
       });
       setEditing(null);
       await refreshWorkspace();
@@ -287,11 +290,20 @@ export function EmployeesPage() {
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono"
               />
             </label>
-            <div className="flex items-end">
+            <label className="block space-y-1 text-xs font-medium">
+              <span>Clock / Badge PIN</span>
+              <input
+                value={editForm.clockPin}
+                onChange={(e) => setEditForm({ ...editForm, clockPin: e.target.value })}
+                placeholder={`Optional (e.g. 1001)`}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono"
+              />
+            </label>
+            <div className="flex items-end sm:col-span-4 justify-end">
               <button
                 type="submit"
                 disabled={busy}
-                className="h-10 w-full rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer disabled:opacity-50"
+                className="h-10 rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer disabled:opacity-50"
               >
                 Save Changes
               </button>
@@ -843,6 +855,7 @@ export function PayrollRunsPage() {
             run={payslipPreview.run}
             item={payslipPreview.item}
             allRuns={workspace?.payrollRuns || []}
+            attendanceRecords={workspace?.attendanceRecords || []}
             business={
               workspace?.businesses.find((b) => b.id === payslipPreview.run.businessId) ||
               activeBusiness
@@ -1086,6 +1099,7 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
             run={run}
             item={selectedPayslipItem}
             allRuns={workspace?.payrollRuns || []}
+            attendanceRecords={workspace?.attendanceRecords || []}
             business={runBiz}
             settings={workspace?.settings}
             employee={bizEmployees.find((e) => e.id === selectedPayslipItem.employeeId)}
@@ -1174,6 +1188,7 @@ export function MyPayslipPage() {
           run={activeRun}
           item={mySlip}
           allRuns={runs}
+          attendanceRecords={workspace?.attendanceRecords || []}
           business={slipBiz}
           settings={workspace?.settings}
           employee={myEmp}

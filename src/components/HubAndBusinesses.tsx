@@ -44,6 +44,7 @@ import type {
   ProductionCostSlice,
 } from '../types/ggap';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
+import { ClockTimerSettingsPanel } from './ClockTimerSettingsPanel';
 
 const GHANA_REGIONS = [
   'Ahafo',
@@ -1124,7 +1125,8 @@ type BusinessTabId =
   | 'production'
   | 'settings'
   | 'sms'
-  | 'payment';
+  | 'payment'
+  | 'clock';
 
 const VALID_BIZ_TABS: BusinessTabId[] = [
   'overview',
@@ -1136,6 +1138,7 @@ const VALID_BIZ_TABS: BusinessTabId[] = [
   'settings',
   'sms',
   'payment',
+  'clock',
 ];
 
 export function BusinessDetailPage({
@@ -1478,6 +1481,7 @@ export function BusinessDetailPage({
                   { id: 'settings' as BusinessTabId, label: 'Settings' },
                   { id: 'sms' as BusinessTabId, label: 'SMS settings' },
                   { id: 'payment' as BusinessTabId, label: 'Payment settings' },
+                  { id: 'clock' as BusinessTabId, label: 'Time Clock' },
                 ]
               : []),
           ] as { id: BusinessTabId; label: string }[]
@@ -2273,6 +2277,17 @@ export function BusinessDetailPage({
       {/* TAB 9: PAYMENT SETTINGS */}
       {isCeo && tab === 'payment' && (
         <PaymentSettingsTab business={biz} readOnly={!canCreateBusiness} />
+      )}
+
+      {/* TAB 10: TIME CLOCK INTEGRATION */}
+      {isCeo && tab === 'clock' && (
+        <ClockTimerSettingsPanel
+          business={biz}
+          employees={(workspace?.employees || []).filter(
+            (e) => e.businessId === biz.id && e.status === 'active'
+          )}
+          readOnly={!canCreateBusiness}
+        />
       )}
 
       <ConfirmDialog

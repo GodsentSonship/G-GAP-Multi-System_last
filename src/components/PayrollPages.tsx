@@ -285,6 +285,7 @@ function MyPayslipsCard() {
               run={printingSlip.run}
               item={printingSlip.item}
               allRuns={workspace?.payrollRuns || []}
+              attendanceRecords={workspace?.attendanceRecords || []}
               business={printingSlip.business || activeBusiness}
               settings={workspace?.settings}
               employee={printingSlip.employee}
@@ -385,6 +386,7 @@ export function MyPayslipView() {
           run={activeEntry.run}
           item={activeEntry.item}
           allRuns={workspace?.payrollRuns || []}
+          attendanceRecords={workspace?.attendanceRecords || []}
           business={activeEntry.business || activeBusiness}
           settings={workspace?.settings}
           employee={activeEntry.employee}
