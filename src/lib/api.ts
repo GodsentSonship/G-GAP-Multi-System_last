@@ -752,6 +752,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  enrollCeoEmployee: (
+    businessId: string,
+    body?: { userId?: string; basicSalary?: number; allowances?: number; savingsDeduction?: number; jobTitle?: string }
+  ) =>
+    request<{ employee: Employee; created: boolean }>('/api/workspace/employees/enroll-ceo', {
+      method: 'POST',
+      body: JSON.stringify({ businessId, ...(body || {}) }),
+    }),
   updateEmployee: (id: string, body: Record<string, unknown>) =>
     request<Employee>(`/api/workspace/employees/${encodeURIComponent(id)}`, {
       method: 'PATCH',

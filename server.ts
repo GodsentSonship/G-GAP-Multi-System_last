@@ -3653,11 +3653,185 @@ async function startServer() {
     });
   });
 
+  function syncUserFieldsToLinkedEmployees(db: DatabaseState, user: UserAccount): boolean {
+    const emailLower = (user.email || '').trim().toLowerCase();
+    let changed = false;
+    for (const emp of db.employees) {
+      const matches =
+        emp.userId === user.id ||
+        (emailLower && (emp.email || '').trim().toLowerCase() === emailLower);
+      if (!matches) continue;
+      if (emp.userId !== user.id) {
+        emp.userId = user.id;
+        changed = true;
+      }
+      if (user.fullName && emp.fullName !== user.fullName.trim().toUpperCase()) {
+        emp.fullName = user.fullName.trim().toUpperCase();
+        changed = true;
+      }
+      if (user.phone && emp.phone !== user.phone) {
+        emp.phone = user.phone;
+        changed = true;
+      }
+      if (user.email && emp.email !== user.email) {
+        emp.email = user.email;
+        changed = true;
+      }
+      if (user.region && !emp.region) {
+        emp.region = user.region;
+        changed = true;
+      }
+      if (user.district && !emp.district) {
+        emp.district = user.district;
+        changed = true;
+      }
+      if (user.ghanaPostGps && !emp.ghanaPostGps) {
+        emp.ghanaPostGps = user.ghanaPostGps;
+        changed = true;
+      }
+      if (user.payoutMethod) {
+        emp.payoutMethod = user.payoutMethod;
+        changed = true;
+      }
+      if (user.momoNetwork) emp.momoNetwork = user.momoNetwork;
+      if (user.momoNumber) emp.momoNumber = user.momoNumber;
+      if (user.bankName !== undefined) emp.bankName = user.bankName;
+      if (user.bankAccount !== undefined) emp.bankAccount = user.bankAccount;
+      if (user.bankAccountName !== undefined) emp.bankAccountName = user.bankAccountName;
+      if (user.avatarUrl && !emp.passportPhotoUrl) {
+        emp.passportPhotoUrl = user.avatarUrl;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function nextEmployeeStaffNumber(db: DatabaseState): string {
+    const year = new Date().getFullYear();
+    const existing = new Set(db.employees.map((e) => (e.staffNumber || '').trim().toUpperCase()));
+    let seq = db.employees.length + 1;
+    let candidate = `STF-${year}-${String(seq).padStart(4, '0')}`;
+    while (existing.has(candidate)) {
+      seq += 1;
+      candidate = `STF-${year}-${String(seq).padStart(4, '0')}`;
+    }
+    return candidate;
+  }
+
+  function ensureCeoEmployeeForBusiness(
+    db: DatabaseState,
+    ceoUser: UserAccount,
+    businessId: string
+  ): { employee: DatabaseState['employees'][number]; created: boolean } {
+    const emailLower = (ceoUser.email || '').trim().toLowerCase();
+    const existing =
+      db.employees.find(
+        (e) =>
+          e.businessId === businessId &&
+          (e.userId === ceoUser.id ||
+            (emailLower && (e.email || '').trim().toLowerCase() === emailLower))
+      ) || null;
+    if (existing) {
+      if (!existing.userId) existing.userId = ceoUser.id;
+      return { employee: existing, created: false };
+    }
+    // Copy onboarding / identity details from any existing employee record for this CEO if present
+    const template = db.employees.find(
+      (e) =>
+        e.userId === ceoUser.id ||
+        (emailLower && (e.email || '').trim().toLowerCase() === emailLower)
+    );
+    const created: DatabaseState['employees'][number] = {
+      id: `emp-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      businessId,
+      userId: ceoUser.id,
+      staffNumber: nextEmployeeStaffNumber(db),
+      fullName: (ceoUser.fullName || template?.fullName || ceoUser.email).trim().toUpperCase(),
+      phone: ceoUser.phone || template?.phone || '',
+      email: ceoUser.email,
+      jobTitle: template?.jobTitle || 'CEO / Chief Executive Officer',
+      employmentType: 'full_time',
+      hireDate: (ceoUser.createdAt || new Date().toISOString()).slice(0, 10),
+      basicSalary: 0,
+      allowances: 0,
+      ssnitMember: template?.ssnitMember ?? true,
+      onProbation: false,
+      ssnitNumber: template?.ssnitNumber,
+      tinNumber: template?.tinNumber,
+      ghanaCardNumber: template?.ghanaCardNumber,
+      passportPhotoUrl: ceoUser.avatarUrl || template?.passportPhotoUrl,
+      dateOfBirth: template?.dateOfBirth,
+      gender: template?.gender,
+      maritalStatus: template?.maritalStatus,
+      nationality: template?.nationality || 'Ghanaian',
+      hometown: template?.hometown,
+      residentialAddress: template?.residentialAddress,
+      region: ceoUser.region || template?.region || 'Central',
+      district: ceoUser.district || template?.district || '',
+      ghanaPostGps: ceoUser.ghanaPostGps || template?.ghanaPostGps || '',
+      languagesSpoken: template?.languagesSpoken,
+      payoutMethod: ceoUser.payoutMethod || template?.payoutMethod || 'momo',
+      momoNetwork: ceoUser.momoNetwork || template?.momoNetwork || 'MTN',
+      momoNumber: ceoUser.momoNumber || ceoUser.phone || template?.momoNumber || '',
+      momoAccountName: template?.momoAccountName || ceoUser.fullName,
+      bankName: ceoUser.bankName || template?.bankName || '',
+      bankBranch: template?.bankBranch,
+      bankAccount: ceoUser.bankAccount || template?.bankAccount || '',
+      bankAccountName: ceoUser.bankAccountName || template?.bankAccountName || ceoUser.fullName,
+      highestQualification: template?.highestQualification,
+      institution: template?.institution,
+      yearCompleted: template?.yearCompleted,
+      previousExperience: template?.previousExperience,
+      skills: template?.skills,
+      emergencyContactName: template?.emergencyContactName,
+      emergencyContactRelation: template?.emergencyContactRelation,
+      emergencyContactPhone: template?.emergencyContactPhone,
+      emergencyContactAddress: template?.emergencyContactAddress,
+      guarantorName: template?.guarantorName,
+      guarantorRelation: template?.guarantorRelation,
+      guarantorPhone: template?.guarantorPhone,
+      guarantorAddress: template?.guarantorAddress,
+      onboardingCompletedAt: template?.onboardingCompletedAt,
+      savingsDeduction: 0,
+      savingsBalance: 0,
+      loanBalance: 0,
+      status: 'active',
+    };
+    db.employees.push(created);
+    return { employee: created, created: true };
+  }
+
   app.get('/api/workspace', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     const user = req.authUser!;
     const isAdmin = user.role === 'ceo';
     const isGlobal = isGlobalManager(user);
+
+    // Ensure every active CEO belongs to at least one business's employee roster so CEO is eligible for salary, incentives, SSNIT & payslips
+    let ceoEnrolled = false;
+    if (db.businesses.length > 0) {
+      for (const ceoUser of db.users) {
+        if (ceoUser.role !== 'ceo' || !ceoUser.active) continue;
+        const emailLower = (ceoUser.email || '').trim().toLowerCase();
+        const hasAnyEmployee = db.employees.some(
+          (e) =>
+            e.userId === ceoUser.id ||
+            (emailLower && (e.email || '').trim().toLowerCase() === emailLower)
+        );
+        if (!hasAnyEmployee) {
+          const targetBiz =
+            (ceoUser.businessId && db.businesses.some((b) => b.id === ceoUser.businessId)
+              ? ceoUser.businessId
+              : db.businesses[0]?.id) || '';
+          if (targetBiz) {
+            ensureCeoEmployeeForBusiness(db, ceoUser, targetBiz);
+            ceoEnrolled = true;
+          }
+        }
+      }
+      if (ceoEnrolled) saveDb(db);
+    }
+
     const allowedBiz = getAllowedBusinessIds(db, user);
     const byBiz = <T extends { businessId: string }>(arr: T[]) =>
       arr.filter((item) => allowedBiz.has(item.businessId));
@@ -3888,6 +4062,18 @@ async function startServer() {
       user.passwordHash = hashPassword(body.newPassword);
     }
     user.needsOnboarding = false;
+    syncUserFieldsToLinkedEmployees(db, user);
+    if (body.avatarUrl !== undefined) {
+      const emailLower = (user.email || '').trim().toLowerCase();
+      for (const emp of db.employees) {
+        if (
+          emp.userId === user.id ||
+          (emailLower && (emp.email || '').trim().toLowerCase() === emailLower)
+        ) {
+          emp.passportPhotoUrl = user.avatarUrl;
+        }
+      }
+    }
     appendAudit(db, user, 'updated profile', user.fullName, 'Saved profile & payout settings');
     saveDb(db);
     res.json({ user: sanitizeUser(user) });
@@ -3974,28 +4160,31 @@ async function startServer() {
     if (cleanedPhoto !== undefined) user.avatarUrl = cleanedPhoto;
     user.needsOnboarding = false;
 
-    // Create or update linked Employee File record
-    const targetBizId = user.businessId || db.businesses[0]?.id || '';
-    let emp =
-      db.employees.find((e) => e.userId === user.id) ||
-      db.employees.find(
-        (e) => e.email && e.email.trim().toLowerCase() === user.email.trim().toLowerCase()
-      ) ||
-      null;
+    // Create or update all linked Employee File records
+    const targetBizId =
+      (b.businessId && db.businesses.some((bz) => bz.id === String(b.businessId))
+        ? String(b.businessId)
+        : user.businessId) ||
+      db.businesses[0]?.id ||
+      '';
+    const userEmailLower = user.email.trim().toLowerCase();
+    const linkedEmployees = db.employees.filter(
+      (e) => e.userId === user.id || (e.email && e.email.trim().toLowerCase() === userEmailLower)
+    );
 
     const nowIso = new Date().toISOString();
-    const roleLabel = user.role
-      .replace(/_/g, ' ')
-      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+    const roleLabel =
+      user.role === 'ceo'
+        ? 'CEO / Chief Executive Officer'
+        : user.role.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
 
-    if (!emp && targetBizId) {
-      const nextNum = db.employees.length + 1;
-      emp = {
+    if (linkedEmployees.length === 0 && targetBizId) {
+      const createdEmp: DatabaseState['employees'][number] = {
         id: `emp-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         businessId: targetBizId,
         userId: user.id,
-        staffNumber: `EMP-${new Date().getFullYear()}-${String(nextNum).padStart(4, '0')}`,
-        fullName,
+        staffNumber: nextEmployeeStaffNumber(db),
+        fullName: fullName.toUpperCase(),
         phone,
         email: user.email,
         jobTitle: str('jobTitle', 120) || roleLabel,
@@ -4003,7 +4192,7 @@ async function startServer() {
         hireDate: nowIso.slice(0, 10),
         basicSalary: 0,
         allowances: 0,
-        ssnitMember: Boolean(ssnitNumber),
+        ssnitMember: Boolean(ssnitNumber) || user.role === 'ceo',
         payoutMethod,
         momoNetwork,
         momoNumber: momoNumber || phone,
@@ -4013,12 +4202,13 @@ async function startServer() {
         loanBalance: 0,
         status: 'active',
       };
-      db.employees.unshift(emp);
+      db.employees.unshift(createdEmp);
+      linkedEmployees.push(createdEmp);
     }
 
-    if (emp) {
+    for (const emp of linkedEmployees) {
       emp.userId = user.id;
-      emp.fullName = fullName;
+      emp.fullName = fullName.toUpperCase();
       emp.phone = phone;
       emp.email = user.email;
       emp.ssnitNumber = ssnitNumber;
@@ -4060,6 +4250,7 @@ async function startServer() {
       emp.onboardingCompletedAt = nowIso;
     }
 
+    const emp = linkedEmployees[0] || null;
     appendAudit(
       db,
       user,
@@ -4173,6 +4364,20 @@ async function startServer() {
       { id: `la-${ts}-6`, businessId: newBizId, code: '5000', name: 'Cost of production', type: 'expense', balance: 0 },
       { id: `la-${ts}-7`, businessId: newBizId, code: '6000', name: 'Operating expenses', type: 'expense', balance: 0 }
     );
+    // Ensure active CEO accounts without any employee record yet are automatically added as an employee of this business
+    for (const ceoUser of db.users) {
+      if (ceoUser.role !== 'ceo' || !ceoUser.active) continue;
+      const emailLower = (ceoUser.email || '').trim().toLowerCase();
+      const hasAnyEmployee = db.employees.some(
+        (e) =>
+          e.userId === ceoUser.id ||
+          (emailLower && (e.email || '').trim().toLowerCase() === emailLower)
+      );
+      if (!hasAnyEmployee || ceoUser.businessId === newBizId) {
+        ensureCeoEmployeeForBusiness(db, ceoUser, newBizId);
+      }
+    }
+
     appendAudit(db, user, 'created business', biz.name, `Industry: ${biz.industry}`);
     saveDb(db);
     res.status(201).json(sanitizeBusinessForClient(biz));
@@ -7690,15 +7895,19 @@ async function startServer() {
       res.status(409).json({ error: 'An employee with this phone number already exists in this business.' });
       return;
     }
+    const cleanEmail = String(req.body.email || '').trim();
+    const matchedUser = cleanEmail
+      ? db.users.find((u) => u.email.trim().toLowerCase() === cleanEmail.toLowerCase())
+      : undefined;
     const emp = {
       id: `emp-${Date.now()}`,
       businessId: req.body.businessId,
-      userId: null,
-      staffNumber: `STF-2026-${String(db.employees.length + 4).padStart(4, '0')}`,
+      userId: matchedUser ? matchedUser.id : null,
+      staffNumber: nextEmployeeStaffNumber(db),
       fullName,
       phone,
-      email: String(req.body.email || '').trim(),
-      jobTitle: String(req.body.jobTitle || 'Staff').trim(),
+      email: cleanEmail,
+      jobTitle: String(req.body.jobTitle || (matchedUser?.role === 'ceo' ? 'CEO / Chief Executive Officer' : 'Staff')).trim(),
       employmentType: (req.body.employmentType || 'full_time') as 'full_time' | 'part_time' | 'apprentice',
       hireDate: req.body.hireDate || new Date().toISOString().slice(0, 10),
       basicSalary: Math.max(0, Number(req.body.basicSalary || 0)),
@@ -7722,6 +7931,47 @@ async function startServer() {
     res.status(201).json(emp);
   });
 
+  app.post('/api/workspace/employees/enroll-ceo', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!['ceo', 'business_manager', 'hr_manager'].includes(req.authUser!.role)) {
+      res.status(403).json({ error: 'Only administrators or HR managers can enroll the CEO on payroll.' });
+      return;
+    }
+    const businessId = String(req.body.businessId || db.businesses[0]?.id || '');
+    if (!businessId || !db.businesses.some((b) => b.id === businessId)) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const requestedUserId = req.body.userId ? String(req.body.userId) : '';
+    const ceoUser =
+      (requestedUserId ? db.users.find((u) => u.id === requestedUserId && u.role === 'ceo') : undefined) ||
+      (req.authUser!.role === 'ceo' ? db.users.find((u) => u.id === req.authUser!.id) : undefined) ||
+      db.users.find((u) => u.role === 'ceo' && u.active);
+    if (!ceoUser) {
+      res.status(404).json({ error: 'CEO account not found.' });
+      return;
+    }
+    const { employee, created } = ensureCeoEmployeeForBusiness(db, ceoUser, businessId);
+    if (req.body.basicSalary !== undefined) {
+      employee.basicSalary = Math.max(0, Number(req.body.basicSalary) || 0);
+    }
+    if (req.body.allowances !== undefined) {
+      employee.allowances = Math.max(0, Number(req.body.allowances) || 0);
+    }
+    if (req.body.savingsDeduction !== undefined) {
+      employee.savingsDeduction = Math.max(0, Number(req.body.savingsDeduction) || 0);
+    }
+    if (req.body.jobTitle && String(req.body.jobTitle).trim()) {
+      employee.jobTitle = String(req.body.jobTitle).trim();
+    }
+    if (created) {
+      appendAudit(db, req.authUser!, 'enrolled CEO as employee', employee.fullName, employee.staffNumber);
+    }
+    saveDb(db);
+    res.status(created ? 201 : 200).json({ employee, created });
+  });
+
   app.patch('/api/workspace/employees/:id', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     const emp = db.employees.find((e) => e.id === req.params.id);
@@ -7733,7 +7983,13 @@ async function startServer() {
     const b = (req.body || {}) as Record<string, unknown>;
     if (b.fullName !== undefined && String(b.fullName).trim()) emp.fullName = String(b.fullName).trim().toUpperCase();
     if (b.phone !== undefined) emp.phone = String(b.phone).trim();
-    if (b.email !== undefined) emp.email = String(b.email).trim();
+    if (b.email !== undefined) {
+      emp.email = String(b.email).trim();
+      if (!emp.userId && emp.email) {
+        const matched = db.users.find((u) => u.email.trim().toLowerCase() === emp.email.toLowerCase());
+        if (matched) emp.userId = matched.id;
+      }
+    }
     if (b.jobTitle !== undefined) emp.jobTitle = String(b.jobTitle).trim();
     if (b.employmentType === 'full_time' || b.employmentType === 'part_time' || b.employmentType === 'apprentice') {
       emp.employmentType = b.employmentType;
@@ -8815,6 +9071,11 @@ async function startServer() {
         emp.userId = newUser.id;
         if (!emp.email) emp.email = email;
       }
+    } else if (role === 'ceo') {
+      const targetBiz = businessId || db.businesses[0]?.id || '';
+      if (targetBiz) {
+        ensureCeoEmployeeForBusiness(db, newUser, targetBiz);
+      }
     }
 
     appendAudit(
@@ -8913,6 +9174,20 @@ async function startServer() {
     if (req.body.phone !== undefined) target.phone = String(req.body.phone || '').trim();
     if (req.body.fullName !== undefined && String(req.body.fullName).trim()) {
       target.fullName = String(req.body.fullName).trim();
+    }
+    syncUserFieldsToLinkedEmployees(db, target);
+    if (target.role === 'ceo' && target.active && db.businesses.length > 0) {
+      const emailLower = (target.email || '').trim().toLowerCase();
+      const hasAny = db.employees.some(
+        (e) => e.userId === target.id || (emailLower && (e.email || '').trim().toLowerCase() === emailLower)
+      );
+      if (!hasAny) {
+        const targetBiz =
+          (target.businessId && db.businesses.some((b) => b.id === target.businessId)
+            ? target.businessId
+            : db.businesses[0]?.id) || '';
+        if (targetBiz) ensureCeoEmployeeForBusiness(db, target, targetBiz);
+      }
     }
     appendAudit(db, req.authUser!, 'updated access', target.fullName, `Role: ${target.role}, Active: ${target.active}`);
     saveDb(db);

@@ -694,10 +694,20 @@ export function HrCentrePage() {
   });
   const [resForm, setResForm] = useState({ employeeId: employees[0]?.id || '', lastWorkingDay: '', reason: '' });
 
+  const resolvedAttEmpId = employees.some((e) => e.id === attForm.employeeId)
+    ? attForm.employeeId
+    : employees[0]?.id || '';
+  const resolvedLeaveEmpId = employees.some((e) => e.id === leaveForm.employeeId)
+    ? leaveForm.employeeId
+    : employees[0]?.id || '';
+  const resolvedResEmpId = employees.some((e) => e.id === resForm.employeeId)
+    ? resForm.employeeId
+    : employees[0]?.id || '';
+
   async function submitAttendance(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await api.recordAttendance({ businessId: bizId, ...attForm, employeeId: attForm.employeeId || employees[0]?.id });
+      await api.recordAttendance({ businessId: bizId, ...attForm, employeeId: resolvedAttEmpId });
       await refreshWorkspace();
       toast('Attendance logged.');
     } catch (err) {
@@ -708,7 +718,7 @@ export function HrCentrePage() {
   async function submitLeave(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await api.createLeaveRequest({ businessId: bizId, ...leaveForm, employeeId: leaveForm.employeeId || employees[0]?.id });
+      await api.createLeaveRequest({ businessId: bizId, ...leaveForm, employeeId: resolvedLeaveEmpId });
       setLeaveForm((f) => ({ ...f, reason: '' }));
       await refreshWorkspace();
       toast('Leave request logged.');
@@ -746,7 +756,7 @@ export function HrCentrePage() {
   async function submitResignation(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await api.createResignation({ businessId: bizId, ...resForm, employeeId: resForm.employeeId || employees[0]?.id });
+      await api.createResignation({ businessId: bizId, ...resForm, employeeId: resolvedResEmpId });
       setResForm((f) => ({ ...f, reason: '' }));
       await refreshWorkspace();
       toast('Resignation notice recorded.');
@@ -793,7 +803,7 @@ export function HrCentrePage() {
             <label className="block space-y-1 text-xs font-medium sm:col-span-2">
               <span>Employee</span>
               <select
-                value={attForm.employeeId}
+                value={resolvedAttEmpId}
                 onChange={(e) => setAttForm({ ...attForm, employeeId: e.target.value })}
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               >
@@ -862,7 +872,7 @@ export function HrCentrePage() {
         <div className="space-y-5">
           <form onSubmit={submitLeave} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-5 items-end">
             <select
-              value={leaveForm.employeeId}
+              value={resolvedLeaveEmpId}
               onChange={(e) => setLeaveForm({ ...leaveForm, employeeId: e.target.value })}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             >
@@ -1032,7 +1042,7 @@ export function HrCentrePage() {
         <div className="space-y-5">
           <form onSubmit={submitResignation} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-4 items-end">
             <select
-              value={resForm.employeeId}
+              value={resolvedResEmpId}
               onChange={(e) => setResForm({ ...resForm, employeeId: e.target.value })}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             >

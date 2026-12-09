@@ -29,19 +29,26 @@ function formatCedi(amount: number, currency?: string): string {
   })}`;
 }
 
-function findMyEmployee(
+function findMyEmployees(
   employees: Employee[],
   user: { id: string; email?: string; fullName?: string } | null
-): Employee | undefined {
-  if (!user) return undefined;
+): Employee[] {
+  if (!user) return [];
   const emailLower = (user.email || '').trim().toLowerCase();
   const nameUpper = (user.fullName || '').trim().toUpperCase();
-  return employees.find(
+  return employees.filter(
     (e) =>
       (e.userId && e.userId === user.id) ||
       (emailLower && (e.email || '').trim().toLowerCase() === emailLower) ||
       (nameUpper && e.fullName.trim().toUpperCase() === nameUpper)
   );
+}
+
+function findMyEmployee(
+  employees: Employee[],
+  user: { id: string; email?: string; fullName?: string } | null
+): Employee | undefined {
+  return findMyEmployees(employees, user)[0];
 }
 
 function formatEmploymentType(type: Employee['employmentType']): string {
@@ -97,6 +104,11 @@ function ModalShell({
 
 interface PayslipRow {
   runId: string;
+  businessId: string;
+  businessName: string;
+  businessCurrency?: string;
+  businessLogoUrl?: string;
+  businessAddress?: string;
   period: string;
   runDate: string;
   status: 'approved' | 'paid';
@@ -118,24 +130,30 @@ function MyPayslipsCard() {
 
   const myPayslips = useMemo<PayslipRow[]>(() => {
     if (!user || !workspace) return [];
-    const bizEmployees = (workspace.employees || []).filter((e) => e.businessId === bizId);
-    const mine = findMyEmployee(bizEmployees, user);
-    if (!mine) return [];
+    const allMyEmployees = findMyEmployees(workspace.employees || [], user);
+    if (allMyEmployees.length === 0) return [];
+    const myEmpIds = new Set(allMyEmployees.map((e) => e.id));
+    const myStaffNos = new Set(allMyEmployees.map((e) => e.staffNumber).filter(Boolean));
+    const bizMap = new Map((workspace.businesses || []).map((b) => [b.id, b]));
 
     const runs = (workspace.payrollRuns || []).filter(
-      (r) => r.businessId === bizId && (r.status === 'approved' || r.status === 'paid')
+      (r) => r.status === 'approved' || r.status === 'paid'
     );
 
     const rows: PayslipRow[] = [];
     for (const run of runs) {
       const item = run.items.find(
-        (i) =>
-          i.employeeId === mine.id ||
-          (mine.staffNumber && i.staffNumber === mine.staffNumber)
+        (i) => myEmpIds.has(i.employeeId) || (i.staffNumber && myStaffNos.has(i.staffNumber))
       );
       if (item) {
+        const slipBiz = bizMap.get(run.businessId);
         rows.push({
           runId: run.id,
+          businessId: run.businessId,
+          businessName: slipBiz?.name || activeBusiness?.name || "G'GAP",
+          businessCurrency: slipBiz?.currency || currency,
+          businessLogoUrl: slipBiz?.logoUrl,
+          businessAddress: slipBiz?.address,
           period: run.monthLabel,
           runDate: run.runDate,
           status: run.status as 'approved' | 'paid',
@@ -150,8 +168,13 @@ function MyPayslipsCard() {
         });
       }
     }
+    rows.sort((a, b) => {
+      if (a.businessId === bizId && b.businessId !== bizId) return -1;
+      if (b.businessId === bizId && a.businessId !== bizId) return 1;
+      return b.runDate.localeCompare(a.runDate);
+    });
     return rows;
-  }, [workspace, bizId, user]);
+  }, [workspace, bizId, activeBusiness, currency, user]);
 
   return (
     <>
@@ -173,44 +196,57 @@ function MyPayslipsCard() {
               </tr>
             </thead>
             <tbody>
-              {myPayslips.map((slip) => (
-                <tr key={slip.runId} className="border-b border-border/70 last:border-b-0">
-                  <td className="py-3.5 pr-4 font-medium text-foreground">
-                    <span>{slip.period}</span>
-                    <span className="ml-2 inline-block rounded-xs bg-muted px-1.5 py-0.5 text-[11px] capitalize text-muted-foreground">
-                      {slip.status}
-                    </span>
-                  </td>
-                  <td className="py-3.5 px-4 tabular-nums text-foreground">
-                    {formatCedi(slip.gross, currency)}
-                  </td>
-                  <td className="py-3.5 px-4 tabular-nums text-foreground">
-                    {formatCedi(slip.ssnitEmployee, currency)}
-                  </td>
-                  <td className="py-3.5 px-4 tabular-nums text-foreground">
-                    {formatCedi(slip.paye, currency)}
-                  </td>
-                  <td className="py-3.5 px-4 tabular-nums text-foreground">
-                    {formatCedi(slip.employeeSavings, currency)}
-                  </td>
-                  <td className="py-3.5 px-4 tabular-nums text-foreground">
-                    {formatCedi(slip.otherDeductions, currency)}
-                  </td>
-                  <td className="py-3.5 pl-4 text-right font-semibold tabular-nums text-foreground">
-                    {formatCedi(slip.netPay, currency)}
-                  </td>
-                  <td className="py-3.5 pl-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setPrintingSlip(slip)}
-                      className="inline-flex items-center gap-1 rounded-xs border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted"
-                    >
-                      <Printer className="h-3.5 w-3.5" />
-                      Print
-                    </button>
+              {myPayslips.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                    No approved or paid payslips yet.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                myPayslips.map((slip) => (
+                  <tr key={slip.runId} className="border-b border-border/70 last:border-b-0">
+                    <td className="py-3.5 pr-4 font-medium text-foreground">
+                      <span>{slip.period}</span>
+                      <span className="ml-2 inline-block rounded-xs bg-muted px-1.5 py-0.5 text-[11px] capitalize text-muted-foreground">
+                        {slip.status}
+                      </span>
+                      {slip.businessId !== bizId && (
+                        <span className="block text-[11px] font-normal text-muted-foreground">
+                          {slip.businessName}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 tabular-nums text-foreground">
+                      {formatCedi(slip.gross, slip.businessCurrency)}
+                    </td>
+                    <td className="py-3.5 px-4 tabular-nums text-foreground">
+                      {formatCedi(slip.ssnitEmployee, slip.businessCurrency)}
+                    </td>
+                    <td className="py-3.5 px-4 tabular-nums text-foreground">
+                      {formatCedi(slip.paye, slip.businessCurrency)}
+                    </td>
+                    <td className="py-3.5 px-4 tabular-nums text-foreground">
+                      {formatCedi(slip.employeeSavings, slip.businessCurrency)}
+                    </td>
+                    <td className="py-3.5 px-4 tabular-nums text-foreground">
+                      {formatCedi(slip.otherDeductions, slip.businessCurrency)}
+                    </td>
+                    <td className="py-3.5 pl-4 text-right font-semibold tabular-nums text-foreground">
+                      {formatCedi(slip.netPay, slip.businessCurrency)}
+                    </td>
+                    <td className="py-3.5 pl-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setPrintingSlip(slip)}
+                        className="inline-flex items-center gap-1 rounded-xs border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        Print
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -219,24 +255,26 @@ function MyPayslipsCard() {
       {printingSlip && (
         <ModalShell
           title={`Payslip · ${printingSlip.period}`}
-          subtitle={activeBusiness?.name || "G'GAP"}
+          subtitle={printingSlip.businessName || activeBusiness?.name || "G'GAP"}
           onClose={() => setPrintingSlip(null)}
           maxWidth="max-w-md"
         >
           <div className="space-y-4 text-sm">
-            {activeBusiness?.logoUrl && (
+            {(printingSlip.businessLogoUrl || activeBusiness?.logoUrl) && (
               <div className="flex items-center gap-3 pb-1">
                 <img
-                  src={activeBusiness.logoUrl}
-                  alt={`${activeBusiness.name} logo`}
+                  src={printingSlip.businessLogoUrl || activeBusiness?.logoUrl}
+                  alt={`${printingSlip.businessName} logo`}
                   className="size-11 shrink-0 rounded-lg border border-border bg-white p-1 object-contain"
                 />
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wider text-primary">
-                    {activeBusiness.name}
+                    {printingSlip.businessName}
                   </p>
-                  {activeBusiness.address && (
-                    <p className="text-[11px] text-muted-foreground">{activeBusiness.address}</p>
+                  {(printingSlip.businessAddress || activeBusiness?.address) && (
+                    <p className="text-[11px] text-muted-foreground">
+                      {printingSlip.businessAddress || activeBusiness?.address}
+                    </p>
                   )}
                 </div>
               </div>
@@ -975,12 +1013,13 @@ export function EmployeeSavingsView() {
 
 // ─── 3. Employees (/payroll/employees) ──────────────────────────────────────
 export function EmployeesDirectoryView() {
-  const { workspace, activeBusiness, user, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency;
   const isManager = Boolean(
     user && ['ceo', 'business_manager', 'hr_manager'].includes(user.role)
   );
+  const [enrollingCeo, setEnrollingCeo] = useState(false);
 
   const [hrTab, setHrTab] = useState<'resignation' | 'leave'>('resignation');
   const [search, setSearch] = useState('');
@@ -1522,17 +1561,48 @@ export function EmployeesDirectoryView() {
         </div>
       </div>
 
-      {/* Action bar: New employee + Search */}
+      {/* Action bar: New employee + CEO actions + Search */}
       <div className="flex flex-wrap items-center gap-3">
         {isManager && (
           <button
             type="button"
             onClick={() => setShowNew(true)}
-            className="h-10 rounded-xs bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:opacity-90"
+            className="h-10 rounded-xs bg-primary px-5 text-sm font-semibold text-primary-foreground transition hover:opacity-90 whitespace-nowrap cursor-pointer"
           >
             New employee
           </button>
         )}
+        {isManager &&
+          bizId &&
+          !findMyEmployee(employees, user) &&
+          user?.role === 'ceo' && (
+            <button
+              type="button"
+              disabled={enrollingCeo}
+              onClick={async () => {
+                setEnrollingCeo(true);
+                try {
+                  await api.enrollCeoEmployee(bizId);
+                  await refreshWorkspace();
+                  toast(`CEO added to ${activeBusiness?.name || 'business'} employee roster.`, 'success');
+                } catch (err) {
+                  toast(err instanceof Error ? err.message : 'Could not add CEO to roster.', 'error');
+                } finally {
+                  setEnrollingCeo(false);
+                }
+              }}
+              className="h-10 rounded-xs border border-primary bg-primary/10 px-4 text-sm font-semibold text-primary transition hover:bg-primary/15 whitespace-nowrap cursor-pointer disabled:opacity-50"
+            >
+              {enrollingCeo ? 'Adding CEO...' : 'Add CEO to this business'}
+            </button>
+          )}
+        <button
+          type="button"
+          onClick={() => navigate('/onboarding')}
+          className="h-10 rounded-xs border border-border bg-card px-4 text-sm font-medium text-foreground transition hover:bg-muted whitespace-nowrap cursor-pointer"
+        >
+          My Employee File
+        </button>
         <input
           type="search"
           value={search}
@@ -1624,6 +1694,11 @@ export function EmployeesDirectoryView() {
                           {Number(emp.savingsDeduction || 0) > 0 && (
                             <p className="mt-0.5 text-[11px] text-muted-foreground">
                               Monthly savings deduction: {formatCedi(emp.savingsDeduction || 0, currency)}
+                            </p>
+                          )}
+                          {isSelf && Number(emp.basicSalary || 0) <= 0 && (
+                            <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">
+                              Basic salary is GH₵0.00 — click Edit to set CEO salary &amp; allowances
                             </p>
                           )}
                           {missingPayout && (
@@ -2785,10 +2860,10 @@ export function AllowancesDeductionsView() {
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-foreground">
-          Allowances &amp; deductions
+          Allowances, incentives &amp; deductions
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Allowances and deductions used when payroll is prepared for this business.
+          Allowances, performance incentives, bonuses, and deductions applied when payroll is prepared for staff (including the CEO).
         </p>
       </div>
 
@@ -2797,7 +2872,7 @@ export function AllowancesDeductionsView() {
           <button
             type="button"
             onClick={openCreate}
-            className="rounded-xs bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition hover:opacity-90"
+            className="rounded-xs bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition hover:opacity-90 cursor-pointer"
           >
             New pay item
           </button>
@@ -2823,14 +2898,14 @@ export function AllowancesDeductionsView() {
             {payItems.length === 0 ? (
               <tr>
                 <td colSpan={6} className="py-16 text-center text-sm text-muted-foreground">
-                  No allowances or deductions yet.
+                  No allowances, incentives, or deductions yet.
                 </td>
               </tr>
             ) : (
               payItems.map((item) => {
                 const appliesLabel =
                   item.appliesTo === 'all'
-                    ? 'All staff'
+                    ? 'All staff (incl. CEO)'
                     : item.appliesToLabel ||
                       employees.find((e) => e.id === item.appliesTo)?.fullName ||
                       'Specific employee';
@@ -2902,7 +2977,7 @@ export function AllowancesDeductionsView() {
               <input
                 type="text"
                 required
-                placeholder="e.g. Transport allowance, Staff welfare"
+                placeholder="e.g. Executive incentive, Transport allowance, Commission"
                 value={form.name}
                 onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
                 className="h-10 w-full rounded-xs border border-border bg-background px-3 text-sm"
@@ -2921,7 +2996,7 @@ export function AllowancesDeductionsView() {
                   }
                   className="h-10 w-full rounded-xs border border-border bg-background px-3 text-sm"
                 >
-                  <option value="allowance">Allowance</option>
+                  <option value="allowance">Allowance / Incentive</option>
                   <option value="deduction">Deduction</option>
                 </select>
               </div>
@@ -2981,10 +3056,10 @@ export function AllowancesDeductionsView() {
                 onChange={(e) => setForm((p) => ({ ...p, appliesTo: e.target.value }))}
                 className="h-10 w-full rounded-xs border border-border bg-background px-3 text-sm"
               >
-                <option value="all">All staff</option>
+                <option value="all">All staff (including CEO)</option>
                 {employees.map((e) => (
                   <option key={e.id} value={e.id}>
-                    {e.fullName}
+                    {e.fullName}{e.jobTitle ? ` · ${e.jobTitle}` : ''}
                   </option>
                 ))}
               </select>

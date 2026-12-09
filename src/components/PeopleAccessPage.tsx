@@ -188,7 +188,9 @@ export function PeopleAccessPage() {
       ? businesses.find((b) => b.id === u.businessId)?.name
       : undefined;
     if (u.role === 'ceo') {
-      return [`${label} · Global`];
+      const list = [`${label} · Global`];
+      if (empBizName) list.push(`Employee · ${empBizName}`);
+      return list;
     }
     const badges: string[] = [];
     if (!assignedBiz) {
@@ -513,6 +515,24 @@ export function PeopleAccessPage() {
                     <td className="px-6 py-5 text-right">
                       <div className="inline-flex flex-col items-end gap-2">
                         <div className="inline-flex items-center gap-5 text-xs font-semibold">
+                          {u.role === 'ceo' && !linkedEmp && businesses[0] && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const targetBizId = u.businessId || businesses[0].id;
+                                  await api.enrollCeoEmployee(targetBizId, { userId: u.id });
+                                  await refreshWorkspace();
+                                  toast(`${u.fullName} enrolled as an employee on payroll.`, 'success');
+                                } catch (err) {
+                                  toast(err instanceof Error ? err.message : 'Failed to enroll CEO.', 'error');
+                                }
+                              }}
+                              className="cursor-pointer text-primary transition hover:opacity-80"
+                            >
+                              Enroll on payroll
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {

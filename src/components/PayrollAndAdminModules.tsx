@@ -471,7 +471,17 @@ export function PayrollRunsPage() {
     }
   }
 
-  return (
+      const activeStaffInBiz = (workspace?.employees || []).filter(
+        (e) => e.businessId === bizId && e.status === 'active'
+      );
+      const userEmailLower = (user?.email || '').trim().toLowerCase();
+      const ceoEmpInBiz = activeStaffInBiz.find(
+        (e) =>
+          (user && e.userId === user.id) ||
+          (userEmailLower && (e.email || '').trim().toLowerCase() === userEmailLower)
+      );
+
+      return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -480,7 +490,7 @@ export function PayrollRunsPage() {
             Payroll Runs
           </h1>
           <p className="text-sm text-muted-foreground">
-            Automated Ghanaian SSNIT (5.5% employee / 13% employer) &amp; GRA PAYE calculations.
+            Automated Ghanaian SSNIT (5.5% employee / 13% employer) &amp; GRA PAYE calculations for all staff including the CEO.
           </p>
         </div>
         <form onSubmit={executePayroll} className="flex gap-2">
@@ -498,6 +508,54 @@ export function PayrollRunsPage() {
           </button>
         </form>
       </div>
+
+      {isCeo && activeBusiness && !ceoEmpInBiz && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm">
+          <div>
+            <p className="font-medium text-foreground">
+              You are not yet listed on {activeBusiness.name}&apos;s payroll roster
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Add your CEO employee record here to receive basic salary, allowances, and incentives from this business.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={running}
+            onClick={async () => {
+              setRunning(true);
+              try {
+                await api.enrollCeoEmployee(bizId);
+                await refreshWorkspace();
+                toast(`CEO added to ${activeBusiness.name} payroll roster. Edit basic salary in Employees.`, 'success');
+              } catch (err) {
+                toast((err as Error).message, 'error');
+              } finally {
+                setRunning(false);
+              }
+            }}
+            className="h-9 rounded-md bg-primary px-3.5 text-xs font-semibold text-primary-foreground hover:opacity-90 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            Add CEO to Payroll
+          </button>
+        </div>
+      )}
+
+      {isCeo && ceoEmpInBiz && Number(ceoEmpInBiz.basicSalary || 0) <= 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm">
+          <p className="text-xs text-foreground">
+            Your CEO employee record ({ceoEmpInBiz.staffNumber}) currently has Basic Salary set to{' '}
+            <span className="font-semibold">GH₵0.00</span>. Set your monthly salary in Employees so payroll includes it.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/payroll/employees')}
+            className="h-8 rounded-md border border-border bg-card px-3 text-xs font-semibold text-foreground hover:bg-muted whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Set CEO Salary →
+          </button>
+        </div>
+      )}
 
       {runs.length === 0 ? (
         <EmptyState
@@ -900,10 +958,32 @@ export function PayrollRunDetailPage({ runId }: { runId: string }) {
 export function MyPayslipPage() {
   const { workspace, activeBusiness, user } = useApp();
   const runs = workspace?.payrollRuns || [];
-  const latestRun = runs[0];
-  const myEmp = workspace?.employees.find((e) => e.userId === user?.id) || workspace?.employees[0];
-  const mySlip = latestRun?.items.find((i) => i.employeeId === myEmp?.id);
-  const slipBiz = workspace?.businesses.find((b) => b.id === myEmp?.businessId) || activeBusiness;
+  const emailLower = (user?.email || '').trim().toLowerCase();
+  const nameUpper = (user?.fullName || '').trim().toUpperCase();
+  const myEmps = (workspace?.employees || []).filter(
+    (e) =>
+      user &&
+      ((e.userId && e.userId === user.id) ||
+        (emailLower && (e.email || '').trim().toLowerCase() === emailLower) ||
+        (nameUpper && e.fullName.trim().toUpperCase() === nameUpper))
+  );
+  const myEmpIds = new Set(myEmps.map((e) => e.id));
+  const myStaffNos = new Set(myEmps.map((e) => e.staffNumber).filter(Boolean));
+  const latestRun = runs.find(
+    (r) =>
+      (r.status === 'approved' || r.status === 'paid') &&
+      r.items.some((i) => myEmpIds.has(i.employeeId) || (i.staffNumber && myStaffNos.has(i.staffNumber)))
+  );
+  const mySlip = latestRun?.items.find(
+    (i) => myEmpIds.has(i.employeeId) || (i.staffNumber && myStaffNos.has(i.staffNumber))
+  );
+  const myEmp =
+    myEmps.find((e) => e.id === mySlip?.employeeId) ||
+    myEmps.find((e) => e.businessId === activeBusiness?.id) ||
+    myEmps[0];
+  const slipBiz =
+    workspace?.businesses.find((b) => b.id === (latestRun?.businessId || myEmp?.businessId)) ||
+    activeBusiness;
 
   return (
     <div className="max-w-2xl space-y-5">
@@ -922,7 +1002,7 @@ export function MyPayslipPage() {
         </button>
       </div>
 
-      {!mySlip ? (
+      {!mySlip || !latestRun ? (
         <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
           No payslip generated yet.
         </div>
@@ -2009,7 +2089,7 @@ export function GlobalSettingsPage() {
 }
 
 export function ProfilePage() {
-  const { user, refreshWorkspace, toast } = useApp();
+  const { user, navigate, refreshWorkspace, toast } = useApp();
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [form, setForm] = useState({
     fullName: user?.fullName || '',
@@ -2085,11 +2165,20 @@ export function ProfilePage() {
 
   return (
     <div className="max-w-2xl space-y-5">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">My Profile</h1>
-        <p className="text-sm text-muted-foreground">
-          {user?.email} · {user ? ROLE_LABELS[user.role] : ''}
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">My Profile</h1>
+          <p className="text-sm text-muted-foreground">
+            {user?.email} · {user ? ROLE_LABELS[user.role] : ''}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('/onboarding')}
+          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-semibold text-foreground hover:bg-muted whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          Complete / Edit Employee File
+        </button>
       </div>
       <form onSubmit={save} className="rounded-xl border border-border bg-card p-6 space-y-5">
         {/* Profile Picture */}

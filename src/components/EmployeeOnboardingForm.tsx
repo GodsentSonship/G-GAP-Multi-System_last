@@ -238,23 +238,64 @@ export function EmployeeOnboardingForm() {
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const hydratedRef = useRef(false);
+  const hydratedUserRef = useRef(false);
+  const hydratedEmpRef = useRef(false);
 
   useEffect(() => {
-    if (hydratedRef.current || !user) return;
-    hydratedRef.current = true;
-    setFullName((prev) => prev || existingEmployee?.fullName || user.fullName || '');
-    setPhone((prev) => prev || existingEmployee?.phone || user.phone || '');
-    setRegion((prev) => prev || existingEmployee?.region || user.region || 'Central');
-    setDistrict((prev) => prev || existingEmployee?.district || user.district || '');
-    setGhanaPostGps((prev) => prev || existingEmployee?.ghanaPostGps || user.ghanaPostGps || '');
-    setMomoNumber((prev) => prev || existingEmployee?.momoNumber || user.momoNumber || user.phone || '');
-    setMomoAccountName((prev) => prev || existingEmployee?.momoAccountName || user.fullName || '');
-    setBankAccountName((prev) => prev || existingEmployee?.bankAccountName || user.fullName || '');
-    if (!passportPhotoUrl && (existingEmployee?.passportPhotoUrl || user.avatarUrl)) {
-      setPassportPhotoUrl(existingEmployee?.passportPhotoUrl || user.avatarUrl || '');
+    if (!user) return;
+    if (!hydratedUserRef.current) {
+      hydratedUserRef.current = true;
+      setFullName((prev) => prev || user.fullName || '');
+      setPhone((prev) => prev || user.phone || '');
+      setRegion((prev) => prev || user.region || 'Central');
+      setDistrict((prev) => prev || user.district || '');
+      setGhanaPostGps((prev) => prev || user.ghanaPostGps || '');
+      setMomoNumber((prev) => prev || user.momoNumber || user.phone || '');
+      setMomoAccountName((prev) => prev || user.fullName || '');
+      setBankAccountName((prev) => prev || user.fullName || '');
+      if (user.avatarUrl) setPassportPhotoUrl((prev) => prev || user.avatarUrl || '');
     }
-  }, [user, existingEmployee, passportPhotoUrl]);
+    if (existingEmployee && !hydratedEmpRef.current) {
+      hydratedEmpRef.current = true;
+      if (existingEmployee.passportPhotoUrl) setPassportPhotoUrl(existingEmployee.passportPhotoUrl);
+      if (existingEmployee.fullName) setFullName(existingEmployee.fullName);
+      if (existingEmployee.dateOfBirth) setDateOfBirth(existingEmployee.dateOfBirth);
+      if (existingEmployee.gender) setGender(existingEmployee.gender);
+      if (existingEmployee.maritalStatus) setMaritalStatus(existingEmployee.maritalStatus);
+      if (existingEmployee.nationality) setNationality(existingEmployee.nationality);
+      if (existingEmployee.hometown) setHometown(existingEmployee.hometown);
+      if (existingEmployee.phone) setPhone(existingEmployee.phone);
+      if (existingEmployee.ghanaCardNumber) setGhanaCardNumber(existingEmployee.ghanaCardNumber);
+      if (existingEmployee.residentialAddress) setResidentialAddress(existingEmployee.residentialAddress);
+      if (existingEmployee.region) setRegion(existingEmployee.region);
+      if (existingEmployee.district) setDistrict(existingEmployee.district);
+      if (existingEmployee.ghanaPostGps) setGhanaPostGps(existingEmployee.ghanaPostGps);
+      if (existingEmployee.languagesSpoken) setLanguagesSpoken(existingEmployee.languagesSpoken);
+      if (existingEmployee.highestQualification) setHighestQualification(existingEmployee.highestQualification);
+      if (existingEmployee.institution) setInstitution(existingEmployee.institution);
+      if (existingEmployee.yearCompleted) setYearCompleted(existingEmployee.yearCompleted);
+      if (existingEmployee.skills) setSkills(existingEmployee.skills);
+      if (existingEmployee.previousExperience) setPreviousExperience(existingEmployee.previousExperience);
+      if (existingEmployee.ssnitNumber) setSsnitNumber(existingEmployee.ssnitNumber);
+      if (existingEmployee.tinNumber) setTinNumber(existingEmployee.tinNumber);
+      if (existingEmployee.payoutMethod) setPayoutMethod(existingEmployee.payoutMethod);
+      if (existingEmployee.momoNetwork) setMomoNetwork(existingEmployee.momoNetwork);
+      if (existingEmployee.momoNumber) setMomoNumber(existingEmployee.momoNumber);
+      if (existingEmployee.momoAccountName) setMomoAccountName(existingEmployee.momoAccountName);
+      if (existingEmployee.bankName) setBankName(existingEmployee.bankName);
+      if (existingEmployee.bankBranch) setBankBranch(existingEmployee.bankBranch);
+      if (existingEmployee.bankAccount) setBankAccount(existingEmployee.bankAccount);
+      if (existingEmployee.bankAccountName) setBankAccountName(existingEmployee.bankAccountName);
+      if (existingEmployee.emergencyContactName) setEmergencyContactName(existingEmployee.emergencyContactName);
+      if (existingEmployee.emergencyContactRelation) setEmergencyContactRelation(existingEmployee.emergencyContactRelation);
+      if (existingEmployee.emergencyContactPhone) setEmergencyContactPhone(existingEmployee.emergencyContactPhone);
+      if (existingEmployee.emergencyContactAddress) setEmergencyContactAddress(existingEmployee.emergencyContactAddress);
+      if (existingEmployee.guarantorName) setGuarantorName(existingEmployee.guarantorName);
+      if (existingEmployee.guarantorRelation) setGuarantorRelation(existingEmployee.guarantorRelation);
+      if (existingEmployee.guarantorPhone) setGuarantorPhone(existingEmployee.guarantorPhone);
+      if (existingEmployee.guarantorAddress) setGuarantorAddress(existingEmployee.guarantorAddress);
+    }
+  }, [user, existingEmployee]);
 
   if (authLoading) {
     return (
@@ -396,10 +437,12 @@ export function EmployeeOnboardingForm() {
         setAuthUser(res.user);
       }
       await refreshWorkspace({ silent: true });
-      toast('Employee file submitted successfully! Welcome aboard.', 'success');
+      toast('Employee file submitted successfully!', 'success');
       const finalUser = res.user || user;
       if (finalUser?.businessId && finalUser.role !== 'ceo') {
         navigate(`/businesses/${finalUser.businessId}`, { replace: true });
+      } else if (finalUser?.role === 'ceo') {
+        navigate('/payroll/employees', { replace: true });
       } else {
         navigate('/hub', { replace: true });
       }
@@ -443,17 +486,28 @@ export function EmployeeOnboardingForm() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={async () => {
-              await signOut();
-              navigate('/auth', { replace: true });
-            }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-muted hover:text-foreground cursor-pointer"
-          >
-            <LogOut className="size-3.5" />
-            Sign out
-          </button>
+          <div className="flex items-center gap-2">
+            {(user.role === 'ceo' || !user.needsOnboarding) && (
+              <button
+                type="button"
+                onClick={() => navigate(user.role === 'ceo' ? '/payroll/employees' : '/profile')}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-muted cursor-pointer"
+              >
+                Back to Workspace
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                await signOut();
+                navigate('/auth', { replace: true });
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-muted hover:text-foreground cursor-pointer"
+            >
+              <LogOut className="size-3.5" />
+              Sign out
+            </button>
+          </div>
         </div>
 
         {/* Instruction notice */}
