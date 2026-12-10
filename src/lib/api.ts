@@ -566,6 +566,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  updateMoneyAccount: (id: string, body: Record<string, unknown>) =>
+    request<MoneyAccount>(`/api/workspace/money-accounts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   deleteMoneyAccount: (id: string) =>
     request<{ ok: boolean }>(`/api/workspace/money-accounts/${encodeURIComponent(id)}`, {
       method: 'DELETE',
@@ -1236,6 +1241,10 @@ export const api = {
     request<BusinessLoan>(`/api/workspace/loans/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
+    }),
+  deleteLoan: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/loans/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
   getAccessControl: () =>
     request<{

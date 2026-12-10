@@ -22,11 +22,11 @@ import { api } from '../lib/api';
 import { computeEmployeeAttendanceForPeriod } from '../lib/attendance';
 import { exportCsv, formatDate, formatDateTime, formatMoney } from '../lib/format';
 import { readOutbox, removeOutboxItem, writeOutbox, type OutboxItem } from '../lib/outbox';
+import { BankAndMomoPanel } from './BankAndMomoPanel';
 import { ClockTimerSettingsPanel } from './ClockTimerSettingsPanel';
 
 export function LiquidityPage() {
   const { workspace, activeBusiness, navigate } = useApp();
-  const businesses = workspace?.businesses || [];
   const allAccounts = workspace?.moneyAccounts || [];
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
@@ -48,13 +48,6 @@ export function LiquidityPage() {
     }
     return sums;
   }, [bizAccounts]);
-  const groupByKind = useMemo(() => {
-    const sums = { cash: 0, momo: 0, bank: 0 };
-    for (const a of allAccounts) {
-      sums[a.kind] += a.balance;
-    }
-    return sums;
-  }, [allAccounts]);
 
   const receivables = bizInvoices.reduce(
     (s, inv) => s + Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)),
@@ -126,31 +119,39 @@ export function LiquidityPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
             <Landmark className="size-6 text-primary" />
-            Cash &amp; Liquidity Position
+            Bank, MoMo &amp; Cash Liquidity
           </h1>
           <p className="text-sm text-muted-foreground">
-            Live cash desk, Mobile Money wallet, and bank treasury with plain-English explanations for management decisions.
+            Manage bank accounts, Mobile Money wallets, cash desks, and real-time solvency positions.
           </p>
         </div>
         <button
           type="button"
           onClick={() => navigate('/finance/closing')}
-          className="min-h-[40px] rounded-md border border-border bg-card px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+          className="min-h-[40px] rounded-md border border-border bg-card px-4 text-sm font-medium hover:bg-secondary cursor-pointer whitespace-nowrap shrink-0"
         >
           Daily closing sheet →
         </button>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-primary/25 bg-primary/5 p-5 space-y-1">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Group Liquidity</div>
+      {/* Redesigned Interactive Bank, MoMo & Cash Accounts Manager */}
+      <BankAndMomoPanel
+        businessId={bizId}
+        allowAllBusinesses
+        title="Bank, Mobile Money & Cash Channels"
+        subtitle="Inspect, filter, add, or edit settlement accounts across the active business or the entire group."
+      />
+
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 rounded-xl border border-border bg-card divide-y sm:divide-y-0 sm:divide-x divide-border overflow-hidden">
+        <div className="p-5 space-y-1">
+          <div className="text-xs font-medium text-muted-foreground">Group Liquidity</div>
           <div className="text-2xl font-bold text-primary tabular-nums">{formatMoney(groupTotal)}</div>
           <p className="text-xs text-muted-foreground">
             Combined cash across all {allAccounts.length} accounts in every G&apos;GAP subsidiary.
           </p>
         </div>
-        <div className="rounded-xl border border-border bg-card p-5 space-y-1">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <div className="p-5 space-y-1">
+          <div className="text-xs font-medium text-muted-foreground">
             {activeBusiness?.name || 'Active business'}
           </div>
           <div className="text-2xl font-semibold tabular-nums">{formatMoney(bizTotal, currency)}</div>
@@ -158,8 +159,8 @@ export function LiquidityPage() {
             Immediately spendable cash ({bizAccounts.length} local accounts) before collecting debtors.
           </p>
         </div>
-        <div className="rounded-xl border border-border bg-card p-5 space-y-1">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Net Liquid Position</div>
+        <div className="p-5 space-y-1">
+          <div className="text-xs font-medium text-muted-foreground">Net Liquid Position</div>
           <div className={`text-2xl font-semibold tabular-nums ${netLiquidPosition >= 0 ? 'text-emerald-700' : 'text-destructive'}`}>
             {formatMoney(netLiquidPosition, currency)}
           </div>
@@ -167,8 +168,8 @@ export function LiquidityPage() {
             Cash + receivables minus loans &amp; open POs. Shows true solvency buffer.
           </p>
         </div>
-        <div className="rounded-xl border border-border bg-card p-5 space-y-1">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Quick Ratio</div>
+        <div className="p-5 space-y-1">
+          <div className="text-xs font-medium text-muted-foreground">Quick Ratio</div>
           <div className="text-2xl font-semibold tabular-nums">
             {quickRatio === null ? 'Debt-Free' : `${quickRatio.toFixed(2)}×`}
           </div>
@@ -203,45 +204,6 @@ export function LiquidityPage() {
             </div>
           ))}
         </div>
-      </div>
-
-      {/* Group Accounts Breakdown */}
-      <div className="rounded-xl border border-border bg-card overflow-x-auto">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold">All Group Cash, MoMo &amp; Bank Accounts</h2>
-          <span className="text-xs text-muted-foreground tabular-nums">
-            Group Totals — Cash {formatMoney(groupByKind.cash)} · MoMo {formatMoney(groupByKind.momo)} · Bank {formatMoney(groupByKind.bank)}
-          </span>
-        </div>
-        <table className="w-full text-sm">
-          <thead className="bg-muted/50 text-xs text-muted-foreground">
-            <tr>
-              <th className="px-4 py-3 text-left font-medium">Business</th>
-              <th className="px-4 py-3 text-left font-medium">Account Name</th>
-              <th className="px-4 py-3 text-left font-medium">Provider / Kind</th>
-              <th className="px-4 py-3 text-left font-medium">Account #</th>
-              <th className="px-4 py-3 text-right font-medium">Available Balance</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {allAccounts.map((acc) => {
-              const biz = businesses.find((b) => b.id === acc.businessId);
-              return (
-                <tr key={acc.id} className={acc.businessId === activeBusiness?.id ? 'bg-primary/5' : ''}>
-                  <td className="px-4 py-3 font-medium">{biz?.name || 'Group'}</td>
-                  <td className="px-4 py-3">{acc.name}</td>
-                  <td className="px-4 py-3 text-xs text-muted-foreground uppercase">
-                    {acc.provider} · {acc.kind}
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs">{acc.accountNumber}</td>
-                  <td className="px-4 py-3 text-right font-semibold tabular-nums text-primary">
-                    {formatMoney(acc.balance, biz?.currency)}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
       </div>
     </div>
   );

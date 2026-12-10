@@ -5154,7 +5154,11 @@ async function startServer() {
   app.post('/api/workspace/money-accounts', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
-    const name = String(req.body.name || '').trim();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can create Bank, MoMo, or Cash accounts.' });
+      return;
+    }
+    const name = String(req.body.name || '').trim().slice(0, 120);
     if (!name) {
       res.status(400).json({ error: 'Account name is required.' });
       return;
@@ -5163,22 +5167,107 @@ async function startServer() {
       | 'cash'
       | 'momo'
       | 'bank';
+    const rawBalance = Number(req.body.balance ?? 0);
+    if (!Number.isFinite(rawBalance) || rawBalance < 0) {
+      res.status(400).json({ error: 'Opening balance must be zero or greater.' });
+      return;
+    }
     const acc = {
       id: `acc-${Date.now()}`,
       businessId: req.body.businessId,
       name,
       kind,
-      accountNumber: String(req.body.accountNumber || '').trim(),
-      provider: String(req.body.provider || (kind === 'momo' ? 'MTN MoMo' : kind === 'bank' ? 'Bank' : 'Cash Drawer')).trim(),
-      balance: Math.max(0, Number(req.body.balance || 0)),
+      accountNumber: String(req.body.accountNumber || '').trim().slice(0, 80),
+      provider: String(req.body.provider || (kind === 'momo' ? 'MTN MoMo' : kind === 'bank' ? 'Bank' : 'Cash Drawer')).trim().slice(0, 100),
+      balance: Math.round(rawBalance * 100) / 100,
+      notes: String(req.body.notes || '').trim().slice(0, 300),
+      status: 'active' as const,
+      updatedAt: new Date().toISOString(),
+      updatedBy: req.authUser!.fullName,
     };
     db.moneyAccounts.push(acc);
-    appendAudit(db, req.authUser!, 'added bank/MoMo account', acc.name, acc.provider);
+    appendAudit(db, req.authUser!, 'added bank/MoMo account', acc.name, `${acc.provider} · ${acc.kind}`);
     saveDb(db);
+    broadcastWorkspaceEvent(db, acc.businessId, 'workspace:updated', { entity: 'moneyAccounts' });
     res.status(201).json(acc);
   });
 
+  app.patch('/api/workspace/money-accounts/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can edit Bank, MoMo, or Cash accounts.' });
+      return;
+    }
+    const db = getDb();
+    const acc = db.moneyAccounts.find((a) => a.id === req.params.id);
+    if (!acc) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, acc.businessId, res)) return;
+
+    const prevName = acc.name;
+    const prevBalance = acc.balance;
+
+    if (req.body.name !== undefined) {
+      const nextName = String(req.body.name || '').trim().slice(0, 120);
+      if (!nextName) {
+        res.status(400).json({ error: 'Account name cannot be empty.' });
+        return;
+      }
+      acc.name = nextName;
+    }
+    if (req.body.kind !== undefined) {
+      if (!['cash', 'momo', 'bank'].includes(String(req.body.kind))) {
+        res.status(400).json({ error: 'Invalid account type.' });
+        return;
+      }
+      acc.kind = req.body.kind as 'cash' | 'momo' | 'bank';
+    }
+    if (req.body.provider !== undefined) {
+      const nextProvider = String(req.body.provider || '').trim().slice(0, 100);
+      acc.provider = nextProvider || (acc.kind === 'momo' ? 'MTN MoMo' : acc.kind === 'bank' ? 'Bank' : 'Cash Drawer');
+    }
+    if (req.body.accountNumber !== undefined) {
+      acc.accountNumber = String(req.body.accountNumber || '').trim().slice(0, 80);
+    }
+    if (req.body.balance !== undefined) {
+      const rawBal = Number(req.body.balance);
+      if (!Number.isFinite(rawBal) || rawBal < 0) {
+        res.status(400).json({ error: 'Balance must be zero or greater.' });
+        return;
+      }
+      acc.balance = Math.round(rawBal * 100) / 100;
+    }
+    if (req.body.notes !== undefined) {
+      acc.notes = String(req.body.notes || '').trim().slice(0, 300);
+    }
+    if (req.body.status !== undefined) {
+      if (!['active', 'inactive'].includes(String(req.body.status))) {
+        res.status(400).json({ error: 'Invalid account status.' });
+        return;
+      }
+      acc.status = req.body.status as 'active' | 'inactive';
+    }
+    acc.updatedAt = new Date().toISOString();
+    acc.updatedBy = req.authUser!.fullName;
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'edited bank/MoMo account',
+      acc.name,
+      `${acc.provider} · ${acc.kind} (was ${prevName}, balance ${prevBalance.toFixed(2)} -> ${acc.balance.toFixed(2)})`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, acc.businessId, 'workspace:updated', { entity: 'moneyAccounts' });
+    res.json(acc);
+  });
+
   app.delete('/api/workspace/money-accounts/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can remove Bank, MoMo, or Cash accounts.' });
+      return;
+    }
     const db = getDb();
     const idx = db.moneyAccounts.findIndex((a) => a.id === req.params.id);
     if (idx === -1) {
@@ -5195,6 +5284,7 @@ async function startServer() {
     db.moneyAccounts.splice(idx, 1);
     appendAudit(db, req.authUser!, 'removed money account', acc.name, acc.provider);
     saveDb(db);
+    broadcastWorkspaceEvent(db, acc.businessId, 'workspace:updated', { entity: 'moneyAccounts' });
     res.json({ ok: true });
   });
 
@@ -11840,16 +11930,24 @@ async function startServer() {
   app.post('/api/workspace/loans', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
-    const lender = String(req.body.lender || '').trim();
-    const principal = Math.max(0, Number(req.body.principal || 0));
-    if (!lender || principal <= 0) {
+    const lender = String(req.body.lender || '').trim().slice(0, 140);
+    const rawPrincipal = Number(req.body.principal);
+    if (!lender || !Number.isFinite(rawPrincipal) || rawPrincipal <= 0) {
       res.status(400).json({ error: 'Lender name and positive principal amount are required.' });
       return;
     }
-    const tenureMonths = Math.max(1, Number(req.body.tenureMonths || 12));
-    const interestRate = Math.max(0, Number(req.body.interestRate || 0));
+    const principal = Math.round(rawPrincipal * 100) / 100;
+    const rawTenure = Number(req.body.tenureMonths ?? 12);
+    const tenureMonths = Number.isFinite(rawTenure) ? Math.max(1, Math.min(240, Math.round(rawTenure))) : 12;
+    const rawRate = Number(req.body.interestRate ?? 0);
+    const interestRate = Number.isFinite(rawRate) ? Math.max(0, Math.round(rawRate * 100) / 100) : 0;
     const totalPayable = Math.round(principal * (1 + (interestRate / 100) * (tenureMonths / 12)) * 100) / 100;
     const computedInstallment = Math.round((totalPayable / tenureMonths) * 100) / 100;
+    const rawInstallment = Number(req.body.monthlyInstallment);
+    const monthlyInstallment =
+      Number.isFinite(rawInstallment) && rawInstallment > 0
+        ? Math.round(rawInstallment * 100) / 100
+        : computedInstallment;
     const loan = {
       id: `loan-${Date.now()}`,
       businessId: req.body.businessId,
@@ -11859,8 +11957,8 @@ async function startServer() {
       interestRate,
       tenureMonths,
       balanceRemaining: principal,
-      monthlyInstallment: Math.max(0, Number(req.body.monthlyInstallment || computedInstallment)),
-      dueDate: String(req.body.dueDate || '2027-12-31'),
+      monthlyInstallment,
+      dueDate: String(req.body.dueDate || '2027-12-31').slice(0, 20),
       purpose: String(req.body.purpose || '').trim(),
       collateral: String(req.body.collateral || '').trim(),
       guarantorName: String(req.body.guarantorName || '').trim(),
@@ -11878,6 +11976,10 @@ async function startServer() {
   });
 
   app.patch('/api/workspace/loans/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can edit or approve business loan facilities.' });
+      return;
+    }
     const db = getDb();
     const loan = db.businessLoans.find((l) => l.id === req.params.id);
     if (!loan) {
@@ -11885,6 +11987,81 @@ async function startServer() {
       return;
     }
     if (!assertBusinessAccess(db, req.authUser!, loan.businessId, res)) return;
+
+    if (req.body.lender !== undefined) {
+      const lender = String(req.body.lender || '').trim().slice(0, 140);
+      if (!lender) {
+        res.status(400).json({ error: 'Lender / Institution name cannot be empty.' });
+        return;
+      }
+      loan.lender = lender;
+    }
+    if (req.body.loanType !== undefined) {
+      const allowedTypes = ['working_capital', 'equipment', 'expansion', 'emergency', 'overdraft', 'other'];
+      if (!allowedTypes.includes(String(req.body.loanType))) {
+        res.status(400).json({ error: 'Invalid loan type.' });
+        return;
+      }
+      loan.loanType = req.body.loanType as NonNullable<typeof loan.loanType>;
+    }
+    if (req.body.principal !== undefined) {
+      const p = Number(req.body.principal);
+      if (!Number.isFinite(p) || p <= 0) {
+        res.status(400).json({ error: 'Principal amount must be greater than zero.' });
+        return;
+      }
+      loan.principal = Math.round(p * 100) / 100;
+    }
+    if (req.body.interestRate !== undefined) {
+      const r = Number(req.body.interestRate);
+      if (!Number.isFinite(r) || r < 0) {
+        res.status(400).json({ error: 'Interest rate cannot be negative.' });
+        return;
+      }
+      loan.interestRate = Math.round(r * 100) / 100;
+    }
+    if (req.body.tenureMonths !== undefined) {
+      const m = Math.round(Number(req.body.tenureMonths));
+      if (!Number.isFinite(m) || m < 1 || m > 240) {
+        res.status(400).json({ error: 'Tenure must be between 1 and 240 months.' });
+        return;
+      }
+      loan.tenureMonths = m;
+    }
+    if (req.body.monthlyInstallment !== undefined) {
+      const inst = Number(req.body.monthlyInstallment);
+      if (!Number.isFinite(inst) || inst < 0) {
+        res.status(400).json({ error: 'Monthly installment cannot be negative.' });
+        return;
+      }
+      loan.monthlyInstallment = Math.round(inst * 100) / 100;
+    }
+    if (req.body.balanceRemaining !== undefined) {
+      const rem = Number(req.body.balanceRemaining);
+      if (!Number.isFinite(rem) || rem < 0) {
+        res.status(400).json({ error: 'Remaining balance cannot be negative.' });
+        return;
+      }
+      loan.balanceRemaining = Math.round(rem * 100) / 100;
+      loan.status = loan.balanceRemaining === 0 ? 'settled' : 'active';
+    }
+    if (req.body.status !== undefined && ['active', 'settled'].includes(String(req.body.status))) {
+      loan.status = req.body.status as 'active' | 'settled';
+      if (loan.status === 'settled' && req.body.balanceRemaining === undefined) {
+        loan.balanceRemaining = 0;
+      }
+    }
+    if (req.body.dueDate !== undefined) {
+      loan.dueDate = String(req.body.dueDate || '').trim().slice(0, 20) || loan.dueDate;
+    }
+    if (req.body.purpose !== undefined) loan.purpose = String(req.body.purpose || '').trim().slice(0, 300);
+    if (req.body.collateral !== undefined) loan.collateral = String(req.body.collateral || '').trim().slice(0, 200);
+    if (req.body.guarantorName !== undefined) loan.guarantorName = String(req.body.guarantorName || '').trim().slice(0, 120);
+    if (req.body.guarantorPhone !== undefined) loan.guarantorPhone = String(req.body.guarantorPhone || '').trim().slice(0, 40);
+    if (req.body.disbursementAccountId !== undefined) {
+      loan.disbursementAccountId = String(req.body.disbursementAccountId || '').trim();
+    }
+
     if (req.body.approvalStatus && ['pending', 'approved', 'declined', 'disbursed'].includes(req.body.approvalStatus)) {
       const prev = loan.approvalStatus;
       loan.approvalStatus = req.body.approvalStatus;
@@ -11893,11 +12070,40 @@ async function startServer() {
         if (ma) ma.balance = Math.round((ma.balance + loan.principal) * 100) / 100;
       }
     }
-    if (req.body.purpose !== undefined) loan.purpose = String(req.body.purpose).trim();
-    if (req.body.collateral !== undefined) loan.collateral = String(req.body.collateral).trim();
-    appendAudit(db, req.authUser!, 'updated business loan', loan.lender, `Approval: ${loan.approvalStatus || 'active'}`);
+
+    loan.lastEditedAt = new Date().toISOString();
+    loan.lastEditedBy = req.authUser!.fullName;
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated business loan',
+      loan.lender,
+      `Principal ${loan.principal} · Remaining ${loan.balanceRemaining} · ${loan.approvalStatus || loan.status}`
+    );
     saveDb(db);
+    broadcastWorkspaceEvent(db, loan.businessId, 'workspace:updated', { entity: 'businessLoans' });
     res.json(loan);
+  });
+
+  app.delete('/api/workspace/loans/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can delete business loan facilities.' });
+      return;
+    }
+    const db = getDb();
+    const idx = db.businessLoans.findIndex((l) => l.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Loan facility not found.' });
+      return;
+    }
+    const loan = db.businessLoans[idx];
+    if (!assertBusinessAccess(db, req.authUser!, loan.businessId, res)) return;
+    db.businessLoans.splice(idx, 1);
+    appendAudit(db, req.authUser!, 'deleted business loan', loan.lender, `Principal ${loan.principal}`);
+    saveDb(db);
+    broadcastWorkspaceEvent(db, loan.businessId, 'workspace:updated', { entity: 'businessLoans' });
+    res.json({ ok: true });
   });
 
   app.post('/api/workspace/loans/:id/repay', requireAuth, (req: AuthedRequest, res) => {

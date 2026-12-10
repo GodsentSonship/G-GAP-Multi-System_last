@@ -237,7 +237,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           icon: Wallet,
           items: [
             { to: '/finance/expense-entry', label: 'Expenses', icon: Wallet },
-            { to: '/finance/liquidity', label: 'Cash & Liquidity', icon: Landmark },
+            { to: '/finance/liquidity', label: 'Bank, MoMo & Liquidity', icon: Landmark },
             { to: '/finance/ledger', label: 'Ledger & Trial Balance', icon: Scale },
             { to: '/finance/reports', label: 'Financial Summary', icon: FileChartColumn },
           ],
@@ -314,7 +314,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           icon: Wallet,
           items: [
             { to: '/finance/expense-entry', label: 'Expenses', icon: Wallet },
-            { to: '/finance/liquidity', label: 'Cash & Liquidity', icon: Landmark },
+            { to: '/finance/liquidity', label: 'Bank, MoMo & Liquidity', icon: Landmark },
             { to: '/finance/accounts', label: 'Chart of Accounts', icon: BookOpen },
             { to: '/finance/ledger', label: 'Ledger & Trial Balance', icon: Scale },
             { to: '/finance/journal', label: 'General Journal', icon: BookOpenCheck },

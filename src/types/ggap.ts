@@ -627,6 +627,10 @@ export interface MoneyAccount {
   accountNumber: string;
   provider: string;
   balance: number;
+  notes?: string;
+  status?: 'active' | 'inactive';
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface LedgerAccount {
@@ -1286,6 +1290,8 @@ export interface BusinessLoan {
   approvalStatus?: 'pending' | 'approved' | 'declined' | 'disbursed';
   requestedBy?: string;
   createdAt?: string;
+  lastEditedBy?: string;
+  lastEditedAt?: string;
   status: 'active' | 'settled';
 }
 

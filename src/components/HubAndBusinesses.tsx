@@ -37,14 +37,15 @@ import { api } from '../lib/api';
 import { INDUSTRY_LABELS, formatDateTime, formatMoney, safeExternalUrl } from '../lib/format';
 import type {
   Business,
-  BusinessLoan,
   BusinessPaymentSettings,
   BusinessSmsSettings,
   IndustryKey,
   ProductionCostSlice,
 } from '../types/ggap';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
+import { BankAndMomoPanel } from './BankAndMomoPanel';
 import { ClockTimerSettingsPanel } from './ClockTimerSettingsPanel';
+import { LoansManagementPanel } from './LoansManagementPanel';
 
 const GHANA_REGIONS = [
   'Ahafo',
@@ -1165,21 +1166,6 @@ export function BusinessDetailPage({
   const [overviewPeriod, setOverviewPeriod] = useState<'month' | 'all'>('month');
   const [branchForm, setBranchForm] = useState({ name: '', code: '', managerName: '', phone: '', ghanaPostGps: '' });
   const [deptForm, setDeptForm] = useState({ name: '', code: '', headName: '' });
-  const [accountForm, setAccountForm] = useState({
-    kind: 'momo' as 'cash' | 'momo' | 'bank',
-    name: '',
-    provider: 'MTN MoMo',
-    accountNumber: '',
-    balance: '0',
-  });
-  const [loanForm, setLoanForm] = useState({
-    lender: '',
-    principal: '',
-    interestRate: '18',
-    monthlyInstallment: '',
-    dueDate: '2027-12-31',
-  });
-  const [repayAmounts, setRepayAmounts] = useState<Record<string, string>>({});
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
@@ -1314,67 +1300,6 @@ export function BusinessDetailPage({
     }
   }
 
-  async function addMoneyAccount(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await api.createMoneyAccount({
-        businessId: biz!.id,
-        kind: accountForm.kind,
-        name: accountForm.name,
-        provider: accountForm.provider,
-        accountNumber: accountForm.accountNumber,
-        balance: Number(accountForm.balance || 0),
-      });
-      setAccountForm({ kind: 'momo', name: '', provider: 'MTN MoMo', accountNumber: '', balance: '0' });
-      await refreshWorkspace();
-      toast('Bank / MoMo account added.');
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    }
-  }
-
-  async function addLoan(e: React.FormEvent) {
-    e.preventDefault();
-    try {
-      await api.createLoan({
-        businessId: biz!.id,
-        lender: loanForm.lender,
-        principal: Number(loanForm.principal || 0),
-        interestRate: Number(loanForm.interestRate || 0),
-        monthlyInstallment: Number(loanForm.monthlyInstallment || 0),
-        dueDate: loanForm.dueDate,
-      });
-      setLoanForm({ lender: '', principal: '', interestRate: '18', monthlyInstallment: '', dueDate: '2027-12-31' });
-      await refreshWorkspace();
-      toast('Loan facility registered.');
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    }
-  }
-
-  function promptRepayLoan(loan: BusinessLoan) {
-    const raw =
-      repayAmounts[loan.id] ??
-      String(Math.min(loan.balanceRemaining, loan.monthlyInstallment || loan.balanceRemaining));
-    const amount = Number(raw || 0);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      toast('Enter a valid repayment amount.', 'error');
-      return;
-    }
-    const capped = Math.min(loan.balanceRemaining, amount);
-    setConfirmState({
-      title: 'Confirm Loan Repayment',
-      message: `Record a payment of ${formatMoney(capped, biz!.currency)} toward ${loan.lender}?`,
-      confirmLabel: 'Record Repayment',
-      tone: 'primary',
-      run: async () => {
-        await api.repayLoan(loan.id, capped, moneyAccounts[0]?.id);
-        await refreshWorkspace();
-        toast('Loan repayment recorded.');
-      },
-    });
-  }
-
   async function executeConfirm() {
     if (!confirmState) return;
     setBusy(true);
@@ -1475,7 +1400,7 @@ export function BusinessDetailPage({
             { id: 'departments', label: `Departments (${departments.length})` },
             ...(isCeo
               ? [
-                  { id: 'accounts' as BusinessTabId, label: 'Bank & MoMo' },
+                  { id: 'accounts' as BusinessTabId, label: `Bank & MoMo (${moneyAccounts.length})` },
                   { id: 'loans' as BusinessTabId, label: `Loans (${loans.length})` },
                   { id: 'production' as BusinessTabId, label: 'Production cost' },
                   { id: 'settings' as BusinessTabId, label: 'Settings' },
@@ -2013,250 +1938,11 @@ export function BusinessDetailPage({
       )}
 
       {/* TAB 4: BANK & MOMO */}
-      {isCeo && tab === 'accounts' && (
-        <div className="space-y-5">
-          {canCreateBusiness && (
-            <form onSubmit={addMoneyAccount} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-6 items-end">
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Account Type</span>
-                <select
-                  value={accountForm.kind}
-                  onChange={(e) => {
-                    const kind = e.target.value as 'cash' | 'momo' | 'bank';
-                    setAccountForm({
-                      ...accountForm,
-                      kind,
-                      provider: kind === 'momo' ? 'MTN MoMo' : kind === 'bank' ? 'GCB Bank' : 'Cash Drawer',
-                    });
-                  }}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                >
-                  <option value="momo">Mobile Money</option>
-                  <option value="bank">Bank Account</option>
-                  <option value="cash">Cash Desk</option>
-                </select>
-              </label>
-              <label className="block space-y-1 text-xs font-medium sm:col-span-2">
-                <span>Account Name</span>
-                <input
-                  required
-                  placeholder="e.g. G'GAP MTN Merchant Wallet"
-                  value={accountForm.name}
-                  onChange={(e) => setAccountForm({ ...accountForm, name: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                />
-              </label>
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Provider / Bank</span>
-                <input
-                  required
-                  placeholder="MTN MoMo / CAL Bank"
-                  value={accountForm.provider}
-                  onChange={(e) => setAccountForm({ ...accountForm, provider: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                />
-              </label>
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Account / Phone #</span>
-                <input
-                  placeholder="0556804408"
-                  value={accountForm.accountNumber}
-                  onChange={(e) => setAccountForm({ ...accountForm, accountNumber: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono"
-                />
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  placeholder="Opening"
-                  value={accountForm.balance}
-                  onChange={(e) => setAccountForm({ ...accountForm, balance: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-2.5 text-sm tabular-nums"
-                />
-                <button
-                  type="submit"
-                  className="h-10 shrink-0 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
-                >
-                  Add
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div className="grid gap-4 sm:grid-cols-3">
-            {moneyAccounts.map((acc) => (
-              <div key={acc.id} className="rounded-xl border border-border bg-card p-5 space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                      {acc.provider} · {acc.kind}
-                    </div>
-                    <div className="text-base font-semibold">{acc.name}</div>
-                  </div>
-                  {canCreateBusiness && moneyAccounts.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmState({
-                          title: 'Remove Money Account?',
-                          message: `Remove "${acc.name}" (${acc.accountNumber || acc.provider})? Historical payments stay intact.`,
-                          confirmLabel: 'Remove Account',
-                          tone: 'danger',
-                          run: async () => {
-                            await api.deleteMoneyAccount(acc.id);
-                            await refreshWorkspace();
-                            toast('Account removed.');
-                          },
-                        })
-                      }
-                      aria-label={`Delete ${acc.name}`}
-                      className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
-                    >
-                      <Trash2 className="size-3.5" />
-                    </button>
-                  )}
-                </div>
-                <div className="text-xs font-mono text-muted-foreground">{acc.accountNumber || 'Internal Cash'}</div>
-                <div className="pt-1 text-2xl font-semibold tabular-nums text-primary">
-                  {formatMoney(acc.balance, biz.currency)}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {isCeo && tab === 'accounts' && <BankAndMomoPanel businessId={biz.id} />}
 
       {/* TAB 5: LOANS */}
       {isCeo && tab === 'loans' && (
-        <div className="space-y-5">
-          {canCreateBusiness && (
-            <form onSubmit={addLoan} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-5 items-end">
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Lender / Institution</span>
-                <input
-                  required
-                  placeholder="e.g. GCB Bank SME"
-                  value={loanForm.lender}
-                  onChange={(e) => setLoanForm({ ...loanForm, lender: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                />
-              </label>
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Principal ({biz.currency})</span>
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  step="0.01"
-                  value={loanForm.principal}
-                  onChange={(e) => setLoanForm({ ...loanForm, principal: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
-                />
-              </label>
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Monthly Installment</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={loanForm.monthlyInstallment}
-                  onChange={(e) => setLoanForm({ ...loanForm, monthlyInstallment: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
-                />
-              </label>
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Maturity Date</span>
-                <input
-                  type="date"
-                  value={loanForm.dueDate}
-                  onChange={(e) => setLoanForm({ ...loanForm, dueDate: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                />
-              </label>
-              <button
-                type="submit"
-                className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
-              >
-                Register Loan
-              </button>
-            </form>
-          )}
-
-          {loans.length === 0 ? (
-            <EmptyState
-              icon={Landmark}
-              title="No loans for this business"
-              description="Register an SME credit facility or equipment loan above to track repayments."
-            />
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2">
-              {loans.map((l) => {
-                const paid = Math.max(0, l.principal - l.balanceRemaining);
-                const pct = l.principal > 0 ? Math.min(100, Math.round((paid / l.principal) * 100)) : 100;
-                const defaultRepay = String(Math.min(l.balanceRemaining, l.monthlyInstallment || l.balanceRemaining));
-                return (
-                  <div key={l.id} className="rounded-xl border border-border bg-card p-5 space-y-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-base">{l.lender}</span>
-                      <StatusLabel status={l.status} />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-xs text-muted-foreground tabular-nums">
-                        <span>Repaid: {formatMoney(paid, biz.currency)}</span>
-                        <span>{pct}% settled</span>
-                      </div>
-                      <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                        <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-sm tabular-nums">
-                      <div>
-                        <span className="text-xs text-muted-foreground block">Principal</span>
-                        {formatMoney(l.principal, biz.currency)}
-                      </div>
-                      <div>
-                        <span className="text-xs text-muted-foreground block">Remaining Balance</span>
-                        <span className="font-semibold text-destructive">
-                          {formatMoney(l.balanceRemaining, biz.currency)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-xs text-muted-foreground block">Monthly Installment</span>
-                        {formatMoney(l.monthlyInstallment, biz.currency)}
-                      </div>
-                      <div>
-                        <span className="text-xs text-muted-foreground block">Maturity</span>
-                        {l.dueDate}
-                      </div>
-                    </div>
-                    {l.status !== 'settled' && l.balanceRemaining > 0 && (
-                      <div className="border-t border-border pt-3 flex items-center gap-2">
-                        <input
-                          type="number"
-                          min="0.01"
-                          step="0.01"
-                          max={l.balanceRemaining}
-                          value={repayAmounts[l.id] ?? defaultRepay}
-                          onChange={(e) => setRepayAmounts({ ...repayAmounts, [l.id]: e.target.value })}
-                          className="h-9 w-32 rounded-md border border-input bg-background px-2.5 text-xs tabular-nums"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => promptRepayLoan(l)}
-                          className="h-9 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground cursor-pointer"
-                        >
-                          Record Repayment
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <LoansManagementPanel businessId={biz.id} showPageHeader={false} />
       )}
 
       {/* TAB 6: PRODUCTION COST */}
