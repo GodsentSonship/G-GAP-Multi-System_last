@@ -704,6 +704,11 @@ export function AboutPage() {
   const website = mergeWebsiteContent(publicSite?.settings?.website);
   const ap = website.aboutPage;
   const storyPhoto = ap.storyImageUrl || WORKSPACE_IMAGE;
+
+  useEffect(() => {
+    setImgErr(false);
+  }, [storyPhoto]);
+
   const paragraphs = (ap.storyBody || '')
     .split(/\n{2,}/)
     .map((p) => p.trim())
@@ -3390,6 +3395,10 @@ export function AdvertisementPage() {
   const adPage = website.advertisementPage;
   const activeAdverts = (adPage.adverts || []).filter((ad) => ad.active !== false);
   const showcasePhoto = adPage.showcaseImageUrl || WEBSITE_PRESET_IMAGES.corporateShowcase;
+
+  useEffect(() => {
+    setImgErr(false);
+  }, [showcasePhoto]);
 
   return (
     <PublicLayout>

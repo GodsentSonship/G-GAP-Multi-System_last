@@ -3931,7 +3931,10 @@ async function startServer() {
 
     res.json({
       user: sanitizeUser(user),
-      settings: db.settings,
+      settings: {
+        ...db.settings,
+        website: mergeWebsiteContent(db.settings?.website),
+      },
       businesses: visibleBusinesses.map(sanitizeBusinessForClient),
       branches: byBiz(db.branches),
       departments: byBiz(db.departments),

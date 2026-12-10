@@ -2064,7 +2064,7 @@ export function GlobalSettingsPage() {
     }
   }
 
-  const boardMembers = publicSite?.boardMembers || [];
+  const boardMembers = workspace?.boardMembers ?? publicSite?.boardMembers ?? [];
 
   return (
     <div className="max-w-5xl space-y-6">
