@@ -11,8 +11,10 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Compass,
   Copy,
   CreditCard,
+  ExternalLink,
   FileText,
   GraduationCap,
   Home,
@@ -26,6 +28,7 @@ import {
   Phone,
   ShieldCheck,
   Smartphone,
+  Target,
   Users,
   Wallet,
   X,
@@ -33,6 +36,12 @@ import {
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { INDUSTRY_LABELS, formatDate, formatMoney, whatsappUrl } from '../lib/format';
+import {
+  WEBSITE_PRESET_IMAGES,
+  mergeWebsiteContent,
+  sanitizeExternalMapUrl,
+  sanitizeWebsiteLink,
+} from '../lib/websiteDefaults';
 import type { ApprenticeshipApplication, Invoice, Business } from '../types/ggap';
 import { stripHtmlToLines } from './FormBuilderAndEditor';
 import {
@@ -46,8 +55,8 @@ import {
   SectionedQuestionsRenderer,
 } from './PublicApplicationForms';
 
-const HERO_IMAGE = '/src/assets/images/hero_ggap_office_1796370317422.jpg';
-const WORKSPACE_IMAGE = '/src/assets/images/ggap_print_workspace_1796370318866.jpg';
+const HERO_IMAGE = WEBSITE_PRESET_IMAGES.heroOffice;
+const WORKSPACE_IMAGE = WEBSITE_PRESET_IMAGES.printWorkspace;
 
 const NAV_ITEMS = [
   { label: 'Home', to: '/' },
@@ -60,6 +69,15 @@ const NAV_ITEMS = [
   { label: 'Location', to: '/location' },
 ];
 
+function openWebsiteRouteOrUrl(rawLink: string | undefined, navigate: (to: string) => void) {
+  const safe = sanitizeWebsiteLink(rawLink, '/contact');
+  if (safe.startsWith('/')) {
+    navigate(safe);
+    return;
+  }
+  window.open(safe, '_blank', 'noopener,noreferrer');
+}
+
 export function PublicLayout({
   children,
   hideSignIn = false,
@@ -70,6 +88,7 @@ export function PublicLayout({
   const { path, navigate, publicSite, user } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
   const settings = publicSite?.settings;
+  const website = mergeWebsiteContent(settings?.website);
   const groupName = settings?.groupName || "G'GAP Multi-System";
   const isPaymentLinkPage =
     hideSignIn ||
@@ -79,7 +98,7 @@ export function PublicLayout({
     path.startsWith('/receipt/');
   const waHref = whatsappUrl(
     settings?.phone || '0556804408',
-    `Hello ${groupName}, I would like to make an enquiry.`
+    website.contactPage.whatsappGreeting || `Hello ${groupName}, I would like to make an enquiry.`
   );
 
   useEffect(() => {
@@ -95,46 +114,68 @@ export function PublicLayout({
         Skip to content
       </a>
 
-      <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-sm">
-        <div className="mx-auto flex min-h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-8 lg:px-12">
+      {/* Single-Row Top Bar Contract: [Brand] — [Single-Line Nav] — [1 Primary CTA] */}
+      <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-10">
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="flex min-w-0 items-center gap-3 text-left cursor-pointer"
+            className="flex min-w-0 items-center gap-2.5 text-left cursor-pointer shrink-0"
             aria-label={`${groupName} home`}
           >
-            {publicSite?.settings?.logoUrl ? (
-              <span className="flex size-10 sm:size-11 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-white p-1">
+            {settings?.logoUrl ? (
+              <span className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-white p-0.5">
                 <img
-                  src={publicSite.settings.logoUrl}
+                  src={settings.logoUrl}
                   alt={`${groupName} logo`}
                   className="size-full object-contain"
                 />
               </span>
             ) : (
-              <span className="flex size-10 sm:size-11 shrink-0 items-center justify-center border border-primary text-lg font-bold text-primary">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary text-base font-bold text-primary-foreground">
                 G
               </span>
             )}
-            <span className="truncate text-sm font-bold leading-snug text-primary sm:text-base">
+            <span className="max-w-[170px] truncate text-sm font-bold tracking-tight text-primary sm:max-w-[210px] sm:text-[15px]">
               {groupName}
             </span>
           </button>
 
-          <div className="flex items-center gap-2">
+          <nav
+            aria-label="Main navigation"
+            className="hidden xl:flex items-center gap-1"
+          >
+            {NAV_ITEMS.map((item) => {
+              const active = path === item.to;
+              return (
+                <button
+                  key={item.to}
+                  type="button"
+                  onClick={() => navigate(item.to)}
+                  className={`public-nav-link px-2.5 py-5 text-[13px] font-medium text-muted-foreground transition-colors hover:text-primary whitespace-nowrap shrink-0 cursor-pointer ${
+                    active ? 'public-nav-active' : ''
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="flex items-center gap-2 shrink-0">
             {!isPaymentLinkPage && (
               <button
                 type="button"
                 onClick={() => navigate(user ? '/hub' : '/auth')}
-                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-3.5 py-2 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 cursor-pointer shrink-0"
+                className="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary px-3.5 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 cursor-pointer shrink-0"
               >
-                {user ? 'Open Hub' : 'Sign in'}
+                {user ? 'Open Hub' : 'Staff Sign in'}
                 <ArrowUpRight className="size-3.5" aria-hidden="true" />
               </button>
             )}
             <button
               type="button"
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-foreground hover:bg-secondary lg:hidden cursor-pointer"
+              className="inline-flex size-10 items-center justify-center rounded-md text-foreground hover:bg-secondary xl:hidden cursor-pointer"
               aria-label={menuOpen ? 'Close menu' : 'Open menu'}
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen((o) => !o)}
@@ -144,70 +185,137 @@ export function PublicLayout({
           </div>
         </div>
 
-        <nav
-          aria-label="Main navigation"
-          className={`${menuOpen ? 'block' : 'hidden'} border-t border-border bg-background lg:block`}
-        >
-          <div className="mx-auto flex max-w-7xl flex-col px-4 py-2 sm:px-8 lg:flex-row lg:items-center lg:gap-1 lg:px-12 lg:py-0">
-            {NAV_ITEMS.map((item) => {
-              const active = path === item.to;
-              return (
-                <button
-                  key={item.to}
-                  type="button"
-                  onClick={() => navigate(item.to)}
-                  className={`public-nav-link min-h-[44px] lg:min-h-0 px-3 py-3 text-left text-sm font-medium text-muted-foreground transition-colors hover:text-primary lg:py-3.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                    active ? 'public-nav-active' : ''
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-        </nav>
+        {/* Tablet / Mobile Navigation Drawer */}
+        {menuOpen && (
+          <nav
+            aria-label="Mobile navigation"
+            className="border-t border-border bg-background px-4 py-3 xl:hidden"
+          >
+            <div className="mx-auto grid max-w-7xl gap-1 sm:grid-cols-2">
+              {NAV_ITEMS.map((item) => {
+                const active = path === item.to;
+                return (
+                  <button
+                    key={item.to}
+                    type="button"
+                    onClick={() => navigate(item.to)}
+                    className={`min-h-[42px] rounded-md px-3 text-left text-sm font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-primary/10 text-primary font-semibold'
+                        : 'text-foreground hover:bg-secondary'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        )}
       </header>
 
       <main id="main-content" tabIndex={-1} className="flex-1">
         {children}
       </main>
 
-      <footer className="border-t border-border bg-secondary">
-        <div className="mx-auto grid max-w-7xl gap-8 px-6 py-12 sm:px-8 md:grid-cols-2 lg:px-12">
-          <div>
+      <footer className="border-t border-border bg-secondary/70">
+        <div className="mx-auto grid max-w-7xl gap-10 px-6 py-14 sm:px-8 lg:grid-cols-[1.3fr_1fr_1fr] lg:px-12">
+          <div className="space-y-4">
             <button
               type="button"
               onClick={() => navigate('/')}
-              className="text-lg font-bold text-primary cursor-pointer"
+              className="inline-flex items-center gap-2.5 text-left cursor-pointer"
             >
-              {groupName}
+              {settings?.logoUrl ? (
+                <img
+                  src={settings.logoUrl}
+                  alt={`${groupName} logo`}
+                  className="size-8 rounded border border-border bg-white p-0.5 object-contain"
+                />
+              ) : (
+                <span className="flex size-8 items-center justify-center rounded bg-primary text-sm font-bold text-primary-foreground">
+                  G
+                </span>
+              )}
+              <span className="text-lg font-bold tracking-tight text-primary">{groupName}</span>
             </button>
-            <p className="mt-3 max-w-sm text-sm leading-6 text-muted-foreground">
-              {settings?.footerText || 'Connected businesses. Shared purpose. Built in Ghana.'}
+            <p className="max-w-sm text-sm leading-6 text-muted-foreground">
+              {settings?.footerText || settings?.tagline || 'Connected businesses. Shared purpose. Built in Ghana.'}
+            </p>
+            <p className="text-xs italic text-foreground/80">
+              “{settings?.sharedPurpose || 'Customer satisfaction. Our priority.'}”
             </p>
           </div>
-          <div className="flex flex-wrap items-start gap-x-6 gap-y-3 text-sm text-muted-foreground md:justify-end">
-            <button type="button" onClick={() => navigate('/contact')} className="hover:text-primary cursor-pointer py-1">
-              Contact
-            </button>
-            <button type="button" onClick={() => navigate('/vacancies')} className="hover:text-primary cursor-pointer py-1">
-              Careers
-            </button>
-            <button type="button" onClick={() => navigate('/apprenticeship')} className="hover:text-primary cursor-pointer py-1">
-              Apprenticeship
-            </button>
-            <button type="button" onClick={() => navigate('/location')} className="hover:text-primary cursor-pointer py-1">
-              Find us
-            </button>
+
+          <div className="space-y-3">
+            <p className="text-xs font-bold uppercase tracking-widest text-foreground">Explore</p>
+            <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm text-muted-foreground">
+              <button type="button" onClick={() => navigate('/about')} className="text-left hover:text-primary cursor-pointer py-0.5">
+                About business
+              </button>
+              <button type="button" onClick={() => navigate('/board')} className="text-left hover:text-primary cursor-pointer py-0.5">
+                Board of Directors
+              </button>
+              <button type="button" onClick={() => navigate('/advertisement')} className="text-left hover:text-primary cursor-pointer py-0.5">
+                Advertisement
+              </button>
+              <button type="button" onClick={() => navigate('/vacancies')} className="text-left hover:text-primary cursor-pointer py-0.5">
+                Job vacancies
+              </button>
+              <button type="button" onClick={() => navigate('/apprenticeship')} className="text-left hover:text-primary cursor-pointer py-0.5">
+                Apprenticeship
+              </button>
+              <button type="button" onClick={() => navigate('/location')} className="text-left hover:text-primary cursor-pointer py-0.5">
+                Location
+              </button>
+              <button type="button" onClick={() => navigate('/contact')} className="text-left hover:text-primary cursor-pointer py-0.5">
+                Contact
+              </button>
+              {!isPaymentLinkPage && (
+                <button type="button" onClick={() => navigate('/setup')} className="text-left hover:text-primary cursor-pointer py-0.5">
+                  Staff setup help
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-3 text-sm text-muted-foreground">
+            <p className="text-xs font-bold uppercase tracking-widest text-foreground">Headquarters Desk</p>
+            <p className="flex items-start gap-2.5">
+              <MapPin className="size-4 shrink-0 text-primary mt-0.5" />
+              <span>
+                {settings?.address || 'Ekumfi Essarkyir, Central Region, Ghana'}
+                <span className="block font-mono text-xs text-foreground mt-0.5">
+                  GPS: {settings?.ghanaPostGps || 'CF-1003-1003'}
+                </span>
+              </span>
+            </p>
+            <p className="flex items-center gap-2.5 tabular-nums">
+              <Phone className="size-4 shrink-0 text-primary" />
+              <span>{settings?.phone || '0556804408'}</span>
+            </p>
+            <p className="flex items-center gap-2.5">
+              <Mail className="size-4 shrink-0 text-primary" />
+              <span className="truncate">{settings?.email || 'godsentbuz@gmail.com'}</span>
+            </p>
+          </div>
+        </div>
+
+        <div className="border-t border-border">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-5 text-xs text-muted-foreground sm:px-8 lg:px-12">
+            <span>
+              © {new Date().getFullYear()} {groupName}. All rights reserved.
+            </span>
             {!isPaymentLinkPage && (
-              <button type="button" onClick={() => navigate('/auth')} className="hover:text-primary cursor-pointer py-1">
-                Staff Portal
+              <button
+                type="button"
+                onClick={() => navigate(user ? '/hub' : '/auth')}
+                className="font-medium text-primary hover:underline cursor-pointer"
+              >
+                {user ? 'Go to Management Workspace →' : 'Employee & Administrator Portal →'}
               </button>
             )}
           </div>
-        </div>
-        <div className="mx-auto max-w-7xl border-t border-border px-6 py-5 text-xs text-muted-foreground sm:px-8 lg:px-12">
-          © {new Date().getFullYear()} {groupName} · Ekumfi Essarkyir, Ghana
         </div>
       </footer>
 
@@ -216,7 +324,7 @@ export function PublicLayout({
           href={waHref}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="Chat with G'GAP on WhatsApp"
+          aria-label={`Chat with ${groupName} on WhatsApp`}
           title="Chat on WhatsApp"
           className="fixed bottom-5 right-5 z-40 inline-flex size-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition-transform hover:scale-105"
         >
@@ -237,19 +345,20 @@ function PageBanner({
   description: string;
 }) {
   return (
-    <div className="border-b border-border bg-secondary">
-      <div className="mx-auto max-w-7xl px-6 py-14 sm:px-8 sm:py-20 lg:px-12">
-        <p className="animate-fade-in text-xs font-bold uppercase tracking-widest text-primary">
-          {eyebrow}
-        </p>
-        <h1 className="animate-fade-in mt-4 max-w-4xl text-3xl font-semibold leading-tight sm:text-5xl">
+    <section className="border-b border-border bg-secondary/70">
+      <div className="mx-auto max-w-7xl px-6 py-14 sm:px-8 sm:py-18 lg:px-12">
+        <div className="animate-fade-in flex items-center gap-3 text-xs font-bold uppercase tracking-widest text-primary">
+          <span className="h-px w-6 bg-primary" aria-hidden="true" />
+          <span>{eyebrow}</span>
+        </div>
+        <h1 className="animate-fade-in mt-4 max-w-4xl text-3xl font-semibold leading-[1.15] sm:text-5xl">
           {title}
         </h1>
         <p className="animate-fade-in mt-4 max-w-2xl text-base leading-7 text-muted-foreground sm:text-lg">
           {description}
         </p>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -258,135 +367,289 @@ export function HomePage() {
   const [heroErr, setHeroErr] = useState(false);
   const [workErr, setWorkErr] = useState(false);
   const settings = publicSite?.settings;
+  const website = mergeWebsiteContent(settings?.website);
+  const fp = website.frontPage;
   const vacancies = publicSite?.vacancies || [];
   const businesses = publicSite?.businesses || [];
-  const vacanciesCount = vacancies.length;
+  const heroPhoto = fp.heroImageUrl || HERO_IMAGE;
+  const purposePhoto = fp.purposeImageUrl || WEBSITE_PRESET_IMAGES.corporateShowcase;
+
+  useEffect(() => {
+    setHeroErr(false);
+  }, [heroPhoto]);
+
+  useEffect(() => {
+    setWorkErr(false);
+  }, [purposePhoto]);
 
   return (
     <PublicLayout>
-      <section aria-label="Welcome to G'GAP" className="public-hero relative isolate flex items-center overflow-hidden bg-hero-surface">
+      {/* Executive Asymmetric Hero */}
+      <section aria-label={settings?.groupName || "G'GAP Hero"} className="public-hero relative isolate flex items-center overflow-hidden bg-hero-surface">
         {!heroErr && (
           <img
-            src={HERO_IMAGE}
-            alt="A Ghanaian corporate meeting space overlooking the city"
+            src={heroPhoto}
+            alt={settings?.groupName || "G'GAP corporate headquarters"}
             referrerPolicy="no-referrer"
             onError={() => setHeroErr(true)}
             className="absolute inset-0 -z-20 size-full object-cover"
           />
         )}
         <div className="public-hero-overlay absolute inset-0 -z-10" />
-        <div className="mx-auto w-full max-w-7xl px-6 py-12 text-hero-foreground sm:px-8 sm:py-16 lg:px-12">
-          <div className="animate-fade-in flex items-center gap-3 text-xs font-bold uppercase tracking-widest text-accent">
-            <span className="h-px w-8 bg-accent" aria-hidden="true" />
-            <span>{settings?.heroEyebrow || "Welcome to G'GAP"}</span>
-          </div>
-          <h1 className="animate-fade-in mt-5 max-w-2xl text-3xl font-semibold leading-[1.12] sm:text-5xl lg:text-6xl">
-            {settings?.groupName || "G'GAP Multi-System"}
-          </h1>
-          <p className="animate-fade-in mt-5 max-w-lg text-sm leading-6 text-hero-muted sm:text-base sm:leading-7">
-            {settings?.heroIntro ||
-              'Many businesses. One shared vision. Discover our people, our work, and the opportunities ahead.'}
-          </p>
-          <div className="animate-fade-in mt-7 flex flex-wrap gap-3">
-            <button
-              type="button"
-              onClick={() => navigate('/about')}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-md bg-accent px-5 text-sm font-medium text-accent-foreground transition-colors hover:bg-accent/90 cursor-pointer"
-            >
-              Explore our businesses
-              <ArrowRight className="size-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/contact')}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-md border border-hero-foreground/50 bg-transparent px-5 text-sm font-medium text-hero-foreground transition-colors hover:bg-hero-foreground/10 cursor-pointer"
-            >
-              Get in touch
-              <ArrowUpRight className="size-4" />
-            </button>
+        <div className="mx-auto w-full max-w-7xl px-6 py-16 text-hero-foreground sm:px-8 sm:py-20 lg:px-12">
+          <div className="max-w-2xl">
+            <div className="animate-fade-in flex items-center gap-3 text-xs font-bold uppercase tracking-widest text-accent">
+              <span className="h-px w-8 bg-accent" aria-hidden="true" />
+              <span>{settings?.heroEyebrow || "Welcome to G'GAP"}</span>
+            </div>
+            <h1 className="animate-fade-in mt-5 text-3xl font-semibold leading-[1.1] tracking-tight sm:text-5xl lg:text-6xl">
+              {fp.heroHeadline || settings?.groupName || "G'GAP Multi-System"}
+            </h1>
+            <p className="animate-fade-in mt-5 max-w-xl text-base leading-7 text-hero-muted sm:text-lg">
+              {settings?.heroIntro ||
+                'Many businesses. One shared vision. Discover our people, our work, and the opportunities ahead.'}
+            </p>
+            <div className="animate-fade-in mt-8 flex flex-wrap items-center gap-3.5">
+              <button
+                type="button"
+                onClick={() => openWebsiteRouteOrUrl(fp.heroPrimaryCtaPath, navigate)}
+                className="inline-flex min-h-[46px] items-center justify-center gap-2 whitespace-nowrap rounded-md bg-accent px-6 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent/90 cursor-pointer shrink-0"
+              >
+                {fp.heroPrimaryCtaLabel || 'Explore our businesses'}
+                <ArrowRight className="size-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => openWebsiteRouteOrUrl(fp.heroSecondaryCtaPath, navigate)}
+                className="inline-flex min-h-[46px] items-center justify-center gap-2 whitespace-nowrap rounded-md border border-hero-foreground/45 bg-hero-surface/35 px-6 text-sm font-medium text-hero-foreground backdrop-blur-xs transition-colors hover:bg-hero-foreground/15 cursor-pointer shrink-0"
+              >
+                {fp.heroSecondaryCtaLabel || 'Get in touch'}
+                <ArrowUpRight className="size-4" />
+              </button>
+            </div>
           </div>
         </div>
       </section>
 
-      <section aria-label="Explore G'GAP" className="border-b border-border bg-background">
-        <div className="mx-auto grid max-w-7xl px-6 sm:grid-cols-3 sm:px-8 lg:px-12">
-          {[
-            {
-              num: '01',
-              title: 'Our businesses',
-              desc: 'Explore the services and ventures that make up G’GAP.',
-              to: '/about',
-              icon: Building2,
-            },
-            {
-              num: '02',
-              title: 'Our leadership',
-              desc: 'Meet the people guiding our shared vision.',
-              to: '/board',
-              icon: Users,
-            },
-            {
-              num: '03',
-              title: 'Find us',
-              desc: 'Connect with our team and discover our locations.',
-              to: '/location',
-              icon: MapPin,
-            },
-          ].map((item) => (
+      {/* Numbered Architectural Pillars Strip */}
+      <section aria-label="Core Navigation Pillars" className="border-b border-border bg-card">
+        <div className="mx-auto grid max-w-7xl divide-y divide-border px-6 sm:grid-cols-3 sm:divide-x sm:divide-y-0 sm:px-8 lg:px-12">
+          {fp.pillars.map((item, idx) => (
             <button
-              key={item.to}
+              key={`${item.num}-${idx}`}
               type="button"
-              onClick={() => navigate(item.to)}
-              className="group min-w-0 border-b border-border py-6 text-left transition-colors last:border-b-0 sm:border-b-0 sm:border-r sm:px-5 sm:py-8 sm:first:pl-0 sm:last:border-r-0 sm:last:pr-0 cursor-pointer"
+              onClick={() => openWebsiteRouteOrUrl(item.linkTo, navigate)}
+              className="group min-w-0 py-7 text-left transition-colors sm:px-6 sm:py-9 sm:first:pl-0 sm:last:pr-0 cursor-pointer"
             >
               <div className="flex items-center justify-between gap-3">
-                <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground tabular-nums">
-                  <item.icon className="size-4 text-primary" />
+                <span className="font-mono text-xs font-bold tracking-wider text-primary tabular-nums">
                   {item.num}
                 </span>
-                <ArrowUpRight className="size-5 text-primary transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+                <ArrowUpRight className="size-4 text-muted-foreground transition-all group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary" />
               </div>
-              <h2 className="mt-3 text-lg font-semibold group-hover:text-primary">{item.title}</h2>
-              <p className="mt-2 max-w-xs text-sm leading-6 text-muted-foreground">{item.desc}</p>
+              <h2 className="mt-3 text-lg font-semibold text-foreground group-hover:text-primary">
+                {item.title}
+              </h2>
+              <p className="mt-2 text-sm leading-6 text-muted-foreground">{item.description}</p>
+              <span className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-primary">
+                {item.linkLabel || 'Explore'}
+                <ArrowRight className="size-3.5" />
+              </span>
             </button>
           ))}
         </div>
       </section>
 
+      {/* Who We Are + Shared Purpose Editorial Split */}
+      <section className="mx-auto max-w-7xl px-6 py-16 sm:px-8 sm:py-22 lg:px-12">
+        <div className="grid items-center gap-10 lg:grid-cols-[1.12fr_1fr] lg:gap-16">
+          <div className="relative overflow-hidden rounded-xl border border-border bg-secondary">
+            {!workErr ? (
+              <img
+                src={purposePhoto}
+                alt={fp.purposeHeadline || "G'GAP production studio"}
+                referrerPolicy="no-referrer"
+                onError={() => setWorkErr(true)}
+                className="aspect-[4/3] w-full object-cover"
+              />
+            ) : (
+              <div className="aspect-[4/3] w-full bg-secondary flex items-center justify-center text-muted-foreground">
+                {settings?.groupName || "G'GAP Print & Design Studio"}
+              </div>
+            )}
+            <div className="border-t-2 border-accent bg-hero-surface px-6 py-4 text-hero-foreground sm:absolute sm:bottom-5 sm:left-5 sm:max-w-sm sm:rounded-lg sm:shadow-lg">
+              <p className="text-[11px] font-bold uppercase tracking-widest text-accent">
+                Our shared purpose
+              </p>
+              <p className="mt-1 text-sm font-medium leading-snug">
+                {settings?.sharedPurpose || 'Customer satisfaction. Our priority.'}
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center gap-2.5 text-xs font-bold uppercase tracking-widest text-primary">
+              <span className="h-px w-5 bg-primary" aria-hidden="true" />
+              <span>{fp.purposeEyebrow || 'Who we are'}</span>
+            </div>
+            <h2 className="mt-4 text-3xl font-semibold leading-[1.15] sm:text-4xl">
+              {fp.purposeHeadline || 'Many businesses. One shared direction.'}
+            </h2>
+            <p className="mt-5 text-base leading-7 text-muted-foreground">
+              {fp.purposeBody ||
+                "G'GAP brings businesses and people together through quality, innovation and a commitment to the communities we serve."}
+            </p>
+            <div className="mt-7 flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={() => navigate('/about')}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:bg-primary/90 cursor-pointer"
+              >
+                {fp.purposeCtaLabel || 'Get to know our businesses'}
+                <ArrowUpRight className="size-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/advertisement')}
+                className="inline-flex min-h-[42px] items-center gap-1.5 text-sm font-semibold text-primary hover:underline cursor-pointer"
+              >
+                View featured services
+                <ArrowRight className="size-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Group Operational Facts & Highlights Band */}
+      {fp.stats.length > 0 && (
+        <section className="border-y border-border bg-secondary/50">
+          <div className="mx-auto grid max-w-7xl divide-y divide-border px-6 sm:grid-cols-2 sm:divide-x sm:px-8 lg:grid-cols-4 lg:divide-y-0 lg:px-12">
+            {fp.stats.map((st, idx) => (
+              <div key={idx} className="py-7 sm:px-6 lg:first:pl-0 lg:last:pr-0">
+                <p className="text-xl font-bold tracking-tight text-primary tabular-nums">
+                  {st.value}
+                </p>
+                <p className="mt-1 text-sm font-semibold text-foreground">{st.label}</p>
+                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{st.detail}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Operating Businesses Portfolio */}
+      {businesses.length > 0 && (
+        <section className="bg-background">
+          <div className="mx-auto max-w-7xl px-6 py-16 sm:px-8 lg:px-12">
+            <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-6">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-widest text-primary">
+                  {fp.businessesEyebrow || "The G'GAP Group"}
+                </p>
+                <h2 className="mt-2 text-3xl font-semibold">
+                  {fp.businessesHeadline || 'Discover our businesses'}
+                </h2>
+                {fp.businessesSubtext && (
+                  <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
+                    {fp.businessesSubtext}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/about')}
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Meet the whole group
+                <ArrowUpRight className="size-4" />
+              </button>
+            </div>
+
+            <div className="mt-8 grid gap-6 md:grid-cols-2">
+              {businesses.map((biz) => (
+                <article
+                  key={biz.id}
+                  className="rounded-xl border border-border bg-card p-6 flex flex-col justify-between gap-5 transition-shadow hover:shadow-sm"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+                          {INDUSTRY_LABELS[biz.industry]} · {biz.region}
+                        </p>
+                        <h3 className="mt-1.5 text-xl font-semibold text-foreground">{biz.name}</h3>
+                      </div>
+                      {biz.logoUrl && (
+                        <img
+                          src={biz.logoUrl}
+                          alt={`${biz.name} logo`}
+                          className="size-11 shrink-0 rounded-md border border-border bg-white p-1 object-contain"
+                        />
+                      )}
+                    </div>
+                    {biz.slogan && (
+                      <p className="mt-1.5 text-sm italic text-muted-foreground">“{biz.slogan}”</p>
+                    )}
+                    <p className="mt-3 text-sm leading-6 text-muted-foreground">{biz.description}</p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-xs">
+                    <span className="text-muted-foreground">
+                      {biz.address}
+                      {biz.phone ? ` · ${biz.phone}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/contact')}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-primary/30 bg-primary/5 px-3.5 font-semibold text-primary hover:bg-primary/10 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Request a quote
+                      <ArrowRight className="size-3.5" />
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Live Vacancies Strip */}
       {vacancies.length > 0 && (
-        <section className="border-b border-border bg-secondary/50">
-          <div className="mx-auto max-w-7xl px-6 py-8 sm:px-8 lg:px-12">
+        <section className="border-t border-border bg-secondary/40">
+          <div className="mx-auto max-w-7xl px-6 py-10 sm:px-8 lg:px-12">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3">
                 <Briefcase className="size-5 text-primary" />
-                <h2 className="text-lg font-semibold">
-                  We are hiring{' '}
-                  <span className="ml-2 text-sm font-normal text-muted-foreground">
-                    {vacancies.length} open {vacancies.length === 1 ? 'position' : 'positions'}
+                <h2 className="text-xl font-semibold">
+                  Open Positions{' '}
+                  <span className="ml-2 text-sm font-normal text-muted-foreground tabular-nums">
+                    ({vacancies.length} published)
                   </span>
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => navigate('/vacancies')}
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline cursor-pointer"
               >
-                View vacancies &amp; apply
+                View all vacancies
                 <ArrowRight className="size-4" />
               </button>
             </div>
-            <ul className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <ul className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {vacancies.slice(0, 3).map((v) => (
-                <li key={v.id} className="rounded-md border border-border bg-background p-4">
+                <li key={v.id} className="rounded-lg border border-border bg-card p-5">
                   <button
                     type="button"
                     onClick={() => navigate(`/apply/${v.id}`)}
                     className="flex w-full items-start justify-between gap-3 text-left font-semibold hover:text-primary cursor-pointer"
                   >
                     <span>{v.title}</span>
-                    <ArrowUpRight className="mt-1 size-4 shrink-0" />
+                    <ArrowUpRight className="mt-0.5 size-4 shrink-0" />
                   </button>
-                  <p className="mt-2 text-sm text-muted-foreground">
+                  <p className="mt-2 text-xs text-muted-foreground">
                     {v.employmentType}
                     {v.closingDate ? ` · Closes ${v.closingDate}` : ''}
                   </p>
@@ -397,164 +660,97 @@ export function HomePage() {
         </section>
       )}
 
-      <section className="mx-auto max-w-7xl px-6 py-14 sm:px-8 sm:py-20 lg:px-12">
-        <div className="grid items-center gap-9 lg:grid-cols-[1.1fr_1fr] lg:gap-16">
-          <div className="relative bg-secondary">
-            {!workErr ? (
-              <img
-                src={WORKSPACE_IMAGE}
-                alt="Ghanaian professionals reviewing a print production project"
-                referrerPolicy="no-referrer"
-                onError={() => setWorkErr(true)}
-                className="aspect-[4/3] w-full object-cover"
-              />
-            ) : (
-              <div className="aspect-[4/3] w-full bg-secondary flex items-center justify-center text-muted-foreground">
-                G'GAP Print &amp; Design Studio
-              </div>
-            )}
-            <div className="border-t-2 border-accent bg-hero-surface px-5 py-4 text-hero-foreground sm:absolute sm:bottom-0 sm:left-0">
-              <p className="text-xs font-bold uppercase tracking-widest text-accent">Our shared purpose</p>
-              <p className="mt-1 text-sm font-medium">
-                {settings?.sharedPurpose || 'Customer satisfaction. Our priority.'}
-              </p>
-            </div>
-          </div>
-
-          <div>
-            <p className="text-xs font-bold uppercase tracking-widest text-primary">Who we are</p>
-            <h2 className="mt-4 max-w-lg text-3xl font-semibold leading-tight sm:text-4xl">
-              Many businesses.
-              <br />
-              One shared direction.
-            </h2>
-            <p className="mt-5 max-w-lg text-base leading-7 text-muted-foreground">
-              G’GAP brings businesses and people together through quality, innovation and a commitment to the communities we serve.
-            </p>
-            <button
-              type="button"
-              onClick={() => navigate('/about')}
-              className="mt-6 inline-flex items-center gap-2 text-sm font-medium text-primary hover:underline cursor-pointer"
-            >
-              Get to know our businesses
-              <ArrowUpRight className="size-4" />
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section className="border-t border-border bg-secondary/40">
+      {/* Opportunities CTA Band */}
+      <section className="border-t border-border bg-hero-surface text-hero-foreground">
         <div className="mx-auto flex max-w-7xl flex-col justify-between gap-6 px-6 py-14 sm:px-8 md:flex-row md:items-center lg:px-12">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-widest text-primary">Opportunities at G'GAP</p>
-            <h2 className="mt-3 text-3xl font-semibold leading-tight">Be part of our next chapter.</h2>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">
-              Explore {vacanciesCount} current opening{vacanciesCount === 1 ? '' : 's'} and apprenticeship programmes in Ghana.
+          <div className="max-w-xl">
+            <p className="text-xs font-bold uppercase tracking-widest text-accent">
+              {fp.opportunitiesEyebrow || "Opportunities at G'GAP"}
+            </p>
+            <h2 className="mt-3 text-3xl font-semibold leading-tight">
+              {fp.opportunitiesHeadline || 'Be part of our next chapter.'}
+            </h2>
+            <p className="mt-3 text-sm leading-6 text-hero-muted">
+              {fp.opportunitiesBody}
             </p>
           </div>
-          <div className="flex flex-wrap gap-3">
+          <div className="flex flex-wrap gap-3 shrink-0">
             <button
               type="button"
               onClick={() => navigate('/vacancies')}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90 cursor-pointer"
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md bg-accent px-5 text-sm font-semibold text-accent-foreground hover:bg-accent/90 cursor-pointer whitespace-nowrap"
             >
-              See job vacancies
+              {fp.opportunitiesPrimaryLabel || 'See job vacancies'}
               <ArrowRight className="size-4" />
             </button>
             <button
               type="button"
               onClick={() => navigate('/apprenticeship')}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md border border-border bg-background px-5 text-sm font-medium hover:bg-secondary cursor-pointer"
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md border border-hero-foreground/40 bg-transparent px-5 text-sm font-medium text-hero-foreground hover:bg-hero-foreground/10 cursor-pointer whitespace-nowrap"
             >
-              Apprenticeship
+              {fp.opportunitiesSecondaryLabel || 'Apprenticeship portal'}
             </button>
           </div>
         </div>
       </section>
-
-      {businesses.length > 0 && (
-        <section className="border-t border-border bg-secondary/40">
-          <div className="mx-auto max-w-7xl px-6 py-14 sm:px-8 lg:px-12">
-            <div className="flex flex-wrap items-end justify-between gap-4">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-widest text-primary">The G'GAP group</p>
-                <h2 className="mt-2 text-3xl font-semibold">Discover our businesses</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => navigate('/about')}
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline cursor-pointer"
-              >
-                Meet the whole group
-                <ArrowUpRight className="size-4" />
-              </button>
-            </div>
-            <div className="mt-8 grid gap-5 md:grid-cols-2">
-              {businesses.map((biz) => (
-                <div key={biz.id} className="rounded-lg border border-border bg-background p-6 flex flex-col justify-between gap-4">
-                  <div>
-                    <p className="text-xs font-medium text-muted-foreground">
-                      {INDUSTRY_LABELS[biz.industry]} · {biz.region}
-                    </p>
-                    <h3 className="mt-1 text-xl font-semibold">{biz.name}</h3>
-                    {biz.slogan && <p className="mt-1 text-sm italic text-primary">“{biz.slogan}”</p>}
-                    <p className="mt-2 text-sm text-muted-foreground">{biz.description}</p>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3 text-xs">
-                    <span className="text-muted-foreground">{biz.phone || biz.address}</span>
-                    <button
-                      type="button"
-                      onClick={() => navigate('/contact')}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-primary/30 bg-primary/5 px-3.5 font-medium text-primary hover:bg-primary/10 cursor-pointer"
-                    >
-                      Request a quote
-                      <ArrowRight className="size-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-      )}
-
-      <div className="border-t border-border px-6 py-4 text-center text-xs text-muted-foreground">
-        <button type="button" onClick={() => navigate('/setup')} className="hover:text-primary cursor-pointer">
-          First-time setup &amp; sign-in help
-        </button>
-      </div>
     </PublicLayout>
   );
 }
 
 export function AboutPage() {
   const { navigate, publicSite } = useApp();
+  const [imgErr, setImgErr] = useState(false);
   const businesses = publicSite?.businesses || [];
+  const website = mergeWebsiteContent(publicSite?.settings?.website);
+  const ap = website.aboutPage;
+  const storyPhoto = ap.storyImageUrl || WORKSPACE_IMAGE;
+  const paragraphs = (ap.storyBody || '')
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
   return (
     <PublicLayout>
       <PageBanner
-        eyebrow="About business"
-        title="Many businesses. One shared direction."
-        description="Explore the businesses that make up our group and the ideas driving them forward."
+        eyebrow={ap.eyebrow || 'About business'}
+        title={ap.title || 'Many businesses. One shared direction.'}
+        description={ap.description}
       />
-      <div className="mx-auto max-w-7xl px-6 py-14 sm:px-8 lg:px-12">
+
+      <div className="mx-auto max-w-7xl px-6 py-16 sm:px-8 lg:px-12 space-y-16">
+        {/* Story Split */}
         <div className="grid items-center gap-10 lg:grid-cols-2 lg:gap-16">
-          <img
-            src={WORKSPACE_IMAGE}
-            alt="Ghanaian professionals reviewing printed work in a production workspace"
-            referrerPolicy="no-referrer"
-            className="aspect-[4/3] w-full object-cover bg-secondary"
-          />
+          <div className="overflow-hidden rounded-xl border border-border bg-secondary">
+            {!imgErr ? (
+              <img
+                src={storyPhoto}
+                alt={ap.storyHeadline}
+                referrerPolicy="no-referrer"
+                onError={() => setImgErr(true)}
+                className="aspect-[4/3] w-full object-cover"
+              />
+            ) : (
+              <div className="aspect-[4/3] w-full flex items-center justify-center text-sm text-muted-foreground">
+                Production Workshop
+              </div>
+            )}
+          </div>
           <div>
-            <p className="text-xs font-bold uppercase tracking-widest text-primary">The group</p>
-            <h2 className="mt-4 text-3xl font-semibold">Growing together, working with purpose.</h2>
-            <p className="mt-5 text-base leading-7 text-muted-foreground">
-              G’GAP brings its businesses together under one vision, connecting teams, operations and opportunities across Ghana.
+            <p className="text-xs font-bold uppercase tracking-widest text-primary">
+              {ap.storyEyebrow || 'The group'}
             </p>
+            <h2 className="mt-3 text-3xl font-semibold leading-tight">
+              {ap.storyHeadline || 'Growing together, working with purpose.'}
+            </h2>
+            <div className="mt-5 space-y-4 text-base leading-7 text-muted-foreground">
+              {paragraphs.map((para, idx) => (
+                <p key={idx}>{para}</p>
+              ))}
+            </div>
             <button
               type="button"
               onClick={() => navigate('/board')}
-              className="mt-6 inline-flex items-center gap-2 text-sm font-semibold text-primary hover:underline cursor-pointer"
+              className="mt-7 inline-flex items-center gap-2 text-sm font-semibold text-primary hover:underline cursor-pointer"
             >
               Meet our leadership
               <ArrowUpRight className="size-4" />
@@ -562,37 +758,85 @@ export function AboutPage() {
           </div>
         </div>
 
-        <div className="mt-16 border-t border-border pt-12">
-          <p className="text-xs font-bold uppercase tracking-widest text-primary">Our businesses</p>
-          <h2 className="mt-3 text-3xl font-semibold">The work we do</h2>
+        {/* Mission & Vision */}
+        <div className="grid gap-6 md:grid-cols-2">
+          <div className="rounded-xl border border-border bg-card p-7 space-y-3">
+            <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-primary">
+              <Target className="size-4" />
+              <span>{ap.missionTitle || 'Our Mission'}</span>
+            </div>
+            <p className="text-base leading-7 text-foreground/90">{ap.missionBody}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-7 space-y-3">
+            <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-primary">
+              <Compass className="size-4" />
+              <span>{ap.visionTitle || 'Our Vision'}</span>
+            </div>
+            <p className="text-base leading-7 text-foreground/90">{ap.visionBody}</p>
+          </div>
+        </div>
+
+        {/* Core Values */}
+        {ap.values.length > 0 && (
+          <div className="border-t border-border pt-12 space-y-6">
+            <h2 className="text-2xl font-semibold">{ap.valuesHeadline || 'What guides every desk'}</h2>
+            <div className="grid gap-6 md:grid-cols-3">
+              {ap.values.map((v, idx) => (
+                <div key={idx} className="rounded-xl border border-border bg-secondary/35 p-6 space-y-2.5">
+                  <span className="font-mono text-xs font-bold text-primary tabular-nums">
+                    {String(idx + 1).padStart(2, '0')}.
+                  </span>
+                  <h3 className="text-lg font-semibold text-foreground">{v.title}</h3>
+                  <p className="text-sm leading-6 text-muted-foreground">{v.description}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Businesses Directory */}
+        <div className="border-t border-border pt-12">
+          <p className="text-xs font-bold uppercase tracking-widest text-primary">
+            {ap.businessesEyebrow || 'Our businesses'}
+          </p>
+          <h2 className="mt-2 text-3xl font-semibold">{ap.businessesTitle || 'The work we do'}</h2>
           <div className="mt-8 grid gap-6 md:grid-cols-2">
             {businesses.map((biz) => (
-              <article key={biz.id} className="rounded-lg border border-border bg-card p-6">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <p className="text-xs font-medium text-muted-foreground">
-                      {INDUSTRY_LABELS[biz.industry]} · {biz.region}
-                    </p>
-                    <h3 className="mt-1 text-xl font-semibold text-foreground">{biz.name}</h3>
-                    {biz.slogan && <p className="mt-1 text-sm italic text-primary">“{biz.slogan}”</p>}
+              <article key={biz.id} className="rounded-xl border border-border bg-card p-6 flex flex-col justify-between gap-4">
+                <div>
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+                        {INDUSTRY_LABELS[biz.industry]} · {biz.region}
+                      </p>
+                      <h3 className="mt-1 text-xl font-semibold text-foreground">{biz.name}</h3>
+                      {biz.slogan && <p className="mt-1 text-sm italic text-muted-foreground">“{biz.slogan}”</p>}
+                    </div>
+                    {biz.logoUrl && (
+                      <img
+                        src={biz.logoUrl}
+                        alt={`${biz.name} logo`}
+                        className="size-11 shrink-0 rounded-md border border-border bg-white p-1 object-contain"
+                      />
+                    )}
                   </div>
+                  <p className="mt-4 text-sm leading-6 text-muted-foreground">{biz.description}</p>
                 </div>
-                <p className="mt-4 text-sm leading-6 text-muted-foreground">{biz.description}</p>
-                <dl className="mt-5 grid gap-2 border-t border-border pt-4 text-xs text-muted-foreground sm:grid-cols-2">
-                  <div>
-                    <dt className="font-medium text-foreground">Location</dt>
-                    <dd>{biz.address} ({biz.ghanaPostGps})</dd>
-                  </div>
-                  <div>
-                    <dt className="font-medium text-foreground">Phone</dt>
-                    <dd>{biz.phone}</dd>
-                  </div>
-                </dl>
-                <div className="mt-4 pt-3 border-t border-border">
+                <div className="space-y-4">
+                  <dl className="grid gap-3 border-t border-border pt-4 text-xs text-muted-foreground sm:grid-cols-2">
+                    <div>
+                      <dt className="font-semibold text-foreground">Location</dt>
+                      <dd className="mt-0.5">{biz.address} ({biz.ghanaPostGps})</dd>
+                    </div>
+                    <div>
+                      <dt className="font-semibold text-foreground">Phone</dt>
+                      <dd className="mt-0.5 tabular-nums">{biz.phone}</dd>
+                    </div>
+                  </dl>
                   <button
                     type="button"
                     onClick={() => navigate('/contact')}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 text-sm font-medium text-primary hover:underline cursor-pointer"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 text-sm font-semibold text-primary hover:underline cursor-pointer"
                   >
                     Contact us for a quote
                     <ArrowRight className="size-4" />
@@ -608,35 +852,92 @@ export function AboutPage() {
 }
 
 export function BoardPage() {
-  const { publicSite } = useApp();
+  const { publicSite, navigate } = useApp();
   const members = publicSite?.boardMembers || [];
+  const website = mergeWebsiteContent(publicSite?.settings?.website);
+  const bp = website.boardPage;
+
   return (
     <PublicLayout>
       <PageBanner
-        eyebrow="Our leadership"
-        title="Board of Directors"
-        description="The people and perspective behind the group."
+        eyebrow={bp.eyebrow || 'Our leadership'}
+        title={bp.title || 'Board of Directors'}
+        description={bp.description}
       />
-      <div className="mx-auto max-w-7xl px-6 py-14 sm:px-8 lg:px-12">
-        <div className="grid gap-6 md:grid-cols-2">
-          {members.map((m) => (
-            <article key={m.id} className="rounded-lg border border-border bg-card p-6">
-              <div className="flex items-center gap-4">
-                <div className="flex size-14 shrink-0 items-center justify-center rounded-full bg-primary text-lg font-bold text-primary-foreground">
-                  {m.name
-                    .split(' ')
-                    .slice(0, 2)
-                    .map((p) => p[0])
-                    .join('')}
+
+      <div className="mx-auto max-w-7xl px-6 py-16 sm:px-8 lg:px-12 space-y-12">
+        {/* Governance Intro */}
+        <div className="grid gap-6 rounded-xl border border-border bg-card p-7 lg:grid-cols-[1.2fr_1fr] lg:items-center">
+          <div>
+            <h2 className="text-2xl font-semibold text-foreground">{bp.introHeadline}</h2>
+            <p className="mt-3 text-sm leading-6 text-muted-foreground">{bp.introBody}</p>
+          </div>
+          <div className="rounded-lg border border-border bg-secondary/45 p-5 text-xs leading-relaxed text-foreground/85">
+            <p className="font-bold uppercase tracking-wider text-primary mb-1.5">
+              Governance Standard
+            </p>
+            <p>{bp.governanceNote}</p>
+          </div>
+        </div>
+
+        {/* Directors Grid */}
+        {members.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border bg-card p-10 text-center text-sm text-muted-foreground">
+            Board profiles can be added from Admin → Website &amp; Global Settings → Board of Directors.
+          </div>
+        ) : (
+          <div className="grid gap-6 md:grid-cols-2">
+            {members.map((m, idx) => (
+              <article key={m.id} className="rounded-xl border border-border bg-card p-7 space-y-4">
+                <div className="flex items-start gap-4">
+                  {m.photoUrl ? (
+                    <img
+                      src={m.photoUrl}
+                      alt={m.name}
+                      referrerPolicy="no-referrer"
+                      className="size-16 shrink-0 rounded-full border border-border object-cover"
+                    />
+                  ) : (
+                    <div className="flex size-16 shrink-0 items-center justify-center rounded-full bg-primary text-lg font-bold text-primary-foreground">
+                      {m.name
+                        .split(/\s+/)
+                        .filter(Boolean)
+                        .slice(0, 2)
+                        .map((p) => p[0]?.toUpperCase() || '')
+                        .join('')}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <span className="font-mono text-[11px] font-bold text-muted-foreground tabular-nums">
+                      {String(idx + 1).padStart(2, '0')}
+                    </span>
+                    <h2 className="text-xl font-semibold text-foreground">{m.name}</h2>
+                    <p className="text-sm font-medium text-primary">{m.role}</p>
+                    {m.email && (
+                      <p className="mt-1 text-xs text-muted-foreground">{m.email}</p>
+                    )}
+                  </div>
                 </div>
-                <div>
-                  <h2 className="text-xl font-semibold">{m.name}</h2>
-                  <p className="text-sm font-medium text-primary">{m.role}</p>
-                </div>
-              </div>
-              <p className="mt-4 text-sm leading-6 text-muted-foreground">{m.bio}</p>
-            </article>
-          ))}
+                <p className="text-sm leading-6 text-muted-foreground border-t border-border pt-4">
+                  {m.bio}
+                </p>
+              </article>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-8 text-sm">
+          <span className="text-muted-foreground">
+            Interested in corporate partnerships or executive inquiries?
+          </span>
+          <button
+            type="button"
+            onClick={() => navigate('/contact')}
+            className="inline-flex items-center gap-1.5 font-semibold text-primary hover:underline cursor-pointer"
+          >
+            Contact our executive desk
+            <ArrowUpRight className="size-4" />
+          </button>
         </div>
       </div>
     </PublicLayout>
@@ -649,6 +950,9 @@ export function ContactPage() {
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const settings = publicSite?.settings;
+  const website = mergeWebsiteContent(settings?.website);
+  const cp = website.contactPage;
+  const waHref = whatsappUrl(settings?.phone || '0556804408', cp.whatsappGreeting);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -668,13 +972,20 @@ export function ContactPage() {
   return (
     <PublicLayout>
       <PageBanner
-        eyebrow="Contact"
-        title="Get in touch"
-        description="Have a print project, partnership idea, or question for our team? Reach out directly."
+        eyebrow={cp.eyebrow || 'Contact'}
+        title={cp.title || 'Get in touch'}
+        description={cp.description}
       />
-      <div className="mx-auto grid max-w-7xl gap-12 px-6 py-14 sm:px-8 md:grid-cols-2 lg:px-12">
-        <div className="space-y-6">
-          <h2 className="text-2xl font-semibold">Send us a message</h2>
+
+      <div className="mx-auto grid max-w-7xl gap-12 px-6 py-16 sm:px-8 lg:grid-cols-[1.15fr_0.85fr] lg:px-12">
+        <div className="rounded-xl border border-border bg-card p-6 sm:p-8 space-y-5">
+          <div>
+            <h2 className="text-2xl font-semibold">{cp.formHeading || 'Send us a message'}</h2>
+            {cp.formDescription && (
+              <p className="mt-1.5 text-sm text-muted-foreground">{cp.formDescription}</p>
+            )}
+          </div>
+
           {sent ? (
             <div className="rounded-lg border border-primary/30 bg-primary/5 p-6 space-y-3">
               <div className="flex items-center gap-2 text-primary font-semibold">
@@ -682,12 +993,12 @@ export function ContactPage() {
                 Enquiry received
               </div>
               <p className="text-sm text-muted-foreground">
-                Thank you for contacting G'GAP Multi-System. Your message has been logged in our Customer Messages inbox.
+                Thank you for contacting {settings?.groupName || "G'GAP Multi-System"}. Your message has been logged in our Customer Messages desk.
               </p>
               <button
                 type="button"
                 onClick={() => setSent(false)}
-                className="text-sm font-medium text-primary underline cursor-pointer"
+                className="text-sm font-semibold text-primary underline cursor-pointer"
               >
                 Send another message
               </button>
@@ -742,52 +1053,83 @@ export function ContactPage() {
                   value={form.message}
                   onChange={(e) => setForm({ ...form, message: e.target.value })}
                   className="w-full rounded-md border border-input bg-background p-3 text-sm"
-                  placeholder="How can we help you?"
+                  placeholder="Tell us what you need..."
                 />
               </label>
               <button
                 type="submit"
                 disabled={sending}
-                className="inline-flex min-h-[44px] items-center justify-center rounded-md bg-primary px-6 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md bg-primary px-6 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
               >
                 {sending ? 'Sending...' : 'Send message'}
+                <ArrowRight className="size-4" />
               </button>
             </form>
           )}
         </div>
 
-        <div className="space-y-8 border-t border-border pt-8 md:border-l md:border-t-0 md:pl-12 md:pt-0">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-widest text-primary">Visit us</p>
-            <h2 className="mt-3 text-3xl font-semibold">Find the right location.</h2>
-            <p className="mt-4 leading-7 text-muted-foreground">
-              See group and branch locations, including Ghana Post GPS addresses where available.
-            </p>
+        <div className="space-y-6">
+          <div className="rounded-xl border border-border bg-secondary/45 p-7 space-y-5">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-widest text-primary">
+                {cp.officeEyebrow || 'Direct Channels'}
+              </p>
+              <h2 className="mt-2 text-2xl font-semibold">
+                {cp.officeHeading || 'Reach our headquarters desk'}
+              </h2>
+              <p className="mt-2.5 text-sm leading-6 text-muted-foreground">
+                {cp.officeDescription}
+              </p>
+            </div>
+
+            <div className="space-y-3.5 border-t border-border pt-5 text-sm">
+              <div className="flex items-center gap-3">
+                <Phone className="size-4 shrink-0 text-primary" />
+                <span className="tabular-nums font-medium">{settings?.phone || '0556804408'}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <Mail className="size-4 shrink-0 text-primary" />
+                <span>{settings?.email || 'godsentbuz@gmail.com'}</span>
+              </div>
+              <div className="flex items-start gap-3">
+                <MapPin className="size-4 shrink-0 text-primary mt-0.5" />
+                <span>
+                  {settings?.address || 'Ekumfi Essarkyir, Central Region'}
+                  <span className="block font-mono text-xs text-muted-foreground mt-0.5">
+                    GPS: {settings?.ghanaPostGps || 'CF-1003-1003'}
+                  </span>
+                </span>
+              </div>
+              {cp.workingHours && (
+                <div className="flex items-center gap-3">
+                  <Clock className="size-4 shrink-0 text-primary" />
+                  <span>{cp.workingHours}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-3 pt-2">
+              {waHref && (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+                >
+                  <MessageCircle className="size-4" />
+                  Chat on WhatsApp
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => navigate('/location')}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-border bg-background px-4 text-xs font-semibold hover:bg-secondary cursor-pointer"
+              >
+                View all locations
+                <ArrowUpRight className="size-3.5" />
+              </button>
+            </div>
           </div>
-          <div className="space-y-3 text-sm">
-            <div className="flex items-center gap-3">
-              <Phone className="size-4 text-primary" />
-              <span>{settings?.phone || '0556804408'}</span>
-            </div>
-            <div className="flex items-center gap-3">
-              <Mail className="size-4 text-primary" />
-              <span>{settings?.email || 'godsentbuz@gmail.com'}</span>
-            </div>
-            <div className="flex items-center gap-3">
-              <MapPin className="size-4 text-primary" />
-              <span>
-                {settings?.address || 'Ekumfi Essarkyir, Central Region'} · GPS: {settings?.ghanaPostGps || 'CF-1003-1003'}
-              </span>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/location')}
-            className="inline-flex items-center gap-2 font-semibold text-primary hover:underline cursor-pointer"
-          >
-            View locations
-            <ArrowUpRight className="size-4" />
-          </button>
         </div>
       </div>
     </PublicLayout>
@@ -807,6 +1149,8 @@ export function VacanciesPage() {
     (v) => v.published && v.status !== 'closed' && !isPastDeadline(v.expiry_date || v.closingDate)
   );
   const businesses = publicSite?.businesses || [];
+  const website = mergeWebsiteContent(publicSite?.settings?.website);
+  const vp = website.vacanciesPage;
 
   useEffect(() => {
     void refreshPublic();
@@ -816,24 +1160,31 @@ export function VacanciesPage() {
   return (
     <PublicLayout>
       <PageBanner
-        eyebrow="Careers"
-        title="Job vacancies"
-        description="Published positions across our businesses. Open any vacancy to read the full notice and apply online."
+        eyebrow={vp.eyebrow || 'Careers'}
+        title={vp.title || 'Job vacancies'}
+        description={vp.description}
       />
       <div className="mx-auto max-w-7xl px-6 py-14 sm:px-8 lg:px-12">
-        <div className="flex items-baseline justify-between gap-4 border-b border-border pb-5">
-          <h2 className="text-2xl font-semibold">Open positions</h2>
-          <span className="text-sm text-muted-foreground tabular-nums">
+        <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-border pb-5">
+          <div>
+            <h2 className="text-2xl font-semibold">{vp.openingsHeading || 'Open positions'}</h2>
+            {vp.openingsNote && (
+              <p className="mt-1 text-sm text-muted-foreground">{vp.openingsNote}</p>
+            )}
+          </div>
+          <span className="text-sm font-medium text-muted-foreground tabular-nums">
             {vacancies.length} open position{vacancies.length === 1 ? '' : 's'}
           </span>
         </div>
 
         {vacancies.length === 0 ? (
-          <div className="my-10 rounded-lg border border-dashed border-border bg-card p-10 text-center space-y-2">
+          <div className="my-10 rounded-xl border border-dashed border-border bg-card p-10 text-center space-y-2">
             <Briefcase className="mx-auto size-8 text-muted-foreground/60" />
-            <p className="text-base font-medium text-foreground">No open vacancies right now</p>
-            <p className="text-sm text-muted-foreground">
-              Please check back soon or explore our hands-on apprenticeship programmes below.
+            <p className="text-base font-medium text-foreground">
+              {vp.emptyTitle || 'No open vacancies right now'}
+            </p>
+            <p className="text-sm text-muted-foreground max-w-md mx-auto">
+              {vp.emptyDescription}
             </p>
           </div>
         ) : (
@@ -854,18 +1205,15 @@ export function VacanciesPage() {
                   className="py-7 flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between"
                 >
                   <div className="space-y-2.5 min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                       {biz && (
-                        <span className="inline-flex items-center gap-1 rounded-sm border border-border bg-secondary/40 px-2 py-0.5 font-semibold text-foreground">
-                          <Building2 className="size-3 text-primary" />
+                        <span className="font-semibold text-primary inline-flex items-center gap-1">
+                          <Building2 className="size-3.5" />
                           {biz.name}
                         </span>
                       )}
-                      <span className="inline-flex items-center rounded-sm bg-emerald-600/15 px-2 py-0.5 font-semibold text-emerald-700">
-                        Open
-                      </span>
                       {v.department && v.department !== 'None' && (
-                        <span className="text-muted-foreground font-medium">{v.department}</span>
+                        <span className="text-muted-foreground font-medium">· {v.department}</span>
                       )}
                       <span className="text-muted-foreground">· {v.employmentType || 'Full time'}</span>
                       <span className="text-muted-foreground">
@@ -905,7 +1253,7 @@ export function VacanciesPage() {
                   <button
                     type="button"
                     onClick={() => navigate(`/apply/${v.id}`)}
-                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:bg-primary/90 cursor-pointer"
+                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:bg-primary/90 cursor-pointer whitespace-nowrap"
                   >
                     View post &amp; apply
                     <ArrowRight className="size-4" />
@@ -916,16 +1264,18 @@ export function VacanciesPage() {
           </div>
         )}
 
-        <div className="mt-10 border-t border-border pt-6 text-sm text-muted-foreground">
-          Interested in hands-on trade training?{' '}
+        <div className="mt-10 rounded-xl border border-border bg-secondary/45 p-5 flex flex-wrap items-center justify-between gap-4 text-sm">
+          <span className="text-muted-foreground">
+            {vp.apprenticeshipCallout || 'Interested in hands-on trade training?'}
+          </span>
           <button
             type="button"
             onClick={() => navigate('/apprenticeship')}
-            className="font-medium text-primary hover:underline cursor-pointer"
+            className="inline-flex items-center gap-1.5 font-semibold text-primary hover:underline cursor-pointer"
           >
             Explore our Apprenticeship programmes
+            <ArrowRight className="size-4" />
           </button>
-          .
         </div>
       </div>
     </PublicLayout>
@@ -2815,38 +3165,68 @@ export function ApprenticeshipPage() {
     );
   }
 
+  const apprenticeshipCfg = mergeWebsiteContent(publicSite?.settings?.website).apprenticeshipPage;
+
   return (
     <PublicLayout>
       <section className="relative isolate overflow-hidden bg-hero-surface text-hero-foreground">
         <img
-          src={WORKSPACE_IMAGE}
-          alt="Hands-on print production work at G'GAP"
+          src={apprenticeshipCfg.heroImageUrl || WORKSPACE_IMAGE}
+          alt={apprenticeshipCfg.title || 'Apprenticeship training'}
           referrerPolicy="no-referrer"
           className="absolute inset-0 -z-20 size-full object-cover"
         />
         <div className="public-hero-overlay absolute inset-0 -z-10" />
-        <div className="mx-auto max-w-7xl px-6 py-16 sm:px-8 lg:px-12">
-          <GraduationCap className="size-9 text-accent" />
-          <h1 className="mt-5 text-4xl font-semibold sm:text-5xl">Apprenticeship</h1>
-          <p className="mt-4 max-w-lg text-base leading-7 text-hero-muted">
-            Learn a trade. Build your skills. Begin your next chapter with G’GAP.
+        <div className="mx-auto max-w-7xl px-6 py-16 sm:px-8 sm:py-20 lg:px-12">
+          <div className="flex items-center gap-2.5 text-xs font-bold uppercase tracking-widest text-accent">
+            <GraduationCap className="size-4" />
+            <span>{apprenticeshipCfg.eyebrow || 'Vocational Training'}</span>
+          </div>
+          <h1 className="mt-4 max-w-3xl text-4xl font-semibold sm:text-5xl">
+            {apprenticeshipCfg.title || 'Apprenticeship'}
+          </h1>
+          <p className="mt-4 max-w-xl text-base leading-7 text-hero-muted">
+            {apprenticeshipCfg.description ||
+              "Learn a trade. Build your skills. Begin your next chapter with G'GAP."}
           </p>
         </div>
       </section>
 
+      {apprenticeshipCfg.highlights.length > 0 && (
+        <section className="border-b border-border bg-secondary/45">
+          <div className="mx-auto grid max-w-7xl divide-y divide-border px-6 sm:grid-cols-3 sm:divide-x sm:divide-y-0 sm:px-8 lg:px-12">
+            {apprenticeshipCfg.highlights.map((item, idx) => (
+              <div key={idx} className="py-6 sm:px-6 sm:first:pl-0 sm:last:pr-0">
+                <p className="font-mono text-xs font-bold text-primary tabular-nums">
+                  {String(idx + 1).padStart(2, '0')}
+                </p>
+                <h2 className="mt-2 text-base font-semibold text-foreground">{item.title}</h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{item.description}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <section className="mx-auto max-w-7xl px-6 py-12 sm:px-8 lg:px-12">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
               <div>
-                <h2 className="text-2xl font-semibold">Available programmes</h2>
+                <p className="text-xs font-bold uppercase tracking-widest text-primary">
+                  {apprenticeshipCfg.overviewEyebrow || 'Training Programme'}
+                </p>
+                <h2 className="mt-1 text-2xl font-semibold">
+                  {apprenticeshipCfg.overviewHeading || 'Available programmes'}
+                </h2>
                 <p className="text-sm text-muted-foreground mt-1">
-                  Open any published programme to read the full requirements and apply online.
+                  {apprenticeshipCfg.overviewDescription ||
+                    'Open any published programme to read the full requirements and apply online.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => openBuyPinPage()}
-                  className="inline-flex min-h-[40px] items-center gap-2 rounded-md bg-[#0b5d36] px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-[#094a2b] transition-colors cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm hover:bg-primary/90 transition-colors cursor-pointer"
                 >
                   <CreditCard className="size-4" />
                   Buy Serial &amp; PIN
@@ -2891,19 +3271,19 @@ export function ApprenticeshipPage() {
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div className="flex flex-wrap items-center gap-2">
                             {biz && (
-                              <span className="inline-flex items-center gap-1 rounded-sm border border-border bg-secondary/40 px-2 py-0.5 font-semibold text-foreground">
-                                <Building2 className="size-3 text-primary" />
+                              <span className="font-semibold text-primary inline-flex items-center gap-1">
+                                <Building2 className="size-3.5" />
                                 {biz.name}
                               </span>
                             )}
                             {prog.department && prog.department !== 'None' && (
                               <span className="text-muted-foreground font-medium">
-                                {prog.department}
+                                · {prog.department}
                               </span>
                             )}
                           </div>
-                          <span className="inline-flex items-center rounded-sm bg-emerald-600/15 px-2 py-0.5 font-semibold text-emerald-700">
-                            Published
+                          <span className="text-xs font-semibold text-emerald-700">
+                            Open Intake
                           </span>
                         </div>
 
@@ -2975,7 +3355,7 @@ export function ApprenticeshipPage() {
                             <button
                               type="button"
                               onClick={() => openBuyPinPage(prog.id)}
-                              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-[#0b5d36] bg-[#eaf4ee] px-3.5 text-sm font-semibold text-[#0b5d36] hover:bg-[#dcebe2] transition-colors cursor-pointer"
+                              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-primary/35 bg-primary/5 px-3.5 text-sm font-semibold text-primary hover:bg-primary/10 transition-colors cursor-pointer"
                             >
                               <CreditCard className="size-4" />
                               Buy Serial &amp; PIN
@@ -3004,49 +3384,98 @@ export function ApprenticeshipPage() {
 }
 
 export function AdvertisementPage() {
-  const { navigate } = useApp();
+  const { navigate, publicSite } = useApp();
+  const [imgErr, setImgErr] = useState(false);
+  const website = mergeWebsiteContent(publicSite?.settings?.website);
+  const adPage = website.advertisementPage;
+  const activeAdverts = (adPage.adverts || []).filter((ad) => ad.active !== false);
+  const showcasePhoto = adPage.showcaseImageUrl || WEBSITE_PRESET_IMAGES.corporateShowcase;
+
   return (
     <PublicLayout>
       <PageBanner
-        eyebrow="Advertisement"
-        title="Discover what we do."
-        description="A closer look at the businesses and services across the group."
+        eyebrow={adPage.eyebrow || 'Advertisement'}
+        title={adPage.title || 'Discover what we do.'}
+        description={adPage.description}
       />
-      <div className="mx-auto max-w-7xl px-6 py-14 sm:px-8 lg:px-12 space-y-10">
-        <img
-          src={WORKSPACE_IMAGE}
-          alt="Printing production and design work in Ghana"
-          referrerPolicy="no-referrer"
-          className="aspect-[16/7] w-full object-cover bg-secondary"
-        />
-        <div className="grid gap-6 md:grid-cols-3">
-          <div className="rounded-lg border border-border bg-card p-6">
-            <h2 className="text-lg font-semibold">Large-Format Flexy Banners</h2>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Crisp outdoor banners for churches, funerals, graduations, and businesses. Contact our desk for a custom quotation.
-            </p>
+
+      <div className="mx-auto max-w-7xl px-6 py-16 sm:px-8 lg:px-12 space-y-14">
+        {/* Showcase Banner */}
+        <div className="grid items-center gap-8 rounded-xl border border-border bg-card overflow-hidden lg:grid-cols-[1.2fr_1fr]">
+          <div className="bg-secondary h-full">
+            {!imgErr ? (
+              <img
+                src={showcasePhoto}
+                alt={adPage.showcaseHeadline}
+                referrerPolicy="no-referrer"
+                onError={() => setImgErr(true)}
+                className="aspect-[16/10] size-full object-cover"
+              />
+            ) : (
+              <div className="aspect-[16/10] size-full flex items-center justify-center text-sm text-muted-foreground">
+                Production Showcase
+              </div>
+            )}
           </div>
-          <div className="rounded-lg border border-border bg-card p-6">
-            <h2 className="text-lg font-semibold">SAV Stickers &amp; Branding</h2>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Self-adhesive vinyl decals, shopfronts, and product labels. Reach out to our team for standard and designer rates.
+          <div className="p-7 sm:p-9 space-y-4">
+            <p className="text-xs font-bold uppercase tracking-widest text-primary">
+              {adPage.showcaseEyebrow || 'Featured Showcase'}
             </p>
-          </div>
-          <div className="rounded-lg border border-border bg-card p-6">
-            <h2 className="text-lg font-semibold">Flyers, Programmes &amp; Cards</h2>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Full-colour flyers, event brochures, invitations, and fast mobile money settlement across Central Region.
-            </p>
+            <h2 className="text-2xl font-semibold sm:text-3xl">{adPage.showcaseHeadline}</h2>
+            <p className="text-sm leading-6 text-muted-foreground">{adPage.showcaseBody}</p>
+            <button
+              type="button"
+              onClick={() => navigate('/contact')}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-md bg-primary px-5 text-sm font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
+            >
+              Request custom pricing
+              <ArrowUpRight className="size-4" />
+            </button>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => navigate('/contact')}
-          className="inline-flex items-center gap-2 font-semibold text-primary hover:underline cursor-pointer"
-        >
-          Get in touch
-          <ArrowUpRight className="size-4" />
-        </button>
+
+        {/* Campaigns / Promotional Cards */}
+        {activeAdverts.length > 0 && (
+          <div className="grid gap-6 md:grid-cols-3">
+            {activeAdverts.map((ad) => (
+              <article
+                key={ad.id}
+                className="rounded-xl border border-border bg-card overflow-hidden flex flex-col justify-between"
+              >
+                <div>
+                  {ad.imageUrl && (
+                    <img
+                      src={ad.imageUrl}
+                      alt={ad.title}
+                      referrerPolicy="no-referrer"
+                      className="aspect-[16/10] w-full object-cover bg-secondary border-b border-border"
+                    />
+                  )}
+                  <div className="p-6 space-y-2.5">
+                    <p className="text-xs font-bold uppercase tracking-wider text-primary">
+                      {ad.category}
+                    </p>
+                    <h3 className="text-xl font-semibold text-foreground">{ad.title}</h3>
+                    {ad.priceNote && (
+                      <p className="text-xs font-semibold text-foreground/80">{ad.priceNote}</p>
+                    )}
+                    <p className="text-sm leading-6 text-muted-foreground">{ad.summary}</p>
+                  </div>
+                </div>
+                <div className="border-t border-border px-6 py-4">
+                  <button
+                    type="button"
+                    onClick={() => openWebsiteRouteOrUrl(ad.ctaLink, navigate)}
+                    className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline cursor-pointer"
+                  >
+                    {ad.ctaLabel || 'Request a quote'}
+                    <ArrowRight className="size-4" />
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
       </div>
     </PublicLayout>
   );
@@ -3055,59 +3484,127 @@ export function AdvertisementPage() {
 export function LocationPage() {
   const { publicSite, navigate } = useApp();
   const branches = publicSite?.branches || [];
+  const settings = publicSite?.settings;
+  const lp = mergeWebsiteContent(settings?.website).locationPage;
+  const safeMapHref = sanitizeExternalMapUrl(lp.mapUrl);
+
   return (
     <PublicLayout>
       <PageBanner
-        eyebrow="Location"
-        title="Find us in Ghana."
-        description="Our group and branch locations, together in one place."
+        eyebrow={lp.eyebrow || 'Location'}
+        title={lp.title || 'Find us in Ghana.'}
+        description={lp.description}
       />
-      <div className="mx-auto max-w-7xl px-6 py-14 sm:px-8 lg:px-12 space-y-8">
-        <div className="grid gap-6 md:grid-cols-2">
-          {branches.map((br) => (
-            <div key={br.id} className="rounded-lg border border-border bg-card p-6 space-y-2">
-              <p className="text-xs font-medium text-primary">{br.code}</p>
-              <h2 className="text-xl font-semibold">{br.name}</h2>
-              <p className="text-sm text-muted-foreground">{br.address}</p>
-              <p className="text-sm font-mono text-foreground">Ghana Post GPS: {br.ghanaPostGps || 'CF-1003-1003'}</p>
-              <p className="text-sm text-muted-foreground">Phone: {br.phone || '0556804408'}</p>
+
+      <div className="mx-auto max-w-7xl px-6 py-16 sm:px-8 lg:px-12 space-y-12">
+        {/* Headquarters Featured Card */}
+        <section className="rounded-xl border border-border bg-card p-7 sm:p-9 grid gap-8 lg:grid-cols-[1.2fr_1fr] lg:items-center">
+          <div className="space-y-4">
+            <p className="text-xs font-bold uppercase tracking-widest text-primary">
+              {lp.hqEyebrow || 'Headquarters'}
+            </p>
+            <h2 className="text-2xl font-semibold sm:text-3xl">{lp.hqTitle || 'Visit our main hub'}</h2>
+            <p className="text-sm leading-6 text-muted-foreground">{lp.directionsNote}</p>
+            <div className="flex flex-wrap gap-3 pt-1">
+              {safeMapHref && (
+                <a
+                  href={safeMapHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-md bg-primary px-5 text-sm font-semibold text-primary-foreground hover:bg-primary/90"
+                >
+                  Open Directions in Maps
+                  <ExternalLink className="size-4" />
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => navigate('/contact')}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-md border border-border bg-background px-5 text-sm font-semibold hover:bg-secondary cursor-pointer"
+              >
+                Contact headquarters desk
+                <ArrowUpRight className="size-4" />
+              </button>
             </div>
-          ))}
-        </div>
-        <button
-          type="button"
-          onClick={() => navigate('/contact')}
-          className="inline-flex items-center gap-2 font-semibold text-primary hover:underline cursor-pointer"
-        >
-          Contact our team
-          <ArrowUpRight className="size-4" />
-        </button>
+          </div>
+
+          <dl className="space-y-4 rounded-xl border border-border bg-secondary/45 p-6 text-sm">
+            <div>
+              <dt className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Address</dt>
+              <dd className="mt-1 font-medium text-foreground">
+                {settings?.address || 'Ekumfi Essarkyir, Central Region, Ghana'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Ghana Post GPS</dt>
+              <dd className="mt-1 font-mono font-semibold text-primary">
+                {settings?.ghanaPostGps || 'CF-1003-1003'}
+              </dd>
+            </div>
+            {lp.landmarks && (
+              <div>
+                <dt className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Landmarks</dt>
+                <dd className="mt-1 text-muted-foreground">{lp.landmarks}</dd>
+              </div>
+            )}
+            {lp.openingHours && (
+              <div>
+                <dt className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Opening Hours</dt>
+                <dd className="mt-1 text-muted-foreground">{lp.openingHours}</dd>
+              </div>
+            )}
+          </dl>
+        </section>
+
+        {/* Active Branches */}
+        {branches.length > 0 && (
+          <section className="space-y-5">
+            <h2 className="text-2xl font-semibold">Branch Service Desks ({branches.length})</h2>
+            <div className="grid gap-6 md:grid-cols-2">
+              {branches.map((br) => (
+                <div key={br.id} className="rounded-xl border border-border bg-card p-6 space-y-2.5">
+                  <p className="font-mono text-xs font-bold text-primary">{br.code}</p>
+                  <h3 className="text-xl font-semibold">{br.name}</h3>
+                  <p className="text-sm text-muted-foreground">{br.address}</p>
+                  <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">
+                    <span className="font-mono text-foreground">
+                      GPS: {br.ghanaPostGps || settings?.ghanaPostGps || 'CF-1003-1003'}
+                    </span>
+                    <span className="tabular-nums">Phone: {br.phone || settings?.phone || '0556804408'}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
     </PublicLayout>
   );
 }
 
 export function SetupHelpPage() {
-  const { navigate } = useApp();
+  const { navigate, publicSite } = useApp();
+  const groupName = publicSite?.settings?.groupName || "G'GAP Multi-System";
   return (
     <PublicLayout>
       <PageBanner
-        eyebrow="Help"
+        eyebrow="Staff Guide"
         title="Signing in & account setup"
-        description="Guidance for staff, managers, and administrators using G'GAP Multi-System."
+        description={`Guidance for staff, managers, and administrators using ${groupName}.`}
       />
       <div className="mx-auto max-w-3xl px-6 py-14 sm:px-8 space-y-6">
-        <div className="rounded-lg border border-border bg-card p-6 space-y-3 text-sm leading-6">
-          <h2 className="text-lg font-semibold">How staff sign in</h2>
+        <div className="rounded-xl border border-border bg-card p-7 space-y-4 text-sm leading-6">
+          <h2 className="text-xl font-semibold">How staff sign in</h2>
           <p className="text-muted-foreground">
             Use the email address and password assigned by your manager or created during onboarding. If you forget your password, click “Forgot password?” on the sign-in screen to reset via SMS verification code.
           </p>
           <button
             type="button"
             onClick={() => navigate('/auth')}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-md bg-primary px-5 text-sm font-semibold text-primary-foreground cursor-pointer"
           >
             Go to sign in
+            <ArrowRight className="size-4" />
           </button>
         </div>
       </div>

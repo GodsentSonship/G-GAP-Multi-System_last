@@ -263,7 +263,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             ...(activeBusiness
               ? [{ to: `/businesses/${activeBusiness.id}/settings`, label: 'Business Settings', icon: Building2 }]
               : []),
-            { to: '/settings', label: 'Global Settings', icon: Settings },
+            { to: '/settings', label: 'Website & Settings', icon: Settings },
           ],
         },
       ]
@@ -354,7 +354,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             ...(activeBusiness
               ? [{ to: `/businesses/${activeBusiness.id}/settings`, label: 'Business Settings', icon: Building2 }]
               : []),
-            { to: '/settings', label: 'Global Settings', icon: Settings },
+            { to: '/settings', label: 'Website & Settings', icon: Settings },
           ],
         },
       ];

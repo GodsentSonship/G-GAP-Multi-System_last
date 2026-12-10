@@ -26,6 +26,7 @@ import type {
   AccountAuditFinding,
   ApprenticeshipFormVoucher,
   AttendanceRecord,
+  BoardMember,
   Business,
   Customer,
   DailyClosingBankReconciliation,
@@ -49,8 +50,16 @@ import type {
   StockCountItemLine,
   UserAccount,
   UserRoleCode,
+  WebsiteContentConfig,
 } from './src/types/ggap.ts';
 import { computeEmployeeAttendanceForPeriod } from './src/lib/attendance.ts';
+import {
+  ALLOWED_PRESET_IMAGE_PATHS,
+  isAllowedWebsiteImage,
+  mergeWebsiteContent,
+  sanitizeExternalMapUrl,
+  sanitizeWebsiteLink,
+} from './src/lib/websiteDefaults.ts';
 
 function sanitizeRichHtml(raw: unknown): string {
   const str = String(raw || '').trim();
@@ -1816,7 +1825,10 @@ async function startServer() {
       })
     );
     res.json({
-      settings: db.settings,
+      settings: {
+        ...db.settings,
+        website: mergeWebsiteContent(db.settings?.website),
+      },
       businesses: activeBusinesses.map(sanitizeBusinessForClient),
       branches: db.branches.filter((b) => b.status === 'active'),
       boardMembers: db.boardMembers,
@@ -10679,9 +10691,197 @@ async function startServer() {
         db.settings.logoUpdatedAt = String(Date.now());
       }
     }
+    if (b.website !== undefined && typeof b.website === 'object' && b.website !== null) {
+      const merged = mergeWebsiteContent({
+        ...mergeWebsiteContent(db.settings?.website),
+        ...(b.website as Partial<WebsiteContentConfig>),
+      });
+
+      const checkImage = (val?: string): string => {
+        const s = String(val || '').trim();
+        if (!s) return '';
+        if (ALLOWED_PRESET_IMAGE_PATHS.has(s)) return s;
+        if (parseRasterDataUrl(s)) return s;
+        throw new Error('Uploaded website images must be a valid PNG, JPG, or WebP (max 2MB).');
+      };
+
+      try {
+        merged.frontPage.heroHeadline = String(merged.frontPage.heroHeadline || '').slice(0, 180).trim();
+        merged.frontPage.heroPrimaryCtaLabel = String(merged.frontPage.heroPrimaryCtaLabel || '').slice(0, 80).trim();
+        merged.frontPage.heroPrimaryCtaPath = sanitizeWebsiteLink(merged.frontPage.heroPrimaryCtaPath, '/about');
+        merged.frontPage.heroSecondaryCtaLabel = String(merged.frontPage.heroSecondaryCtaLabel || '').slice(0, 80).trim();
+        merged.frontPage.heroSecondaryCtaPath = sanitizeWebsiteLink(merged.frontPage.heroSecondaryCtaPath, '/contact');
+        merged.frontPage.heroImageUrl = checkImage(merged.frontPage.heroImageUrl) || merged.frontPage.heroImageUrl;
+        merged.frontPage.purposeEyebrow = String(merged.frontPage.purposeEyebrow || '').slice(0, 80).trim();
+        merged.frontPage.purposeHeadline = String(merged.frontPage.purposeHeadline || '').slice(0, 180).trim();
+        merged.frontPage.purposeBody = String(merged.frontPage.purposeBody || '').slice(0, 1200).trim();
+        merged.frontPage.purposeCtaLabel = String(merged.frontPage.purposeCtaLabel || '').slice(0, 80).trim();
+        merged.frontPage.purposeImageUrl = checkImage(merged.frontPage.purposeImageUrl) || merged.frontPage.purposeImageUrl;
+        merged.frontPage.opportunitiesEyebrow = String(merged.frontPage.opportunitiesEyebrow || '').slice(0, 80).trim();
+        merged.frontPage.opportunitiesHeadline = String(merged.frontPage.opportunitiesHeadline || '').slice(0, 180).trim();
+        merged.frontPage.opportunitiesBody = String(merged.frontPage.opportunitiesBody || '').slice(0, 600).trim();
+        merged.frontPage.opportunitiesPrimaryLabel = String(merged.frontPage.opportunitiesPrimaryLabel || '').slice(0, 80).trim();
+        merged.frontPage.opportunitiesSecondaryLabel = String(merged.frontPage.opportunitiesSecondaryLabel || '').slice(0, 80).trim();
+        merged.frontPage.businessesEyebrow = String(merged.frontPage.businessesEyebrow || '').slice(0, 80).trim();
+        merged.frontPage.businessesHeadline = String(merged.frontPage.businessesHeadline || '').slice(0, 180).trim();
+        merged.frontPage.businessesSubtext = String(merged.frontPage.businessesSubtext || '').slice(0, 500).trim();
+        merged.frontPage.pillars = (merged.frontPage.pillars || []).slice(0, 6).map((p, idx) => ({
+          num: String(p.num || String(idx + 1).padStart(2, '0')).slice(0, 8).trim(),
+          title: String(p.title || '').slice(0, 100).trim(),
+          description: String(p.description || '').slice(0, 400).trim(),
+          linkLabel: String(p.linkLabel || 'Learn more').slice(0, 60).trim(),
+          linkTo: sanitizeWebsiteLink(p.linkTo, '/about'),
+        }));
+        merged.frontPage.stats = (merged.frontPage.stats || []).slice(0, 6).map((st) => ({
+          value: String(st.value || '').slice(0, 40).trim(),
+          label: String(st.label || '').slice(0, 80).trim(),
+          detail: String(st.detail || '').slice(0, 260).trim(),
+        }));
+
+        merged.aboutPage.eyebrow = String(merged.aboutPage.eyebrow || '').slice(0, 80).trim();
+        merged.aboutPage.title = String(merged.aboutPage.title || '').slice(0, 180).trim();
+        merged.aboutPage.description = String(merged.aboutPage.description || '').slice(0, 500).trim();
+        merged.aboutPage.storyEyebrow = String(merged.aboutPage.storyEyebrow || '').slice(0, 80).trim();
+        merged.aboutPage.storyHeadline = String(merged.aboutPage.storyHeadline || '').slice(0, 180).trim();
+        merged.aboutPage.storyBody = String(merged.aboutPage.storyBody || '').slice(0, 3000).trim();
+        merged.aboutPage.storyImageUrl = checkImage(merged.aboutPage.storyImageUrl) || merged.aboutPage.storyImageUrl;
+        merged.aboutPage.missionTitle = String(merged.aboutPage.missionTitle || '').slice(0, 80).trim();
+        merged.aboutPage.missionBody = String(merged.aboutPage.missionBody || '').slice(0, 800).trim();
+        merged.aboutPage.visionTitle = String(merged.aboutPage.visionTitle || '').slice(0, 80).trim();
+        merged.aboutPage.visionBody = String(merged.aboutPage.visionBody || '').slice(0, 800).trim();
+        merged.aboutPage.valuesHeadline = String(merged.aboutPage.valuesHeadline || '').slice(0, 120).trim();
+        merged.aboutPage.values = (merged.aboutPage.values || []).slice(0, 8).map((v) => ({
+          title: String(v.title || '').slice(0, 100).trim(),
+          description: String(v.description || '').slice(0, 400).trim(),
+        }));
+        merged.aboutPage.businessesEyebrow = String(merged.aboutPage.businessesEyebrow || '').slice(0, 80).trim();
+        merged.aboutPage.businessesTitle = String(merged.aboutPage.businessesTitle || '').slice(0, 140).trim();
+
+        merged.boardPage.eyebrow = String(merged.boardPage.eyebrow || '').slice(0, 80).trim();
+        merged.boardPage.title = String(merged.boardPage.title || '').slice(0, 180).trim();
+        merged.boardPage.description = String(merged.boardPage.description || '').slice(0, 500).trim();
+        merged.boardPage.introHeadline = String(merged.boardPage.introHeadline || '').slice(0, 180).trim();
+        merged.boardPage.introBody = String(merged.boardPage.introBody || '').slice(0, 1000).trim();
+        merged.boardPage.governanceNote = String(merged.boardPage.governanceNote || '').slice(0, 500).trim();
+
+        merged.contactPage.eyebrow = String(merged.contactPage.eyebrow || '').slice(0, 80).trim();
+        merged.contactPage.title = String(merged.contactPage.title || '').slice(0, 180).trim();
+        merged.contactPage.description = String(merged.contactPage.description || '').slice(0, 500).trim();
+        merged.contactPage.formHeading = String(merged.contactPage.formHeading || '').slice(0, 140).trim();
+        merged.contactPage.formDescription = String(merged.contactPage.formDescription || '').slice(0, 400).trim();
+        merged.contactPage.officeEyebrow = String(merged.contactPage.officeEyebrow || '').slice(0, 80).trim();
+        merged.contactPage.officeHeading = String(merged.contactPage.officeHeading || '').slice(0, 140).trim();
+        merged.contactPage.officeDescription = String(merged.contactPage.officeDescription || '').slice(0, 500).trim();
+        merged.contactPage.workingHours = String(merged.contactPage.workingHours || '').slice(0, 140).trim();
+        merged.contactPage.whatsappGreeting = String(merged.contactPage.whatsappGreeting || '').slice(0, 300).trim();
+
+        merged.vacanciesPage.eyebrow = String(merged.vacanciesPage.eyebrow || '').slice(0, 80).trim();
+        merged.vacanciesPage.title = String(merged.vacanciesPage.title || '').slice(0, 180).trim();
+        merged.vacanciesPage.description = String(merged.vacanciesPage.description || '').slice(0, 500).trim();
+        merged.vacanciesPage.openingsHeading = String(merged.vacanciesPage.openingsHeading || '').slice(0, 140).trim();
+        merged.vacanciesPage.openingsNote = String(merged.vacanciesPage.openingsNote || '').slice(0, 400).trim();
+        merged.vacanciesPage.emptyTitle = String(merged.vacanciesPage.emptyTitle || '').slice(0, 140).trim();
+        merged.vacanciesPage.emptyDescription = String(merged.vacanciesPage.emptyDescription || '').slice(0, 400).trim();
+        merged.vacanciesPage.apprenticeshipCallout = String(merged.vacanciesPage.apprenticeshipCallout || '').slice(0, 300).trim();
+
+        merged.apprenticeshipPage.eyebrow = String(merged.apprenticeshipPage.eyebrow || '').slice(0, 80).trim();
+        merged.apprenticeshipPage.title = String(merged.apprenticeshipPage.title || '').slice(0, 180).trim();
+        merged.apprenticeshipPage.description = String(merged.apprenticeshipPage.description || '').slice(0, 500).trim();
+        merged.apprenticeshipPage.heroImageUrl = checkImage(merged.apprenticeshipPage.heroImageUrl) || merged.apprenticeshipPage.heroImageUrl;
+        merged.apprenticeshipPage.overviewEyebrow = String(merged.apprenticeshipPage.overviewEyebrow || '').slice(0, 80).trim();
+        merged.apprenticeshipPage.overviewHeading = String(merged.apprenticeshipPage.overviewHeading || '').slice(0, 140).trim();
+        merged.apprenticeshipPage.overviewDescription = String(merged.apprenticeshipPage.overviewDescription || '').slice(0, 400).trim();
+        merged.apprenticeshipPage.highlights = (merged.apprenticeshipPage.highlights || []).slice(0, 6).map((h) => ({
+          title: String(h.title || '').slice(0, 100).trim(),
+          description: String(h.description || '').slice(0, 400).trim(),
+        }));
+
+        merged.advertisementPage.eyebrow = String(merged.advertisementPage.eyebrow || '').slice(0, 80).trim();
+        merged.advertisementPage.title = String(merged.advertisementPage.title || '').slice(0, 180).trim();
+        merged.advertisementPage.description = String(merged.advertisementPage.description || '').slice(0, 500).trim();
+        merged.advertisementPage.showcaseEyebrow = String(merged.advertisementPage.showcaseEyebrow || '').slice(0, 80).trim();
+        merged.advertisementPage.showcaseHeadline = String(merged.advertisementPage.showcaseHeadline || '').slice(0, 180).trim();
+        merged.advertisementPage.showcaseBody = String(merged.advertisementPage.showcaseBody || '').slice(0, 1200).trim();
+        merged.advertisementPage.showcaseImageUrl = checkImage(merged.advertisementPage.showcaseImageUrl) || merged.advertisementPage.showcaseImageUrl;
+        merged.advertisementPage.adverts = (merged.advertisementPage.adverts || [])
+          .slice(0, 24)
+          .map((ad, idx) => ({
+            id: String(ad.id || `adv-${Date.now()}-${idx}`).slice(0, 80).trim(),
+            title: String(ad.title || '').slice(0, 120).trim(),
+            category: String(ad.category || 'Promotion').slice(0, 60).trim(),
+            summary: String(ad.summary || '').slice(0, 600).trim(),
+            priceNote: String(ad.priceNote || '').slice(0, 100).trim(),
+            ctaLabel: String(ad.ctaLabel || 'Request a quote').slice(0, 60).trim(),
+            ctaLink: sanitizeWebsiteLink(ad.ctaLink, '/contact'),
+            imageUrl: ad.imageUrl ? checkImage(ad.imageUrl) : '',
+            active: ad.active !== false,
+          }))
+          .filter((ad) => ad.title);
+
+        merged.locationPage.eyebrow = String(merged.locationPage.eyebrow || '').slice(0, 80).trim();
+        merged.locationPage.title = String(merged.locationPage.title || '').slice(0, 180).trim();
+        merged.locationPage.description = String(merged.locationPage.description || '').slice(0, 500).trim();
+        merged.locationPage.hqEyebrow = String(merged.locationPage.hqEyebrow || '').slice(0, 80).trim();
+        merged.locationPage.hqTitle = String(merged.locationPage.hqTitle || '').slice(0, 140).trim();
+        merged.locationPage.directionsNote = String(merged.locationPage.directionsNote || '').slice(0, 800).trim();
+        merged.locationPage.landmarks = String(merged.locationPage.landmarks || '').slice(0, 300).trim();
+        merged.locationPage.openingHours = String(merged.locationPage.openingHours || '').slice(0, 140).trim();
+        merged.locationPage.mapUrl = sanitizeExternalMapUrl(merged.locationPage.mapUrl);
+
+        db.settings.website = merged;
+      } catch (err) {
+        res.status(400).json({ error: (err as Error).message });
+        return;
+      }
+    }
     appendAudit(db, req.authUser!, 'updated global settings', db.settings.groupName, 'Website & group profile');
     saveDb(db);
-    res.json(db.settings);
+    broadcastWorkspaceEvent(db, '', 'workspace:updated', { scope: 'settings' });
+    res.json({
+      ...db.settings,
+      website: mergeWebsiteContent(db.settings?.website),
+    });
+  });
+
+  app.put('/api/workspace/board-members', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO / Administrator can manage Board of Directors.' });
+      return;
+    }
+    const rawList = Array.isArray((req.body as { members?: unknown })?.members)
+      ? ((req.body as { members: unknown[] }).members)
+      : null;
+    if (!rawList) {
+      res.status(400).json({ error: 'members array is required.' });
+      return;
+    }
+    const cleaned: BoardMember[] = [];
+    for (let i = 0; i < Math.min(rawList.length, 30); i++) {
+      const m = (rawList[i] || {}) as Record<string, unknown>;
+      const name = String(m.name || '').slice(0, 120).trim();
+      const role = String(m.role || '').slice(0, 140).trim();
+      const bio = String(m.bio || '').slice(0, 1500).trim();
+      if (!name || !role) continue;
+      const photoRaw = String(m.photoUrl || '').trim();
+      if (photoRaw && !isAllowedWebsiteImage(photoRaw)) {
+        res.status(400).json({ error: `Board portrait for ${name} must be a valid PNG, JPG, or WebP (max 2MB).` });
+        return;
+      }
+      cleaned.push({
+        id: String(m.id || `bm-${Date.now()}-${i}`).slice(0, 60).trim(),
+        name,
+        role,
+        bio,
+        photoUrl: photoRaw || '',
+        email: String(m.email || '').slice(0, 140).trim(),
+      });
+    }
+    db.boardMembers = cleaned;
+    appendAudit(db, req.authUser!, 'updated board of directors', `${cleaned.length} members`, 'Public website leadership');
+    saveDb(db);
+    broadcastWorkspaceEvent(db, '', 'workspace:updated', { scope: 'board_members' });
+    res.json(db.boardMembers);
   });
 
   app.patch('/api/workspace/inquiries/:id', requireAuth, (req: AuthedRequest, res) => {

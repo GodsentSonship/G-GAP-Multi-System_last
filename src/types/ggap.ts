@@ -1115,6 +1115,143 @@ export interface BoardMember {
   name: string;
   role: string;
   bio: string;
+  photoUrl?: string;
+  email?: string;
+}
+
+export interface WebsitePillar {
+  num: string;
+  title: string;
+  description: string;
+  linkLabel: string;
+  linkTo: string;
+}
+
+export interface WebsiteStat {
+  value: string;
+  label: string;
+  detail: string;
+}
+
+export interface WebsiteValueItem {
+  title: string;
+  description: string;
+}
+
+export interface WebsiteAdvert {
+  id: string;
+  title: string;
+  category: string;
+  summary: string;
+  priceNote?: string;
+  ctaLabel: string;
+  ctaLink: string;
+  imageUrl?: string;
+  active: boolean;
+}
+
+export interface WebsiteContentConfig {
+  frontPage: {
+    heroHeadline: string;
+    heroPrimaryCtaLabel: string;
+    heroPrimaryCtaPath: string;
+    heroSecondaryCtaLabel: string;
+    heroSecondaryCtaPath: string;
+    heroImageUrl: string;
+    pillars: WebsitePillar[];
+    purposeEyebrow: string;
+    purposeHeadline: string;
+    purposeBody: string;
+    purposeCtaLabel: string;
+    purposeImageUrl: string;
+    stats: WebsiteStat[];
+    opportunitiesEyebrow: string;
+    opportunitiesHeadline: string;
+    opportunitiesBody: string;
+    opportunitiesPrimaryLabel: string;
+    opportunitiesSecondaryLabel: string;
+    businessesEyebrow: string;
+    businessesHeadline: string;
+    businessesSubtext: string;
+  };
+  aboutPage: {
+    eyebrow: string;
+    title: string;
+    description: string;
+    storyEyebrow: string;
+    storyHeadline: string;
+    storyBody: string;
+    storyImageUrl: string;
+    missionTitle: string;
+    missionBody: string;
+    visionTitle: string;
+    visionBody: string;
+    valuesHeadline: string;
+    values: WebsiteValueItem[];
+    businessesEyebrow: string;
+    businessesTitle: string;
+  };
+  boardPage: {
+    eyebrow: string;
+    title: string;
+    description: string;
+    introHeadline: string;
+    introBody: string;
+    governanceNote: string;
+  };
+  contactPage: {
+    eyebrow: string;
+    title: string;
+    description: string;
+    formHeading: string;
+    formDescription: string;
+    officeEyebrow: string;
+    officeHeading: string;
+    officeDescription: string;
+    workingHours: string;
+    whatsappGreeting: string;
+  };
+  vacanciesPage: {
+    eyebrow: string;
+    title: string;
+    description: string;
+    openingsHeading: string;
+    openingsNote: string;
+    emptyTitle: string;
+    emptyDescription: string;
+    apprenticeshipCallout: string;
+  };
+  apprenticeshipPage: {
+    eyebrow: string;
+    title: string;
+    description: string;
+    heroImageUrl: string;
+    overviewEyebrow: string;
+    overviewHeading: string;
+    overviewDescription: string;
+    highlights: WebsiteValueItem[];
+  };
+  advertisementPage: {
+    eyebrow: string;
+    title: string;
+    description: string;
+    showcaseEyebrow: string;
+    showcaseHeadline: string;
+    showcaseBody: string;
+    showcaseImageUrl: string;
+    adverts: WebsiteAdvert[];
+  };
+  locationPage: {
+    eyebrow: string;
+    title: string;
+    description: string;
+    hqEyebrow: string;
+    hqTitle: string;
+    directionsNote: string;
+    landmarks: string;
+    openingHours: string;
+    mapUrl: string;
+  };
 }
 
 export interface MomoDailyBalance {
@@ -1175,6 +1312,7 @@ export interface GlobalSettings {
   ghanaPostGps: string;
   logoUrl?: string;
   logoUpdatedAt?: string;
+  website?: WebsiteContentConfig;
 }
 
 export interface InvoiceRequest {

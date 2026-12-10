@@ -22,6 +22,9 @@ import { PayePaymentModal } from './PayePaymentModal';
 import { SsnitPaymentModal } from './SsnitPaymentModal';
 import { CagdPayrollSchedule } from './CagdPayrollSchedule';
 import { PayslipDocument } from './PayslipDocument';
+import { WebsiteEditorPanel } from './WebsiteEditorPanel';
+import { mergeWebsiteContent } from '../lib/websiteDefaults';
+import type { BoardMember, WebsiteContentConfig } from '../types/ggap';
 
 export function EmployeesPage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
@@ -1907,19 +1910,26 @@ async function resizeGlobalLogoToPng(file: File): Promise<string> {
 }
 
 export function GlobalSettingsPage() {
-  const { workspace, user, refreshWorkspace, refreshPublic, toast } = useApp();
+  const { workspace, publicSite, user, refreshWorkspace, refreshPublic, toast } = useApp();
   const s = workspace?.settings;
+  const isCeo = user?.role === 'ceo';
   const [form, setForm] = useState({
     groupName: s?.groupName || "G'GAP Multi-System",
+    tagline: s?.tagline || 'Connected businesses. Shared purpose. Built in Ghana.',
     heroEyebrow: s?.heroEyebrow || "Welcome to G'GAP",
     heroIntro: s?.heroIntro || '',
     sharedPurpose: s?.sharedPurpose || 'Customer satisfaction. Our priority.',
+    footerText: s?.footerText || 'Connected businesses. Shared purpose. Built in Ghana.',
     phone: s?.phone || '0556804408',
     email: s?.email || 'godsentbuz@gmail.com',
-    address: s?.address || '',
+    address: s?.address || 'Ekumfi Essarkyir, Central Region, Ghana',
     ghanaPostGps: s?.ghanaPostGps || 'CF-1003-1003',
     logoUrl: s?.logoUrl || '',
   });
+  const [websiteDraft, setWebsiteDraft] = useState<WebsiteContentConfig>(() =>
+    mergeWebsiteContent(s?.website)
+  );
+  const [savingSettings, setSavingSettings] = useState(false);
   const [logoBusy, setLogoBusy] = useState(false);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const [backupBusy, setBackupBusy] = useState(false);
@@ -1931,26 +1941,19 @@ export function GlobalSettingsPage() {
     if (!s) return;
     setForm({
       groupName: s.groupName || "G'GAP Multi-System",
+      tagline: s.tagline || 'Connected businesses. Shared purpose. Built in Ghana.',
       heroEyebrow: s.heroEyebrow || "Welcome to G'GAP",
       heroIntro: s.heroIntro || '',
       sharedPurpose: s.sharedPurpose || 'Customer satisfaction. Our priority.',
+      footerText: s.footerText || 'Connected businesses. Shared purpose. Built in Ghana.',
       phone: s.phone || '0556804408',
       email: s.email || 'godsentbuz@gmail.com',
-      address: s.address || '',
+      address: s.address || 'Ekumfi Essarkyir, Central Region, Ghana',
       ghanaPostGps: s.ghanaPostGps || 'CF-1003-1003',
       logoUrl: s.logoUrl || '',
     });
-  }, [
-    s?.groupName,
-    s?.heroEyebrow,
-    s?.heroIntro,
-    s?.sharedPurpose,
-    s?.phone,
-    s?.email,
-    s?.address,
-    s?.ghanaPostGps,
-    s?.logoUrl,
-  ]);
+    setWebsiteDraft(mergeWebsiteContent(s.website));
+  }, [s]);
 
   async function handleGlobalLogoFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -1978,15 +1981,35 @@ export function GlobalSettingsPage() {
     }
   }
 
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
+  async function persistAllSettings(overrideWebsite?: WebsiteContentConfig) {
+    setSavingSettings(true);
     try {
-      await api.updateGlobalSettings(form);
+      await api.updateGlobalSettings({
+        ...form,
+        website: overrideWebsite || websiteDraft,
+      });
       await Promise.all([refreshWorkspace(), refreshPublic()]);
-      toast('Global settings & app logo updated.');
+      toast('Website content and global settings published.');
     } catch (err) {
       toast((err as Error).message, 'error');
+    } finally {
+      setSavingSettings(false);
     }
+  }
+
+  async function handleSaveBoardMembers(members: BoardMember[]) {
+    try {
+      await api.saveBoardMembers(members);
+      await Promise.all([refreshWorkspace(), refreshPublic()]);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      throw err;
+    }
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    await persistAllSettings();
   }
 
   async function handleDownloadBackup() {
@@ -2041,16 +2064,42 @@ export function GlobalSettingsPage() {
     }
   }
 
+  const boardMembers = publicSite?.boardMembers || [];
+
   return (
-    <div className="max-w-2xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Global Settings</h1>
-        <p className="text-sm text-muted-foreground">
-          Configure group identity and public corporate website copy.
-        </p>
+    <div className="max-w-5xl space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Website &amp; Global Settings</h1>
+          <p className="text-sm text-muted-foreground">
+            Manage group branding, contact details, front page hero, and every public website tab.
+          </p>
+        </div>
+        <a
+          href="/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex h-10 items-center gap-2 rounded-md border border-border bg-card px-4 text-xs font-semibold text-foreground hover:bg-secondary whitespace-nowrap shrink-0"
+        >
+          Open Public Website ↗
+        </a>
       </div>
-      <form onSubmit={save} className="rounded-xl border border-border bg-card p-6 space-y-4">
-        {/* Global App Logo — browser title bar, public header, and mobile/desktop shortcut icon */}
+
+      {!isCeo && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
+          Read-only view: Only the CEO / Administrator can publish website or global brand updates.
+        </div>
+      )}
+
+      <form onSubmit={save} className="rounded-xl border border-border bg-card p-6 space-y-5">
+        <div className="border-b border-border pb-3">
+          <h2 className="text-base font-semibold">Group Identity, Logo &amp; Header / Footer Details</h2>
+          <p className="text-xs text-muted-foreground">
+            Displayed across the website header, contact bar, footer, and installable app shortcuts.
+          </p>
+        </div>
+
+        {/* Global App Logo */}
         <div className="rounded-lg border border-border bg-muted/25 p-4 flex flex-col sm:flex-row items-start sm:items-center gap-4">
           <div className="size-20 shrink-0 rounded-xl border border-border bg-white p-1.5 flex items-center justify-center overflow-hidden shadow-xs">
             {form.logoUrl ? (
@@ -2069,19 +2118,18 @@ export function GlobalSettingsPage() {
             <div>
               <p className="text-sm font-semibold text-foreground">Global Application Logo</p>
               <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                Used as the browser title bar icon, public website header logo, and app icon when
-                saved as a shortcut on mobile devices or desktop computers (auto-sized to 512×512 PNG).
+                Used as the browser title bar icon, public website header logo, and app shortcut icon (512×512 PNG).
               </p>
             </div>
             <input
               ref={logoInputRef}
               type="file"
               accept="image/png,image/jpeg,image/webp"
-              disabled={logoBusy || user?.role !== 'ceo'}
+              disabled={logoBusy || !isCeo}
               onChange={(e) => void handleGlobalLogoFile(e)}
               className="hidden"
             />
-            {user?.role === 'ceo' && (
+            {isCeo && (
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -2107,68 +2155,99 @@ export function GlobalSettingsPage() {
           </div>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <label className="block space-y-1 text-sm">
             <span className="font-medium">Group Name</span>
             <input
+              disabled={!isCeo}
               value={form.groupName}
               onChange={(e) => setForm({ ...form, groupName: e.target.value })}
-              className="h-10 w-full rounded-md border border-input bg-background px-3"
+              className="h-10 w-full rounded-md border border-input bg-background px-3 disabled:opacity-60"
             />
           </label>
           <label className="block space-y-1 text-sm">
-            <span className="font-medium">Shared Purpose</span>
+            <span className="font-medium">Brand Tagline</span>
             <input
-              value={form.sharedPurpose}
-              onChange={(e) => setForm({ ...form, sharedPurpose: e.target.value })}
-              className="h-10 w-full rounded-md border border-input bg-background px-3"
+              disabled={!isCeo}
+              value={form.tagline}
+              onChange={(e) => setForm({ ...form, tagline: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 disabled:opacity-60"
             />
           </label>
-        </div>
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium">Public Hero Intro</span>
-          <textarea
-            rows={2}
-            value={form.heroIntro}
-            onChange={(e) => setForm({ ...form, heroIntro: e.target.value })}
-            className="w-full rounded-md border border-input bg-background p-3"
-          />
-        </label>
-        <div className="grid gap-4 sm:grid-cols-3">
           <label className="block space-y-1 text-sm">
-            <span className="font-medium">Phone</span>
+            <span className="font-medium">Footer Statement</span>
             <input
+              disabled={!isCeo}
+              value={form.footerText}
+              onChange={(e) => setForm({ ...form, footerText: e.target.value })}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 disabled:opacity-60"
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium">Primary Phone / WhatsApp</span>
+            <input
+              disabled={!isCeo}
               value={form.phone}
               onChange={(e) => setForm({ ...form, phone: e.target.value })}
-              className="h-10 w-full rounded-md border border-input bg-background px-3"
+              className="h-10 w-full rounded-md border border-input bg-background px-3 disabled:opacity-60"
             />
           </label>
           <label className="block space-y-1 text-sm">
-            <span className="font-medium">Email</span>
+            <span className="font-medium">Official Email</span>
             <input
+              disabled={!isCeo}
               value={form.email}
               onChange={(e) => setForm({ ...form, email: e.target.value })}
-              className="h-10 w-full rounded-md border border-input bg-background px-3"
+              className="h-10 w-full rounded-md border border-input bg-background px-3 disabled:opacity-60"
             />
           </label>
           <label className="block space-y-1 text-sm">
             <span className="font-medium">Ghana Post GPS</span>
             <input
+              disabled={!isCeo}
               value={form.ghanaPostGps}
               onChange={(e) => setForm({ ...form, ghanaPostGps: e.target.value })}
-              className="h-10 w-full rounded-md border border-input bg-background px-3 font-mono"
+              className="h-10 w-full rounded-md border border-input bg-background px-3 font-mono disabled:opacity-60"
             />
           </label>
         </div>
-        <button
-          type="submit"
-          className="min-h-[40px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer"
-        >
-          Save settings
-        </button>
+        <label className="block space-y-1 text-sm">
+          <span className="font-medium">Headquarters Physical Address</span>
+          <input
+            disabled={!isCeo}
+            value={form.address}
+            onChange={(e) => setForm({ ...form, address: e.target.value })}
+            className="h-10 w-full rounded-md border border-input bg-background px-3 disabled:opacity-60"
+          />
+        </label>
+
+        {isCeo && (
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={savingSettings}
+              className="min-h-[40px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer disabled:opacity-50"
+            >
+              {savingSettings ? 'Saving…' : 'Save branding & contact'}
+            </button>
+          </div>
+        )}
       </form>
 
-      {user?.role === 'ceo' && (
+      <WebsiteEditorPanel
+        website={websiteDraft}
+        settings={form}
+        boardMembers={boardMembers}
+        canEdit={isCeo}
+        onChangeWebsite={setWebsiteDraft}
+        onChangeCoreSettings={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+        onSaveSettings={persistAllSettings}
+        onSaveBoardMembers={handleSaveBoardMembers}
+        saving={savingSettings}
+        toast={toast}
+      />
+
+      {isCeo && (
         <div className="rounded-xl border border-border bg-card p-6 space-y-4">
           <div className="flex items-start gap-3">
             <ShieldCheck className="size-5 text-primary mt-0.5 shrink-0" />

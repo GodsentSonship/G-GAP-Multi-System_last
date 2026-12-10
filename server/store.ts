@@ -69,6 +69,7 @@ import type {
   UserAccount,
   Vacancy,
 } from '../src/types/ggap.ts';
+import { getDefaultWebsiteContent, mergeWebsiteContent } from '../src/lib/websiteDefaults.ts';
 
 export interface DatabaseState {
   settings: GlobalSettings;
@@ -473,6 +474,7 @@ function createInitialState(): DatabaseState {
       email: 'godsentbuz@gmail.com',
       address: 'Ekumfi Essarkyir, Central Region, Ghana',
       ghanaPostGps: 'CF-1003-1003',
+      website: getDefaultWebsiteContent(),
     },
     users: [
       {
@@ -1389,7 +1391,11 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
   return {
     ...fresh,
     ...parsed,
-    settings: { ...fresh.settings, ...(parsed.settings || {}) },
+    settings: {
+      ...fresh.settings,
+      ...(parsed.settings || {}),
+      website: mergeWebsiteContent(parsed.settings?.website),
+    },
     users:
       Array.isArray(parsed.users) && parsed.users.length > 0
         ? parsed.users

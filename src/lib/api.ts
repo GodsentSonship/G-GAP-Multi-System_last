@@ -968,6 +968,11 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  saveBoardMembers: (members: BoardMember[]) =>
+    request<BoardMember[]>('/api/workspace/board-members', {
+      method: 'PUT',
+      body: JSON.stringify({ members }),
+    }),
   updateInquiry: (id: string, status: 'new' | 'replied') =>
     request<PublicInquiry>(`/api/workspace/inquiries/${id}`, {
       method: 'PATCH',

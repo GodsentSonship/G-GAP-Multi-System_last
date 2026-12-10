@@ -224,7 +224,7 @@ function buildTableSpecs(state: DatabaseState): TableSyncSpec[] {
       name: str(m.name),
       title: str(m.role),
       bio: str(m.bio),
-      photo_url: null,
+      photo_url: str(m.photoUrl) || null,
       sort_order: idx + 1,
     })
   );
