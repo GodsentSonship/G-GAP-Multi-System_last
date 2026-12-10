@@ -1506,3 +1506,71 @@ export interface EmailNotificationLog {
   createdAt: string;
   lastAttemptAt?: string;
 }
+
+export type FixedAssetCategory =
+  | 'machinery_equipment'
+  | 'computers_it'
+  | 'vehicles'
+  | 'furniture_fixtures'
+  | 'buildings_land'
+  | 'tools_instruments'
+  | 'office_electronics'
+  | 'other';
+
+export type AssetDepreciationMethod = 'straight_line' | 'declining_balance' | 'none';
+
+export type AssetCondition = 'excellent' | 'good' | 'fair' | 'needs_repair' | 'retired';
+
+export type AssetStatus = 'active' | 'maintenance' | 'disposed' | 'written_off';
+
+export interface AssetMaintenanceLog {
+  id: string;
+  date: string;
+  type: 'routine_service' | 'repair' | 'inspection' | 'upgrade';
+  summary: string;
+  cost: number;
+  vendor?: string;
+  nextServiceDate?: string;
+  moneyAccountId?: string;
+  recordedBy: string;
+  createdAt: string;
+}
+
+export interface FixedAsset {
+  id: string;
+  businessId: string;
+  assetTag: string;
+  name: string;
+  category: FixedAssetCategory;
+  description?: string;
+  serialNumber?: string;
+  brandModel?: string;
+  purchaseDate: string;
+  purchaseCost: number;
+  salvageValue: number;
+  usefulLifeYears: number;
+  depreciationMethod: AssetDepreciationMethod;
+  location: string;
+  branchId?: string;
+  custodianEmployeeId?: string;
+  custodianName?: string;
+  supplierVendor?: string;
+  moneyAccountId?: string;
+  warrantyExpiry?: string;
+  insurancePolicy?: string;
+  insuranceExpiry?: string;
+  nextServiceDate?: string;
+  condition: AssetCondition;
+  status: AssetStatus;
+  disposalDate?: string;
+  disposalAmount?: number;
+  disposalNotes?: string;
+  photoDataUrl?: string;
+  maintenanceLogs: AssetMaintenanceLog[];
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+  lastEditedBy?: string;
+}
+

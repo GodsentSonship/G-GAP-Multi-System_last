@@ -33,6 +33,7 @@ import type {
   FormQuestionSection,
   Employee,
   ExpenseRecord,
+  FixedAsset,
   FreeApprenticeshipGrant,
   GlobalSettings,
   HrLetter,
@@ -124,6 +125,7 @@ export interface DatabaseState {
   inquiries: PublicInquiry[];
   momoBalances: MomoDailyBalance[];
   businessLoans: BusinessLoan[];
+  assets?: FixedAsset[];
   auditLogs: AuditLogEntry[];
   emailNotifications?: EmailNotificationLog[];
   rolePermissions: RolePermissionConfig;
@@ -1331,6 +1333,7 @@ function createInitialState(): DatabaseState {
         status: 'active',
       },
     ],
+    assets: [],
     auditLogs: [
       {
         id: 'aud-1',
@@ -1418,6 +1421,7 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     inquiries: Array.isArray(parsed.inquiries) ? parsed.inquiries : [],
     momoBalances: Array.isArray(parsed.momoBalances) ? parsed.momoBalances : [],
     businessLoans: Array.isArray(parsed.businessLoans) ? parsed.businessLoans : [],
+    assets: Array.isArray(parsed.assets) ? parsed.assets : [],
     auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
     emailNotifications: Array.isArray(parsed.emailNotifications) ? parsed.emailNotifications : [],
     letterTemplates: Array.isArray(parsed.letterTemplates) ? parsed.letterTemplates : [],
