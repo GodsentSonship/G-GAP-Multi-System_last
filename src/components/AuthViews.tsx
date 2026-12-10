@@ -541,7 +541,8 @@ export function AuthPage() {
                     id="signup-password"
                     type={showPass ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={8}
+                    placeholder="At least 8 characters"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="flex h-11 w-full rounded-md border border-input bg-background px-3 pr-11 text-sm"
@@ -700,70 +701,33 @@ export function AuthPage() {
                 </div>
               </form>
             ) : (
-              <>
-                <div className="space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedGoogleAccount('godsentbuz@gmail.com');
-                      setGooglePassword('');
-                    }}
-                    className="flex w-full items-center gap-3 rounded-lg border border-border p-3 text-left hover:bg-secondary cursor-pointer"
-                  >
-                    <span className="flex size-9 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
-                      AP
-                    </span>
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-semibold">ALFRED PRINCE GADZETI</div>
-                      <div className="truncate text-xs text-muted-foreground">godsentbuz@gmail.com</div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedGoogleAccount('godfredegyir100@gmail.com');
-                      setGooglePassword('');
-                    }}
-                    className="flex w-full items-center gap-3 rounded-lg border border-border p-3 text-left hover:bg-secondary cursor-pointer"
-                  >
-                    <span className="flex size-9 items-center justify-center rounded-full bg-secondary text-xs font-bold text-foreground">
-                      GE
-                    </span>
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-semibold">GODFRED EGYIR</div>
-                      <div className="truncate text-xs text-muted-foreground">godfredegyir100@gmail.com</div>
-                    </div>
-                  </button>
-                </div>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleGoogleContinue(googleEmail);
-                  }}
-                  className="space-y-2 border-t border-border pt-3"
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleGoogleContinue(googleEmail);
+                }}
+                className="space-y-3"
+              >
+                <label className="block space-y-1 text-xs font-medium text-muted-foreground">
+                  <span>Enter your Google / workspace email</span>
+                  <input
+                    type="email"
+                    required
+                    autoFocus
+                    value={googleEmail}
+                    onChange={(e) => setGoogleEmail(e.target.value)}
+                    placeholder="you@company.com"
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[40px] w-full rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground cursor-pointer"
                 >
-                  <label className="block text-xs font-medium text-muted-foreground">
-                    Or sign up with a new Google email
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="email"
-                      required
-                      value={googleEmail}
-                      onChange={(e) => setGoogleEmail(e.target.value)}
-                      placeholder="you@gmail.com"
-                      className="h-9 flex-1 rounded-md border border-input bg-background px-3 text-sm"
-                    />
-                    <button
-                      type="submit"
-                      disabled={submitting}
-                      className="rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      Continue
-                    </button>
-                  </div>
-                </form>
-              </>
+                  {submitting ? 'Continuing...' : 'Continue'}
+                </button>
+              </form>
             )}
           </div>
         </div>

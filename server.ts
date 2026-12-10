@@ -61,14 +61,107 @@ import {
   sanitizeWebsiteLink,
 } from './src/lib/websiteDefaults.ts';
 
+const SAFE_RICHTEXT_TAGS = new Set([
+  'b',
+  'strong',
+  'i',
+  'em',
+  'u',
+  'ul',
+  'ol',
+  'li',
+  'p',
+  'div',
+  'br',
+  'span',
+  'font',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'blockquote',
+]);
+const SAFE_RICHTEXT_COLOR_RE =
+  /^(#[0-9a-f]{3,6}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|[a-z]{3,20})$/i;
+const SAFE_RICHTEXT_FONT_RE = /^[a-z0-9\s,'"-]{1,80}$/i;
+
+function sanitizeInlineStyleAttr(rawStyle: string): string {
+  if (!rawStyle || /expression\s*\(|javascript:|url\s*\(|@import|[<>]/i.test(rawStyle)) {
+    return '';
+  }
+  const safeDecl: string[] = [];
+  for (const part of rawStyle.split(';')) {
+    const colon = part.indexOf(':');
+    if (colon === -1) continue;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    const val = part.slice(colon + 1).trim();
+    if (!val) continue;
+    if (prop === 'color' && SAFE_RICHTEXT_COLOR_RE.test(val)) {
+      safeDecl.push(`color: ${val}`);
+    } else if (prop === 'font-family' && SAFE_RICHTEXT_FONT_RE.test(val)) {
+      safeDecl.push(`font-family: ${val}`);
+    } else if (prop === 'font-weight' && /^(bold|normal|[1-9]00)$/i.test(val)) {
+      safeDecl.push(`font-weight: ${val.toLowerCase()}`);
+    } else if (prop === 'font-style' && /^(italic|normal)$/i.test(val)) {
+      safeDecl.push(`font-style: ${val.toLowerCase()}`);
+    } else if (prop === 'text-decoration' && /^(underline|none)$/i.test(val)) {
+      safeDecl.push(`text-decoration: ${val.toLowerCase()}`);
+    }
+  }
+  return safeDecl.join('; ');
+}
+
+function sanitizeAllowedTagAttributes(tag: string, rawAttrs: string): string {
+  if (!rawAttrs.trim()) return '';
+  const kept: string[] = [];
+  const attrRe = /([a-z0-9:-]+)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = attrRe.exec(rawAttrs)) !== null) {
+    const attrName = match[1].toLowerCase();
+    const attrVal = (match[2] ?? match[3] ?? match[4] ?? '').trim();
+    if (!attrVal) continue;
+    if (attrName === 'style') {
+      const cleanedStyle = sanitizeInlineStyleAttr(attrVal);
+      if (cleanedStyle) {
+        kept.push(`style="${cleanedStyle.replace(/"/g, '&quot;')}"`);
+      }
+    } else if (tag === 'font' && attrName === 'color' && SAFE_RICHTEXT_COLOR_RE.test(attrVal)) {
+      kept.push(`color="${attrVal}"`);
+    } else if (tag === 'font' && attrName === 'face' && SAFE_RICHTEXT_FONT_RE.test(attrVal)) {
+      kept.push(`face="${attrVal.replace(/"/g, '&quot;')}"`);
+    } else if (tag === 'font' && attrName === 'size' && /^[1-7]$/.test(attrVal)) {
+      kept.push(`size="${attrVal}"`);
+    }
+  }
+  return kept.length > 0 ? ` ${kept.join(' ')}` : '';
+}
+
 function sanitizeRichHtml(raw: unknown): string {
-  const str = String(raw || '').trim();
+  let str = String(raw || '').trim();
   if (!str) return '';
+  let prev = '';
+  while (str !== prev) {
+    prev = str;
+    str = str
+      .replace(
+        /<\s*(script|style|svg|math|iframe|object|embed|form|textarea|template|title|noscript|xmp)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
+        ''
+      )
+      .replace(
+        /<\s*(script|style|svg|math|iframe|object|embed|form|textarea|template|title|noscript|xmp|link|meta|base)\b[^>]*\/?>/gi,
+        ''
+      );
+  }
   return str
-    .replace(/<\s*(script|iframe|object|embed|style|link|meta)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
-    .replace(/<\s*(script|iframe|object|embed|style|link|meta)[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript\s*:/gi, '');
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<\s*(\/?)\s*([a-z0-9-]+)([^>]*)>/gi, (_full, slash: string, rawTag: string, attrs: string) => {
+      const tag = rawTag.toLowerCase();
+      if (!SAFE_RICHTEXT_TAGS.has(tag)) return '';
+      if (slash) return tag === 'br' ? '' : `</${tag}>`;
+      if (tag === 'br') return '<br>';
+      return `<${tag}${sanitizeAllowedTagAttributes(tag, attrs)}>`;
+    })
+    .trim();
 }
 
 const PORT = Number(process.env.PORT || 3000);
@@ -151,8 +244,13 @@ function parseCookies(header: string | undefined): Record<string, string> {
     const idx = part.indexOf('=');
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
-    const val = decodeURIComponent(part.slice(idx + 1).trim());
-    out[key] = val;
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const rawVal = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(rawVal);
+    } catch {
+      out[key] = rawVal;
+    }
   }
   return out;
 }
@@ -175,20 +273,22 @@ function setSessionCookie(req: Request, res: Response, userId: string): string {
   return token;
 }
 
-function getRequestToken(req: Request): string | undefined {
+function getRequestToken(req: Request, allowQueryToken = false): string | undefined {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const bearer = authHeader.slice(7).trim();
     if (bearer) return bearer;
   }
-  const queryToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
-  if (queryToken) return queryToken;
+  if (allowQueryToken) {
+    const queryToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
+    if (queryToken) return queryToken;
+  }
   const cookies = parseCookies(req.headers.cookie);
   return cookies[COOKIE_NAME];
 }
 
-function getCurrentUser(req: Request): UserAccount | null {
-  const token = getRequestToken(req);
+function getCurrentUser(req: Request, allowQueryToken = false): UserAccount | null {
+  const token = getRequestToken(req, allowQueryToken);
   const uid = verifyToken(token);
   if (!uid) return null;
   const db = getDb();
@@ -239,27 +339,101 @@ function sanitizeHttpUrl(raw: unknown): string {
   try {
     const parsed = new URL(val.startsWith('http://') || val.startsWith('https://') ? val : `https://${val}`);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    return val;
+    if (parsed.username || parsed.password) return '';
+    return parsed.href;
   } catch {
     return '';
   }
 }
 
+function getAllowedHostSet(req: Request): Set<string> {
+  const hosts = new Set<string>();
+  const addHost = (h?: string) => {
+    const clean = String(h || '').split(',')[0].trim().toLowerCase();
+    if (clean) hosts.add(clean);
+  };
+  addHost(typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined);
+  addHost(req.headers.host);
+  return hosts;
+}
+
 function verifyMutationOrigin(req: Request): boolean {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
   if (req.headers.authorization?.startsWith('Bearer ')) return true;
-  if (req.headers['x-requested-with'] === 'fetch') return true;
   const origin = req.headers.origin || req.headers.referer;
-  const host = req.headers.host;
-  if (origin && host) {
+  const allowedHosts = getAllowedHostSet(req);
+  if (origin) {
+    if (allowedHosts.size === 0) return false;
     try {
-      return new URL(origin).host === host;
+      return allowedHosts.has(new URL(origin).host.toLowerCase());
     } catch {
       return false;
     }
   }
-  return false;
+  return req.headers['x-requested-with'] === 'fetch';
 }
+
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+
+function createRateLimiter(opts: {
+  windowMs: number;
+  max: number;
+  message: string;
+  keyFn?: (req: Request) => string;
+}) {
+  const store = new Map<string, RateLimitBucket>();
+  let lastSweep = Date.now();
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    if (now - lastSweep > 60_000 && store.size > 500) {
+      lastSweep = now;
+      for (const [k, b] of store) {
+        if (b.resetAt <= now) store.delete(k);
+      }
+    }
+    const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const key = opts.keyFn ? opts.keyFn(req) : `${req.path}:${clientIp}`;
+    const existing = store.get(key);
+    if (!existing || existing.resetAt <= now) {
+      store.set(key, { count: 1, resetAt: now + opts.windowMs });
+      next();
+      return;
+    }
+    if (existing.count >= opts.max) {
+      const retrySec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retrySec));
+      res.status(429).json({ error: opts.message, retryAfterSeconds: retrySec });
+      return;
+    }
+    existing.count += 1;
+    next();
+  };
+}
+
+const authRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  message: 'Too many authentication attempts. Please wait a few minutes before trying again.',
+  keyFn: (req) => {
+    const ip = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    return `${req.path}:${ip}`;
+  },
+});
+
+const publicSubmitRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: 'Too many requests from this network. Please wait a few minutes and try again.',
+});
+
+const clockTimerRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 120,
+  message: 'Clock timer rate limit reached. Slow down device sync frequency.',
+});
 
 type WorkspacePermKey =
   | 'sales'
@@ -273,15 +447,9 @@ type WorkspacePermKey =
   | 'audit'
   | 'deleteRecords';
 
-function resolveWorkspacePermission(
-  method: string,
-  reqPath: string
-): WorkspacePermKey | 'ceo_only' | null {
+function isUnrestrictedWorkspaceSelfService(method: string, reqPath: string): boolean {
   const m = method.toUpperCase();
   const p = reqPath.split('?')[0];
-  if (!p.startsWith('/api/workspace')) return null;
-
-  // Always accessible to any authenticated user (core snapshot, live stream, own profile)
   if (
     p === '/api/workspace' ||
     p === '/api/workspace/' ||
@@ -290,6 +458,27 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/profile/') ||
     p === '/api/workspace/onboarding'
   ) {
+    return true;
+  }
+  return (
+    m === 'POST' &&
+    (p === '/api/workspace/savings/withdrawals' ||
+      p === '/api/workspace/staff-loans' ||
+      p === '/api/workspace/hr/leave' ||
+      p === '/api/workspace/hr/resignations' ||
+      p === '/api/workspace/hr/attendance/punch')
+  );
+}
+
+function resolveWorkspacePermission(
+  method: string,
+  reqPath: string
+): WorkspacePermKey | 'ceo_only' | null {
+  const m = method.toUpperCase();
+  const p = reqPath.split('?')[0];
+  if (!p.startsWith('/api/workspace')) return null;
+
+  if (isUnrestrictedWorkspaceSelfService(m, p)) {
     return null;
   }
 
@@ -300,21 +489,10 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/system/') ||
     p === '/api/workspace/backup' ||
     p === '/api/workspace/restore' ||
-    p.startsWith('/api/workspace/email-logs')
+    p.startsWith('/api/workspace/email-logs') ||
+    p.startsWith('/api/workspace/board-members')
   ) {
     return 'ceo_only';
-  }
-
-  // Employee self-service creation routes (POST only; approvals/edits require HR)
-  if (
-    m === 'POST' &&
-    (p === '/api/workspace/savings/withdrawals' ||
-      p === '/api/workspace/staff-loans' ||
-      p === '/api/workspace/hr/leave' ||
-      p === '/api/workspace/hr/resignations' ||
-      p === '/api/workspace/hr/attendance/punch')
-  ) {
-    return null;
   }
 
   // Supplier payments
@@ -322,7 +500,7 @@ function resolveWorkspacePermission(
     return 'suppliersPay';
   }
 
-  // Sales
+  // Sales (including invoice requests & customer SMS)
   if (
     p.startsWith('/api/workspace/customers') ||
     p.startsWith('/api/workspace/suppliers') ||
@@ -330,7 +508,9 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/price-samples') ||
     p.startsWith('/api/workspace/quotations') ||
     p.startsWith('/api/workspace/invoices') ||
-    p.startsWith('/api/workspace/payments')
+    p.startsWith('/api/workspace/invoice-requests') ||
+    p.startsWith('/api/workspace/payments') ||
+    /^\/api\/workspace\/businesses\/[^/]+\/send-sms$/.test(p)
   ) {
     return 'sales';
   }
@@ -376,7 +556,8 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/closing') ||
     p.startsWith('/api/workspace/daily-closings') ||
     p.startsWith('/api/workspace/loans') ||
-    p.startsWith('/api/workspace/momo')
+    p.startsWith('/api/workspace/momo') ||
+    p === '/api/workspace/sync-batch'
   ) {
     return 'finance';
   }
@@ -386,6 +567,9 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/employees') ||
     p.startsWith('/api/workspace/payroll') ||
     p.startsWith('/api/workspace/pay-components') ||
+    p.startsWith('/api/workspace/pay-items') ||
+    p.startsWith('/api/workspace/paye-payments') ||
+    p.startsWith('/api/workspace/ssnit-payments') ||
     p.startsWith('/api/workspace/allowances') ||
     p.startsWith('/api/workspace/hr') ||
     p.startsWith('/api/workspace/attendance') ||
@@ -394,6 +578,7 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/apprenticeship') ||
     p.startsWith('/api/workspace/letter-templates') ||
     p.startsWith('/api/workspace/form-questions') ||
+    p.startsWith('/api/workspace/form-config') ||
     p.startsWith('/api/workspace/applications') ||
     p.startsWith('/api/workspace/savings') ||
     p.startsWith('/api/workspace/staff-loans') ||
@@ -402,9 +587,11 @@ function resolveWorkspacePermission(
     return 'hr';
   }
 
-  // Settings & Messages
+  // Settings, Branches, Departments & Messages
   if (
     p.startsWith('/api/workspace/settings') ||
+    p.startsWith('/api/workspace/branches') ||
+    p.startsWith('/api/workspace/departments') ||
     p.startsWith('/api/workspace/inquiries') ||
     p.startsWith('/api/workspace/sms')
   ) {
@@ -413,8 +600,14 @@ function resolveWorkspacePermission(
 
   // Business updates & deletion
   if (p.startsWith('/api/workspace/businesses') && m !== 'GET') {
-    if (p.endsWith('/clock-timer/token')) return 'settings';
-    return m === 'POST' || m === 'DELETE' ? 'ceo_only' : 'settings';
+    if (
+      p === '/api/workspace/businesses' ||
+      p === '/api/workspace/businesses/' ||
+      m === 'DELETE'
+    ) {
+      return 'ceo_only';
+    }
+    return 'settings';
   }
 
   return null;
@@ -491,7 +684,9 @@ function resolveWorkspaceItemPath(reqPath: string): string | null {
   if (p.startsWith('/api/workspace/items')) return '/sales/items';
   if (p.startsWith('/api/workspace/price-samples')) return '/sales/sample-prices';
   if (p.startsWith('/api/workspace/quotations')) return '/sales/quotations';
-  if (p.startsWith('/api/workspace/invoices')) return '/sales/invoices';
+  if (p.startsWith('/api/workspace/invoices') || p.startsWith('/api/workspace/invoice-requests')) {
+    return '/sales/invoices';
+  }
   if (p.startsWith('/api/workspace/payments')) return '/sales/payments';
   if (p.startsWith('/api/workspace/inquiries')) return '/sales/messages';
   // Inventory
@@ -516,15 +711,48 @@ function resolveWorkspaceItemPath(reqPath: string): string | null {
   if (p.startsWith('/api/workspace/momo')) return '/momo/balances';
   // HR & Payroll
   if (p.startsWith('/api/workspace/employees')) return '/payroll/employees';
-  if (p.startsWith('/api/workspace/pay-components') || p.startsWith('/api/workspace/allowances')) return '/payroll/components';
-  if (p.startsWith('/api/workspace/payroll')) return '/payroll/runs';
-  if (p.startsWith('/api/workspace/hr') || p.startsWith('/api/workspace/attendance') || p.startsWith('/api/workspace/letter-templates')) return '/payroll/hr';
-  if (p.startsWith('/api/workspace/vacancies') || p.startsWith('/api/workspace/job-applications')) return '/payroll/recruitment';
+  if (
+    p.startsWith('/api/workspace/pay-components') ||
+    p.startsWith('/api/workspace/pay-items') ||
+    p.startsWith('/api/workspace/allowances')
+  ) {
+    return '/payroll/components';
+  }
+  if (
+    p.startsWith('/api/workspace/payroll') ||
+    p.startsWith('/api/workspace/paye-payments') ||
+    p.startsWith('/api/workspace/ssnit-payments')
+  ) {
+    return '/payroll/runs';
+  }
+  if (
+    p.startsWith('/api/workspace/hr') ||
+    p.startsWith('/api/workspace/attendance') ||
+    p.startsWith('/api/workspace/letter-templates') ||
+    p.startsWith('/api/workspace/savings') ||
+    p.startsWith('/api/workspace/staff-loans')
+  ) {
+    return '/payroll/hr';
+  }
+  if (
+    p.startsWith('/api/workspace/vacancies') ||
+    p.startsWith('/api/workspace/job-applications') ||
+    p.startsWith('/api/workspace/form-questions') ||
+    p.startsWith('/api/workspace/form-config')
+  ) {
+    return '/payroll/recruitment';
+  }
   if (p.startsWith('/api/workspace/apprenticeship')) return '/payroll/apprenticeship';
   if (p.startsWith('/api/workspace/free-grants')) return '/payroll/apprenticeship-free';
   // Settings
   if (p.startsWith('/api/workspace/settings')) return '/settings';
-  if (p.startsWith('/api/workspace/businesses')) return '/businesses/settings';
+  if (
+    p.startsWith('/api/workspace/businesses') ||
+    p.startsWith('/api/workspace/branches') ||
+    p.startsWith('/api/workspace/departments')
+  ) {
+    return '/businesses/settings';
+  }
   return null;
 }
 
@@ -574,21 +802,29 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
 
   // Enforce live rolePermissions matrix (including per-item overrides) across /api/workspace/* routes (CEO always allowed)
   if (user.role !== 'ceo' && req.path.startsWith('/api/workspace/')) {
-    const db = getDb();
-    const required = resolveWorkspacePermission(req.method, req.path);
-    if (required === 'ceo_only') {
-      res.status(403).json({
-        error: 'Access denied: only the Administrator / CEO can perform this action.',
-      });
-      return;
+    if (!isUnrestrictedWorkspaceSelfService(req.method, req.path)) {
+      const db = getDb();
+      const required = resolveWorkspacePermission(req.method, req.path);
+      if (!required) {
+        res.status(403).json({
+          error: `Access denied: your role (${user.role.replace(/_/g, ' ')}) is not authorized for this endpoint.`,
+        });
+        return;
+      }
+      if (required === 'ceo_only') {
+        res.status(403).json({
+          error: 'Access denied: only the Administrator / CEO can perform this action.',
+        });
+        return;
+      }
+      if (!hasUserRoutePerm(db, user, req.path, required)) {
+        res.status(403).json({
+          error: `Access denied: your role (${user.role.replace(/_/g, ' ')}) does not have permission for this item.`,
+        });
+        return;
+      }
     }
-    if (required && !hasUserRoutePerm(db, user, req.path, required)) {
-      res.status(403).json({
-        error: `Access denied: your role (${user.role.replace(/_/g, ' ')}) does not have permission for this item.`,
-      });
-      return;
-    }
-    if (req.method.toUpperCase() === 'DELETE' && !hasUserRolePerm(db, user, 'deleteRecords')) {
+    if (req.method.toUpperCase() === 'DELETE' && !hasUserRolePerm(getDb(), user, 'deleteRecords')) {
       res.status(403).json({
         error: `Access denied: your role (${user.role.replace(/_/g, ' ')}) is not permitted to delete records.`,
       });
@@ -760,10 +996,68 @@ function getPaymentBaseUrl(biz?: Business, req?: Request): string {
   if (appUrl) return appUrl;
   if (req) {
     const proto = isHttpsRequest(req) ? 'https' : 'http';
-    const host = req.headers.host;
+    const host =
+      String(req.headers['x-forwarded-host'] || '')
+        .split(',')[0]
+        .trim() || req.headers.host;
     if (host) return `${proto}://${host}`;
   }
   return 'https://g-gap-buz.app';
+}
+
+function sanitizeCallbackUrl(
+  raw: unknown,
+  biz: Business | undefined,
+  req: Request,
+  fallbackPath: string
+): { url: string | null; error?: string } {
+  const baseUrl = getPaymentBaseUrl(biz, req).replace(/\/+$/, '');
+  const cleanRaw = String(raw || '').trim();
+  if (!cleanRaw) {
+    return { url: `${baseUrl}${fallbackPath}` };
+  }
+  const normalized = sanitizeHttpUrl(cleanRaw);
+  if (!normalized) {
+    return { url: null, error: 'Callback URL must be a valid HTTP/HTTPS URL.' };
+  }
+  try {
+    const parsedOrigin = new URL(normalized).origin.toLowerCase();
+    const allowedOrigins = new Set<string>();
+    const addOrigin = (candidate?: string) => {
+      const n = sanitizeHttpUrl(candidate);
+      if (n) {
+        try {
+          allowedOrigins.add(new URL(n).origin.toLowerCase());
+        } catch {
+          // ignore
+        }
+      }
+    };
+    addOrigin(baseUrl);
+    addOrigin(process.env.APP_URL);
+    addOrigin(biz?.paymentSettings?.paymentLinkBaseUrl);
+    const proto = isHttpsRequest(req) ? 'https' : 'http';
+    for (const h of getAllowedHostSet(req)) {
+      addOrigin(`${proto}://${h}`);
+      addOrigin(`https://${h}`);
+      addOrigin(`http://${h}`);
+    }
+    if (!allowedOrigins.has(parsedOrigin)) {
+      return { url: null, error: 'Callback URL must belong to this application domain.' };
+    }
+    return { url: normalized };
+  } catch {
+    return { url: null, error: 'Invalid callback URL.' };
+  }
+}
+
+function sanitizeDatabaseForExport(db: DatabaseState): Record<string, unknown> {
+  return {
+    ...db,
+    businesses: (db.businesses || []).map(sanitizeBusinessForClient),
+    users: (db.users || []).map(sanitizeUser),
+    emailNotifications: (db.emailNotifications || []).map(sanitizeEmailLog),
+  };
 }
 
 function getPaystackSecret(biz?: Business): string {
@@ -1492,7 +1786,18 @@ async function sendSmsViaGateway(
 async function startServer() {
   await hydrateFromSupabase();
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    if (isHttpsRequest(req)) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
   const defaultJsonParser = express.json({
     limit: '5mb',
     verify: (req, _res, buf) => {
@@ -1842,7 +2147,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/public/inquiries', (req, res) => {
+  app.post('/api/public/inquiries', publicSubmitRateLimiter, (req, res) => {
     const { name, phone, email, subject, message } = req.body as Record<string, string>;
     if (!name?.trim() || !message?.trim()) {
       res.status(400).json({ error: 'Name and message are required.' });
@@ -1864,7 +2169,7 @@ async function startServer() {
     res.status(201).json(record);
   });
 
-  app.post('/api/public/vacancies/:id/apply', async (req, res) => {
+  app.post('/api/public/vacancies/:id/apply', publicSubmitRateLimiter, async (req, res) => {
     const db = getDb();
     const vacancy = db.vacancies.find(
       (v) => v.id === req.params.id && v.published && v.status !== 'closed'
@@ -1889,6 +2194,10 @@ async function startServer() {
       res.status(400).json({ error: 'Passport photo must be a JPG, PNG, or WebP image under 1.5MB.' });
       return;
     }
+    const cleanCvFileName = path
+      .basename(String(b.cvFileName || '').replace(/\\/g, '/'))
+      .slice(0, 180)
+      .trim() || undefined;
     const appRecord = {
       id: `japp-${Date.now()}`,
       vacancyId: vacancy.id,
@@ -1903,7 +2212,7 @@ async function startServer() {
       intendedServiceLength: String(b.intendedServiceLength || '').trim() || undefined,
       expectedSalary: b.expectedSalary ? Math.max(0, Number(b.expectedSalary) || 0) : undefined,
       passportPhotoUrl,
-      cvFileName: String(b.cvFileName || '').slice(0, 180).trim() || undefined,
+      cvFileName: cleanCvFileName,
       cvFileData: sanitizeCvDataUrl(b.cvFileData),
       answers: sanitizeAnswers(b.answers),
       questionSnapshot: sanitizeSnapshot(b.questionSnapshot),
@@ -1929,7 +2238,8 @@ async function startServer() {
       });
     }
     saveDb(db);
-    res.status(201).json({ ...appRecord, emailNotification });
+    const { cvFileData: _cvBlob, ...safeAppRecord } = appRecord;
+    res.status(201).json({ ...safeAppRecord, hasCvFile: Boolean(_cvBlob), emailNotification });
   });
 
   const VOUCHER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -2164,9 +2474,17 @@ async function startServer() {
     const { serviceCharge, totalPayable } = computeServiceCharge(baseAmount, biz);
     const currency = biz.currency || 'GHS';
     const reference = `GGAP-VCH-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const baseUrl = getPaymentBaseUrl(biz, req);
-    const defaultCallback = `${baseUrl}/apprenticeship/buy-pin?programme=${encodeURIComponent(prog.id)}&voucherVerify=1`;
-    const callbackUrl = sanitizeHttpUrl(req.body?.callbackUrl) || defaultCallback;
+    const cbCheck = sanitizeCallbackUrl(
+      req.body?.callbackUrl,
+      biz,
+      req,
+      `/apprenticeship/buy-pin?programme=${encodeURIComponent(prog.id)}&voucherVerify=1`
+    );
+    if (!cbCheck.url) {
+      res.status(400).json({ error: cbCheck.error || 'Invalid callback URL.' });
+      return;
+    }
+    const callbackUrl = cbCheck.url;
 
     try {
       const resp = await fetch('https://api.paystack.co/transaction/initialize', {
@@ -2367,7 +2685,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/public/apprenticeship/:id/voucher/validate', (req, res) => {
+  app.post('/api/public/apprenticeship/:id/voucher/validate', publicSubmitRateLimiter, (req, res) => {
     const db = getDb();
     const prog = db.apprenticeshipProgrammes.find(
       (p) => p.id === req.params.id && p.published && p.status !== 'closed'
@@ -2397,7 +2715,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/public/apprenticeship/:id/apply', async (req, res) => {
+  app.post('/api/public/apprenticeship/:id/apply', publicSubmitRateLimiter, async (req, res) => {
     const db = getDb();
     if (!db.apprenticeshipVouchers) db.apprenticeshipVouchers = [];
     const prog = db.apprenticeshipProgrammes.find(
@@ -2458,6 +2776,10 @@ async function startServer() {
       res.status(400).json({ error: 'Passport photo must be a JPG, PNG, or WebP image under 1.5MB.' });
       return;
     }
+    const cleanDocFileName = path
+      .basename(String(b.documentFileName || '').replace(/\\/g, '/'))
+      .slice(0, 180)
+      .trim() || undefined;
     const accessCode = `GGAP-${crypto.randomInt(100000, 1000000)}`;
     if (claimedFreeSlot) {
       prog.freeSlotsUsed = usedSoFar + 1;
@@ -2476,7 +2798,7 @@ async function startServer() {
       lastSchoolAttended: String(b.lastSchoolAttended || '').trim() || undefined,
       deliveryChoice: String(b.deliveryChoice || 'WhatsApp / Email & Print').trim() || undefined,
       passportPhotoUrl,
-      documentFileName: String(b.documentFileName || '').slice(0, 180).trim() || undefined,
+      documentFileName: cleanDocFileName,
       answers: sanitizeAnswers(b.answers),
       questionSnapshot: sanitizeSnapshot(b.questionSnapshot),
       paymentStatus: isFreeEntry ? ('voucher' as const) : ('verified' as const),
@@ -2513,7 +2835,7 @@ async function startServer() {
     res.status(201).json({ ...record, emailNotification });
   });
 
-  app.get('/api/public/apprenticeship/lookup/:code', (req, res) => {
+  app.get('/api/public/apprenticeship/lookup/:code', publicSubmitRateLimiter, (req, res) => {
     const db = getDb();
     const found = db.apprenticeshipApplications.find(
       (a) => a.accessCode.toUpperCase() === req.params.code.trim().toUpperCase()
@@ -2758,8 +3080,17 @@ async function startServer() {
     const customerEmail = resolveValidPaystackEmail(req.body?.email, cust?.email, biz.email);
     const reference = sanitizePaystackRef(`${inv.invoiceNumber}-${Date.now().toString().slice(-6)}`);
     const currency = String(biz.currency || 'GHS').trim().toUpperCase();
-    const baseUrl = getPaymentBaseUrl(biz, req);
-    const callbackUrl = sanitizeHttpUrl(req.body?.callbackUrl) || `${baseUrl}/pay/${encodeURIComponent(inv.id)}?verify=1`;
+    const cbCheck = sanitizeCallbackUrl(
+      req.body?.callbackUrl,
+      biz,
+      req,
+      `/pay/${encodeURIComponent(inv.id)}?verify=1`
+    );
+    if (!cbCheck.url) {
+      res.status(400).json({ error: cbCheck.error || 'Invalid callback URL.' });
+      return;
+    }
+    const callbackUrl = cbCheck.url;
 
     try {
       const resp = await fetch('https://api.paystack.co/transaction/initialize', {
@@ -3144,7 +3475,7 @@ async function startServer() {
     res.json({ quotation: qt, business: biz ? sanitizeBusinessForClient(biz) : undefined });
   });
 
-  app.post('/api/public/quotation/:id/respond', (req, res) => {
+  app.post('/api/public/quotation/:id/respond', publicSubmitRateLimiter, (req, res) => {
     const db = getDb();
     const qt = db.quotations.find((q) => q.id === req.params.id) as any;
     if (!qt) {
@@ -3237,6 +3568,14 @@ async function startServer() {
   });
 
   // ── Authentication Routes ──────────────────────────────────────────────
+  app.use('/api/auth', (req, res, next) => {
+    if (!verifyMutationOrigin(req)) {
+      res.status(403).json({ error: 'Cross-site request blocked. Refresh and try again.' });
+      return;
+    }
+    next();
+  });
+
   app.get('/api/auth/status', (_req, res) => {
     const db = getDb();
     res.json({ signupLocked: db.users.length > 0 });
@@ -3248,7 +3587,7 @@ async function startServer() {
     res.json({ user: user ? sanitizeUser(user) : null, token });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', authRateLimiter, (req, res) => {
     const { email, password } = req.body as { email?: string; password?: string };
     if (!email?.trim() || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
@@ -3273,7 +3612,7 @@ async function startServer() {
     res.json({ user: sanitizeUser(user), token });
   });
 
-  app.post('/api/auth/signup', (req, res) => {
+  app.post('/api/auth/signup', authRateLimiter, (req, res) => {
     const db = getDb();
     if (db.users.length > 0) {
       res.status(403).json({
@@ -3287,8 +3626,8 @@ async function startServer() {
       password?: string;
       fullName?: string;
     };
-    if (!email?.trim() || !password || password.length < 6 || !fullName?.trim()) {
-      res.status(400).json({ error: 'Full name, valid email, and password (6+ chars) are required.' });
+    if (!email?.trim() || !password || password.length < 8 || !fullName?.trim()) {
+      res.status(400).json({ error: 'Full name, valid email, and password (8+ chars) are required.' });
       return;
     }
     const newUser: UserAccount = {
@@ -3345,7 +3684,7 @@ async function startServer() {
     res.status(201).json({ user: sanitizeUser(newUser), token });
   });
 
-  app.post('/api/auth/google', (req, res) => {
+  app.post('/api/auth/google', authRateLimiter, (req, res) => {
     const { email, fullName, password } = req.body as {
       email?: string;
       fullName?: string;
@@ -3379,9 +3718,9 @@ async function startServer() {
         });
         return;
       }
-      if (!password || password.length < 6) {
+      if (!password || password.length < 8) {
         res.status(400).json({
-          error: 'Please set a password (6+ characters) to create the initial CEO account.',
+          error: 'Please set a password (8+ characters) to create the initial CEO account.',
         });
         return;
       }
@@ -3415,7 +3754,7 @@ async function startServer() {
     res.json({ user: sanitizeUser(user), token });
   });
 
-  app.post('/api/auth/request-reset', async (req, res) => {
+  app.post('/api/auth/request-reset', authRateLimiter, async (req, res) => {
     const { email, phone } = req.body as { email?: string; phone?: string };
     const emailLower = String(email || '').trim().toLowerCase();
     const phoneNorm = normalizeGhanaPhone(String(phone || ''));
@@ -3626,7 +3965,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/confirm-reset', (req, res) => {
+  app.post('/api/auth/confirm-reset', authRateLimiter, (req, res) => {
     const { email, code, password } = req.body as {
       email?: string;
       code?: string;
@@ -3705,7 +4044,7 @@ async function startServer() {
 
   // ── Authenticated Workspace Bootstrap & Live SSE Events ────────────────
   app.get('/api/workspace/events', (req, res) => {
-    const user = getCurrentUser(req);
+    const user = getCurrentUser(req, true);
     if (!user) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
@@ -4117,17 +4456,25 @@ async function startServer() {
     const db = getDb();
     const user = db.users.find((u) => u.id === req.authUser!.id)!;
     const body = req.body as Partial<UserAccount> & { newPassword?: string };
+    if (body.payoutMethod !== undefined && body.payoutMethod !== 'momo' && body.payoutMethod !== 'bank') {
+      res.status(400).json({ error: 'Payout method must be either "momo" or "bank".' });
+      return;
+    }
+    if (body.newPassword !== undefined && String(body.newPassword).length > 0 && String(body.newPassword).length < 8) {
+      res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+      return;
+    }
     if (body.fullName) user.fullName = body.fullName.trim();
     if (body.phone !== undefined) user.phone = body.phone.trim();
     if (body.region !== undefined) user.region = body.region.trim();
     if (body.district !== undefined) user.district = body.district.trim();
     if (body.ghanaPostGps !== undefined) user.ghanaPostGps = body.ghanaPostGps.trim();
     if (body.payoutMethod) user.payoutMethod = body.payoutMethod;
-    if (body.momoNetwork !== undefined) user.momoNetwork = body.momoNetwork;
-    if (body.momoNumber !== undefined) user.momoNumber = body.momoNumber;
-    if (body.bankName !== undefined) user.bankName = body.bankName;
-    if (body.bankAccount !== undefined) user.bankAccount = body.bankAccount;
-    if (body.bankAccountName !== undefined) user.bankAccountName = body.bankAccountName;
+    if (body.momoNetwork !== undefined) user.momoNetwork = String(body.momoNetwork).trim();
+    if (body.momoNumber !== undefined) user.momoNumber = String(body.momoNumber).trim();
+    if (body.bankName !== undefined) user.bankName = String(body.bankName).trim();
+    if (body.bankAccount !== undefined) user.bankAccount = String(body.bankAccount).trim();
+    if (body.bankAccountName !== undefined) user.bankAccountName = String(body.bankAccountName).trim();
     if (body.avatarUrl !== undefined) {
       if (body.avatarUrl === '' || body.avatarUrl === null) {
         user.avatarUrl = undefined;
@@ -4140,7 +4487,7 @@ async function startServer() {
         user.avatarUrl = cleanedAvatar;
       }
     }
-    if (body.newPassword && body.newPassword.length >= 6) {
+    if (body.newPassword && body.newPassword.length >= 8) {
       user.passwordHash = hashPassword(body.newPassword);
     }
     user.needsOnboarding = false;
@@ -4215,8 +4562,8 @@ async function startServer() {
 
     const newPassword = String(b.newPassword || '').trim();
     if (newPassword) {
-      if (newPassword.length < 6) {
-        res.status(400).json({ error: 'New password must be at least 6 characters.' });
+      if (newPassword.length < 8) {
+        res.status(400).json({ error: 'New password must be at least 8 characters.' });
         return;
       }
       user.passwordHash = hashPassword(newPassword);
@@ -6968,7 +7315,15 @@ async function startServer() {
       return;
     }
     const amount = Math.min(remaining, Math.round(rawAmount * 100) / 100);
-    const defaultAcc = db.moneyAccounts.find((m) => m.businessId === inv.businessId)?.id || 'acc-momo';
+    const requestedAccId = String(req.body.moneyAccountId || '').trim();
+    let targetAccount = requestedAccId
+      ? db.moneyAccounts.find((m) => m.id === requestedAccId && m.businessId === inv.businessId)
+      : db.moneyAccounts.find((m) => m.businessId === inv.businessId);
+    if (requestedAccId && !targetAccount) {
+      res.status(400).json({ error: 'Selected money account does not belong to this business.' });
+      return;
+    }
+    const defaultAcc = targetAccount?.id || 'acc-momo';
     const payment = {
       id: `pay-${Date.now()}`,
       businessId: inv.businessId,
@@ -6982,7 +7337,7 @@ async function startServer() {
       method: req.body.method || 'mobile_money',
       reference: req.body.reference || '',
       notes: req.body.notes || '',
-      moneyAccountId: req.body.moneyAccountId || defaultAcc,
+      moneyAccountId: defaultAcc,
       createdAt: new Date().toISOString(),
     };
     db.payments.unshift(payment);
@@ -6990,8 +7345,7 @@ async function startServer() {
     inv.status = inv.paidAmount >= inv.total ? 'paid' : 'partial';
     const cust = db.customers.find((c) => c.id === inv.customerId);
     if (cust) cust.balance = Math.max(0, Math.round((cust.balance - amount) * 100) / 100);
-    const ma = db.moneyAccounts.find((m) => m.id === payment.moneyAccountId);
-    if (ma) ma.balance = Math.round((ma.balance + amount) * 100) / 100;
+    if (targetAccount) targetAccount.balance = Math.round((targetAccount.balance + amount) * 100) / 100;
     const arAcc = db.ledgerAccounts.find(
       (a) => a.businessId === inv.businessId && a.code === '1100'
     );
@@ -7256,7 +7610,15 @@ async function startServer() {
       return;
     }
     const accountCode = String(req.body.accountCode || '6000').trim();
-    const defaultAcc = db.moneyAccounts.find((m) => m.businessId === req.body.businessId)?.id || 'acc-cash';
+    const requestedAccId = String(req.body.moneyAccountId || '').trim();
+    const targetAcc = requestedAccId
+      ? db.moneyAccounts.find((m) => m.id === requestedAccId && m.businessId === req.body.businessId)
+      : db.moneyAccounts.find((m) => m.businessId === req.body.businessId);
+    if (requestedAccId && !targetAcc) {
+      res.status(400).json({ error: 'Selected money account does not belong to this business.' });
+      return;
+    }
+    const defaultAcc = targetAcc?.id || 'acc-cash';
     const exp = {
       id: `exp-${Date.now()}`,
       businessId: req.body.businessId,
@@ -7265,13 +7627,12 @@ async function startServer() {
       description,
       amount,
       accountCode,
-      moneyAccountId: req.body.moneyAccountId || defaultAcc,
+      moneyAccountId: defaultAcc,
       vendor: String(req.body.vendor || '').trim(),
       createdAt: new Date().toISOString(),
     };
     db.expenses.unshift(exp);
-    const ma = db.moneyAccounts.find((m) => m.id === exp.moneyAccountId);
-    if (ma) ma.balance = Math.max(0, Math.round((ma.balance - amount) * 100) / 100);
+    if (targetAcc) targetAcc.balance = Math.max(0, Math.round((targetAcc.balance - amount) * 100) / 100);
     const expLedger =
       db.ledgerAccounts.find((a) => a.businessId === exp.businessId && a.code === exp.accountCode) ||
       db.ledgerAccounts.find((a) => a.businessId === exp.businessId && a.type === 'expense');
@@ -7302,7 +7663,7 @@ async function startServer() {
       if (nextAmount > 0) {
         const diff = nextAmount - oldAmount;
         exp.amount = nextAmount;
-        const ma = db.moneyAccounts.find((m) => m.id === exp.moneyAccountId);
+        const ma = db.moneyAccounts.find((m) => m.id === exp.moneyAccountId && m.businessId === exp.businessId);
         if (ma) ma.balance = Math.max(0, Math.round((ma.balance - diff) * 100) / 100);
         const expLedger =
           db.ledgerAccounts.find((a) => a.businessId === exp.businessId && a.code === exp.accountCode) ||
@@ -7325,7 +7686,7 @@ async function startServer() {
     const exp = db.expenses[idx];
     if (!assertBusinessAccess(db, req.authUser!, exp.businessId, res)) return;
     db.expenses.splice(idx, 1);
-    const ma = db.moneyAccounts.find((m) => m.id === exp.moneyAccountId);
+    const ma = db.moneyAccounts.find((m) => m.id === exp.moneyAccountId && m.businessId === exp.businessId);
     if (ma) ma.balance = Math.round((ma.balance + exp.amount) * 100) / 100;
     const expLedger =
       db.ledgerAccounts.find((a) => a.businessId === exp.businessId && a.code === exp.accountCode) ||
@@ -9682,9 +10043,24 @@ async function startServer() {
         return;
       }
     }
-    if (req.body.role) target.role = req.body.role;
+    const validRoles = new Set(Object.keys(getDefaultRolePermissions()));
+    if (req.body.role !== undefined) {
+      const nextRole = String(req.body.role || '').trim();
+      if (!validRoles.has(nextRole)) {
+        res.status(400).json({ error: 'Invalid role code.' });
+        return;
+      }
+      target.role = nextRole as UserRoleCode;
+    }
     if (req.body.active !== undefined) target.active = Boolean(req.body.active);
-    if (req.body.businessId !== undefined) target.businessId = req.body.businessId || null;
+    if (req.body.businessId !== undefined) {
+      const nextBizId = req.body.businessId ? String(req.body.businessId).trim() : null;
+      if (nextBizId && !db.businesses.some((b) => b.id === nextBizId)) {
+        res.status(400).json({ error: 'Selected business does not exist.' });
+        return;
+      }
+      target.businessId = nextBizId;
+    }
     if (req.body.phone !== undefined) target.phone = String(req.body.phone || '').trim();
     if (req.body.fullName !== undefined && String(req.body.fullName).trim()) {
       target.fullName = String(req.body.fullName).trim();
@@ -10137,6 +10513,12 @@ async function startServer() {
     currentCeo?: UserAccount,
     preserveCurrentAdmin = true
   ) {
+    const prevUsersById = new Map((db.users || []).map((u) => [u.id, u]));
+    const prevUsersByEmail = new Map(
+      (db.users || []).map((u) => [u.email.trim().toLowerCase(), u])
+    );
+    const prevBizById = new Map((db.businesses || []).map((b) => [b.id, b]));
+
     const clean = stripUnsafeKeys(incoming) as Record<string, unknown>;
     if (clean.settings && typeof clean.settings === 'object' && !Array.isArray(clean.settings)) {
       db.settings = { ...db.settings, ...(clean.settings as DatabaseState['settings']) };
@@ -10156,6 +10538,53 @@ async function startServer() {
         (db as unknown as Record<string, unknown>)[col] = clean[col];
       }
     }
+
+    // Preserve existing password hashes and business API secrets when restoring redacted snapshots
+    db.users = (db.users || []).map((u) => {
+      if (u.passwordHash && typeof u.passwordHash === 'string' && u.passwordHash.includes(':')) {
+        return u;
+      }
+      const prev =
+        prevUsersById.get(u.id) ||
+        prevUsersByEmail.get(String(u.email || '').trim().toLowerCase());
+      return {
+        ...u,
+        passwordHash: prev?.passwordHash || hashPassword(crypto.randomBytes(16).toString('hex')),
+      };
+    });
+
+    db.businesses = (db.businesses || []).map((biz) => {
+      const prevBiz = prevBizById.get(biz.id);
+      if (!prevBiz) return biz;
+      const merged = { ...biz };
+      if (merged.smsSettings && !merged.smsSettings.apiKey && prevBiz.smsSettings?.apiKey) {
+        merged.smsSettings = { ...merged.smsSettings, apiKey: prevBiz.smsSettings.apiKey };
+      }
+      if (merged.paymentSettings) {
+        merged.paymentSettings = {
+          ...merged.paymentSettings,
+          ...(!merged.paymentSettings.paystackSecretKey && prevBiz.paymentSettings?.paystackSecretKey
+            ? { paystackSecretKey: prevBiz.paymentSettings.paystackSecretKey }
+            : {}),
+          ...(!merged.paymentSettings.momoSalaryApiKey && prevBiz.paymentSettings?.momoSalaryApiKey
+            ? { momoSalaryApiKey: prevBiz.paymentSettings.momoSalaryApiKey }
+            : {}),
+        };
+      }
+      if (
+        merged.clockTimerSettings &&
+        !merged.clockTimerSettings.webhookTokenHash &&
+        prevBiz.clockTimerSettings?.webhookTokenHash
+      ) {
+        merged.clockTimerSettings = {
+          ...merged.clockTimerSettings,
+          webhookTokenHash: prevBiz.clockTimerSettings.webhookTokenHash,
+          webhookTokenMasked: prevBiz.clockTimerSettings.webhookTokenMasked,
+        };
+      }
+      return merged;
+    });
+
     if (preserveCurrentAdmin && currentCeo) {
       const exists = db.users.some(
         (u) => u.id === currentCeo.id || u.email.toLowerCase() === currentCeo.email.toLowerCase()
@@ -12126,9 +12555,14 @@ async function startServer() {
     const amount = Math.min(loan.balanceRemaining, Math.round(rawAmount * 100) / 100);
     loan.balanceRemaining = Math.max(0, Math.round((loan.balanceRemaining - amount) * 100) / 100);
     if (loan.balanceRemaining === 0) loan.status = 'settled';
-    const ma =
-      db.moneyAccounts.find((m) => m.id === req.body.moneyAccountId) ||
-      db.moneyAccounts.find((m) => m.businessId === loan.businessId);
+    const requestedAccId = String(req.body.moneyAccountId || '').trim();
+    const ma = requestedAccId
+      ? db.moneyAccounts.find((m) => m.id === requestedAccId && m.businessId === loan.businessId)
+      : db.moneyAccounts.find((m) => m.businessId === loan.businessId);
+    if (requestedAccId && !ma) {
+      res.status(400).json({ error: 'Selected money account does not belong to this business.' });
+      return;
+    }
     if (ma) ma.balance = Math.max(0, Math.round((ma.balance - amount) * 100) / 100);
     appendAudit(db, req.authUser!, 'repaid loan installment', loan.lender, `Paid GHS ${amount}`);
     saveDb(db);
@@ -12143,7 +12577,7 @@ async function startServer() {
     const db = getDb();
     appendAudit(db, req.authUser!, 'exported workspace backup', 'JSON Snapshot', new Date().toISOString());
     saveDb(db);
-    res.json({ exportedAt: new Date().toISOString(), version: 1, state: db });
+    res.json({ exportedAt: new Date().toISOString(), version: 1, state: sanitizeDatabaseForExport(db) });
   });
 
   app.post('/api/workspace/restore', express.json({ limit: '25mb' }), requireAuth, (req: AuthedRequest, res) => {
@@ -12151,15 +12585,20 @@ async function startServer() {
       res.status(403).json({ error: 'Only CEO / Administrator can restore workspace backups.' });
       return;
     }
+    const db = getDb();
+    const ceo = db.users.find((u) => u.id === req.authUser!.id);
+    const password = String((req.body as { password?: string })?.password || '');
+    if (!ceo || !password || !verifyPassword(password, ceo.passwordHash)) {
+      res.status(401).json({ error: 'Incorrect administrator password.' });
+      return;
+    }
     const incoming = (req.body?.state || req.body) as Partial<DatabaseState>;
     if (!incoming || !Array.isArray(incoming.businesses) || !Array.isArray(incoming.users) || !incoming.settings) {
       res.status(400).json({ error: 'Invalid backup payload. Must contain settings, users, and businesses.' });
       return;
     }
-    const db = getDb();
-    const ceo = db.users.find((u) => u.id === req.authUser!.id);
     const snapshotFilename = createSafetySnapshot(db, 'pre-json-restore');
-    applyAllowlistedState(db, incoming, ceo ? { ...ceo } : undefined, true);
+    applyAllowlistedState(db, incoming, { ...ceo }, true);
     appendAudit(
       db,
       req.authUser!,
@@ -13002,7 +13441,7 @@ async function startServer() {
   };
 
   // External Hardware / Bridge Clock Timer Webhook (JSON)
-  app.post('/api/clock-timer/punch', (req, res) => {
+  app.post('/api/clock-timer/punch', clockTimerRateLimiter, (req, res) => {
     const db = getDb();
     const biz = verifyClockTokenBusiness(db, req, false);
     if (!biz) {
@@ -13476,8 +13915,15 @@ async function startServer() {
             results.push({ id: item.id, ok: false, error: 'Expense amount must be positive.' });
             continue;
           }
-          const defaultAcc = db.moneyAccounts.find((m) => m.businessId === bizId)?.id || 'acc-cash';
-          const moneyAccountId = String(item.payload.moneyAccountId || defaultAcc);
+          const reqAccId = String(item.payload.moneyAccountId || '').trim();
+          const ma = reqAccId
+            ? db.moneyAccounts.find((m) => m.id === reqAccId && m.businessId === bizId)
+            : db.moneyAccounts.find((m) => m.businessId === bizId);
+          if (reqAccId && !ma) {
+            results.push({ id: item.id, ok: false, error: 'Selected money account does not belong to this business.' });
+            continue;
+          }
+          const moneyAccountId = ma?.id || 'acc-cash';
           db.expenses.unshift({
             id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
             businessId: bizId,
@@ -13490,7 +13936,6 @@ async function startServer() {
             vendor: item.payload.vendor || '',
             createdAt: new Date().toISOString(),
           });
-          const ma = db.moneyAccounts.find((m) => m.id === moneyAccountId);
           if (ma) ma.balance = Math.max(0, Math.round((ma.balance - amount) * 100) / 100);
           const expLedger = db.ledgerAccounts.find((a) => a.businessId === bizId && a.code === '6000');
           if (expLedger) expLedger.balance = Math.round((expLedger.balance + amount) * 100) / 100;

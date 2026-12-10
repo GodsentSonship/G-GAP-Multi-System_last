@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import { downloadXlsxWorkbook, readSpreadsheetSheets } from './spreadsheet';
 import type {
   Business,
   CatalogCategory,
@@ -420,29 +420,21 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
     { Column: 'Status', Required: 'Optional', Notes: 'active or inactive (defaults to active).' },
   ];
 
-  const wb = XLSX.utils.book_new();
-  const wsData = XLSX.utils.json_to_sheet(sampleRows);
-  wsData['!cols'] = [
-    { wch: 12 },
-    { wch: 32 },
-    { wch: 24 },
-    { wch: 12 },
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 10 },
-    { wch: 24 },
-    { wch: 22 },
-    { wch: 18 },
-    { wch: 9 },
-    { wch: 10 },
-  ];
-  const wsInfo = XLSX.utils.json_to_sheet(instructions);
-  wsInfo['!cols'] = [{ wch: 28 }, { wch: 22 }, { wch: 80 }];
-
-  XLSX.utils.book_append_sheet(wb, wsData, 'Products_Services');
-  XLSX.utils.book_append_sheet(wb, wsInfo, 'Instructions');
-  XLSX.writeFile(wb, 'GGAP-Products-Services-Template.xlsx');
+  downloadXlsxWorkbook(
+    [
+      {
+        name: 'Products_Services',
+        rows: sampleRows,
+        columnWidths: [12, 32, 24, 12, 10, 10, 10, 10, 24, 22, 18, 9, 10],
+      },
+      {
+        name: 'Instructions',
+        rows: instructions,
+        columnWidths: [28, 22, 80],
+      },
+    ],
+    'GGAP-Products-Services-Template.xlsx'
+  );
 }
 
 function pickCell(record: Record<string, unknown>, candidates: string[]): unknown {
@@ -493,16 +485,15 @@ function parseSizeString(raw: unknown): {
 export async function parseCatalogExcelFile(
   file: File
 ): Promise<{ rows: ParsedCatalogRow[]; errors: string[] }> {
-  const buf = await file.arrayBuffer();
-  const wb = XLSX.read(buf, { type: 'array' });
-  const sheetName =
-    wb.SheetNames.find((s) => s.toLowerCase().includes('product') || s.toLowerCase().includes('item')) ||
-    wb.SheetNames[0];
-  if (!sheetName) {
+  const sheets = await readSpreadsheetSheets(file);
+  const picked =
+    sheets.find(
+      (s) => s.sheetName.toLowerCase().includes('product') || s.sheetName.toLowerCase().includes('item')
+    ) || sheets[0];
+  if (!picked) {
     return { rows: [], errors: ['The uploaded workbook has no sheets.'] };
   }
-  const sheet = wb.Sheets[sheetName];
-  const rawRecords = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+  const rawRecords = picked.rows;
   if (rawRecords.length === 0) {
     return { rows: [], errors: ['No rows found in the uploaded file.'] };
   }

@@ -460,7 +460,41 @@ export function verifyPassword(password: string, stored: string): boolean {
 const BIZ_PRINTING_ID = 'c5c0789e-787a-456c-958e-2a0cb85d1890';
 const BIZ_MOMO_ID = 'b2d0912a-431c-4a12-9d21-6c410f332100';
 
+function buildInitialBootstrapUsers(): UserAccount[] {
+  const email = String(process.env.INITIAL_ADMIN_EMAIL || '').trim().toLowerCase();
+  const password = String(process.env.INITIAL_ADMIN_PASSWORD || '');
+  if (!email || password.length < 8) {
+    return [];
+  }
+  return [
+    {
+      id: `usr-${crypto.randomUUID()}`,
+      email,
+      passwordHash: hashPassword(password),
+      fullName: String(process.env.INITIAL_ADMIN_NAME || 'Administrator').trim(),
+      phone: '',
+      role: 'ceo',
+      businessId: null,
+      branchId: null,
+      departmentId: null,
+      active: true,
+      needsOnboarding: false,
+      payoutMethod: 'momo',
+      momoNetwork: 'MTN',
+      momoNumber: '',
+      bankName: '',
+      bankAccount: '',
+      bankAccountName: '',
+      region: 'Central',
+      district: 'Ekumfi',
+      ghanaPostGps: '',
+      createdAt: new Date().toISOString(),
+    },
+  ];
+}
+
 function createInitialState(): DatabaseState {
+  const bootstrapUsers = buildInitialBootstrapUsers();
   return {
     settings: {
       groupName: "G'GAP Multi-System",
@@ -470,74 +504,14 @@ function createInitialState(): DatabaseState {
         'Many businesses. One shared vision. Discover our people, our work, and the opportunities ahead.',
       sharedPurpose: 'Customer satisfaction. Our priority.',
       footerText: 'Connected businesses. Shared purpose. Built in Ghana.',
-      phone: '0556804408',
-      email: 'godsentbuz@gmail.com',
+      phone: '',
+      email: '',
       address: 'Ekumfi Essarkyir, Central Region, Ghana',
-      ghanaPostGps: 'CF-1003-1003',
+      ghanaPostGps: '',
       website: getDefaultWebsiteContent(),
     },
-    users: [
-      {
-        id: '1fe3a8a9-055b-4281-91ef-a8060ad10971',
-        email: 'godsentbuz@gmail.com',
-        passwordHash: hashPassword('Alfredget@11'),
-        fullName: 'ALFRED PRINCE GADZETI',
-        phone: '0556804408',
-        role: 'ceo',
-        businessId: null,
-        branchId: null,
-        departmentId: null,
-        active: true,
-        needsOnboarding: false,
-        payoutMethod: 'momo',
-        momoNetwork: 'MTN',
-        momoNumber: '0556804408',
-        bankName: 'CAL Bank Limited',
-        bankAccount: '1400005514772',
-        bankAccountName: 'Alfred Prince Gadzeti',
-        region: 'Central',
-        district: 'Ekumfi',
-        ghanaPostGps: 'CF-1003-1003',
-        createdAt: '2026-11-22T11:46:18.000Z',
-      },
-      {
-        id: 'eff58954-9c34-4dc9-97b3-d9d3826f7cf4',
-        email: 'godfredegyir100@gmail.com',
-        passwordHash: hashPassword('Godfred@123'),
-        fullName: 'GODFRED EGYIR',
-        phone: '0248699120',
-        role: 'staff',
-        businessId: BIZ_PRINTING_ID,
-        branchId: null,
-        departmentId: null,
-        active: true,
-        needsOnboarding: false,
-        payoutMethod: 'momo',
-        momoNetwork: 'MTN',
-        momoNumber: '0248699120',
-        bankName: '',
-        bankAccount: '',
-        bankAccountName: '',
-        region: 'Central',
-        district: 'Ekumfi',
-        ghanaPostGps: 'CF-1040-6251',
-        createdAt: '2026-12-02T13:11:07.000Z',
-      },
-    ],
-    boardMembers: [
-      {
-        id: 'bm-1',
-        name: 'Alfred Prince Gadzeti',
-        role: 'Chief Executive Officer & Managing Director',
-        bio: "Founder and executive head of G'GAP Multi-System, overseeing strategic growth, financial governance, and community-centred enterprise across Central Region and Ghana.",
-      },
-      {
-        id: 'bm-2',
-        name: 'Godfred Egyir',
-        role: 'Head of Print Production & Design',
-        bio: 'Leads large-format printing operations, colour quality control, and hands-on apprentice mentorship in graphic design and press operations.',
-      },
-    ],
+    users: bootstrapUsers,
+    boardMembers: [],
     businesses: [
       {
         id: BIZ_PRINTING_ID,
@@ -1396,10 +1370,7 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
       ...(parsed.settings || {}),
       website: mergeWebsiteContent(parsed.settings?.website),
     },
-    users:
-      Array.isArray(parsed.users) && parsed.users.length > 0
-        ? parsed.users
-        : fresh.users.filter((u) => u.role === 'ceo'),
+    users: Array.isArray(parsed.users) ? parsed.users : fresh.users,
     boardMembers: Array.isArray(parsed.boardMembers) ? parsed.boardMembers : [],
     businesses: Array.isArray(parsed.businesses) ? parsed.businesses : [],
     branches: Array.isArray(parsed.branches) ? parsed.branches : [],

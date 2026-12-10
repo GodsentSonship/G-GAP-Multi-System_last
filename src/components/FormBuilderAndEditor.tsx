@@ -35,13 +35,193 @@ const ANSWER_TYPE_OPTIONS: { value: FormAnswerType; label: string }[] = [
   { value: 'file', label: 'File upload' },
 ];
 
+const SAFE_RICHTEXT_TAGS = new Set([
+  'b',
+  'strong',
+  'i',
+  'em',
+  'u',
+  'ul',
+  'ol',
+  'li',
+  'p',
+  'div',
+  'br',
+  'span',
+  'font',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'blockquote',
+]);
+
+const DROPPED_RICHTEXT_TAGS = new Set([
+  'script',
+  'style',
+  'svg',
+  'math',
+  'iframe',
+  'object',
+  'embed',
+  'form',
+  'textarea',
+  'template',
+  'title',
+  'noscript',
+  'xmp',
+  'link',
+  'meta',
+  'base',
+]);
+
+const SAFE_CSS_COLOR_RE = /^(#[0-9a-f]{3,6}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|[a-z]{3,20})$/i;
+const SAFE_FONT_FAMILY_RE = /^[a-z0-9\s,"'-]{1,64}$/i;
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeHtmlText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function extractSafeInlineAttributes(el: HTMLElement): {
+  stylePairs: [string, string][];
+  fontAttrs: [string, string][];
+} {
+  const stylePairs: [string, string][] = [];
+  const fontAttrs: [string, string][] = [];
+
+  const color = el.style?.color?.trim() || '';
+  if (color && SAFE_CSS_COLOR_RE.test(color)) {
+    stylePairs.push(['color', color]);
+  }
+  const fontFamily = el.style?.fontFamily?.trim() || '';
+  if (fontFamily && SAFE_FONT_FAMILY_RE.test(fontFamily)) {
+    stylePairs.push(['font-family', fontFamily]);
+  }
+  const fontWeight = el.style?.fontWeight?.trim() || '';
+  if (['bold', 'normal', '400', '500', '600', '700'].includes(fontWeight)) {
+    stylePairs.push(['font-weight', fontWeight]);
+  }
+  const fontStyle = el.style?.fontStyle?.trim() || '';
+  if (fontStyle === 'italic' || fontStyle === 'normal') {
+    stylePairs.push(['font-style', fontStyle]);
+  }
+  const textDecoration = el.style?.textDecoration?.trim() || '';
+  if (textDecoration.includes('underline')) {
+    stylePairs.push(['text-decoration', 'underline']);
+  }
+
+  if (el.tagName.toLowerCase() === 'font') {
+    const attrColor = el.getAttribute('color')?.trim() || '';
+    if (attrColor && SAFE_CSS_COLOR_RE.test(attrColor)) {
+      fontAttrs.push(['color', attrColor]);
+    }
+    const attrFace = el.getAttribute('face')?.trim() || '';
+    if (attrFace && SAFE_FONT_FAMILY_RE.test(attrFace)) {
+      fontAttrs.push(['face', attrFace]);
+    }
+    const attrSize = el.getAttribute('size')?.trim() || '';
+    if (/^[1-7]$/.test(attrSize)) {
+      fontAttrs.push(['size', attrSize]);
+    }
+  }
+
+  return { stylePairs, fontAttrs };
+}
+
+function serializeCleanDomNode(node: ChildNode): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return escapeHtmlText(node.textContent || '');
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return '';
+  const el = node as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+  if (DROPPED_RICHTEXT_TAGS.has(tag)) return '';
+  const inner = Array.from(el.childNodes).map(serializeCleanDomNode).join('');
+  if (!SAFE_RICHTEXT_TAGS.has(tag)) {
+    return inner;
+  }
+  if (tag === 'br') return '<br>';
+
+  const { stylePairs, fontAttrs } = extractSafeInlineAttributes(el);
+  const attrs: string[] = [];
+  for (const [k, v] of fontAttrs) {
+    attrs.push(`${k}="${escapeHtmlAttr(v)}"`);
+  }
+  if (stylePairs.length > 0) {
+    attrs.push(`style="${escapeHtmlAttr(stylePairs.map(([k, v]) => `${k}: ${v}`).join('; '))}"`);
+  }
+  const attrStr = attrs.length > 0 ? ` ${attrs.join(' ')}` : '';
+  return `<${tag}${attrStr}>${inner}</${tag}>`;
+}
+
+function appendSanitizedDomNode(source: ChildNode, targetParent: Node): void {
+  if (source.nodeType === Node.TEXT_NODE) {
+    targetParent.appendChild(document.createTextNode(source.textContent || ''));
+    return;
+  }
+  if (source.nodeType !== Node.ELEMENT_NODE) return;
+  const el = source as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+  if (DROPPED_RICHTEXT_TAGS.has(tag)) return;
+
+  if (!SAFE_RICHTEXT_TAGS.has(tag)) {
+    for (const child of Array.from(el.childNodes)) {
+      appendSanitizedDomNode(child, targetParent);
+    }
+    return;
+  }
+
+  const cleanEl = document.createElement(tag);
+  if (tag !== 'br') {
+    const { stylePairs, fontAttrs } = extractSafeInlineAttributes(el);
+    for (const [k, v] of fontAttrs) {
+      cleanEl.setAttribute(k, v);
+    }
+    if (stylePairs.length > 0) {
+      cleanEl.setAttribute('style', stylePairs.map(([k, v]) => `${k}: ${v}`).join('; '));
+    }
+    for (const child of Array.from(el.childNodes)) {
+      appendSanitizedDomNode(child, cleanEl);
+    }
+  }
+  targetParent.appendChild(cleanEl);
+}
+
+function buildSanitizedFragment(rawHtml: string): DocumentFragment {
+  const fragment = document.createDocumentFragment();
+  if (!rawHtml) return fragment;
+  const normalized = rawHtml.includes('<')
+    ? rawHtml
+    : rawHtml
+        .split('\n')
+        .map((line) => escapeHtmlText(line))
+        .join('<br>');
+  if (typeof DOMParser === 'undefined') {
+    fragment.appendChild(document.createTextNode(rawHtml));
+    return fragment;
+  }
+  const parsed = new DOMParser().parseFromString(normalized, 'text/html');
+  for (const child of Array.from(parsed.body.childNodes)) {
+    appendSanitizedDomNode(child, fragment);
+  }
+  return fragment;
+}
+
 export function stripUnsafeHtml(raw: string): string {
   if (!raw) return '';
-  return raw
-    .replace(/<\s*(script|iframe|object|embed|style|link|meta)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
-    .replace(/<\s*(script|iframe|object|embed|style|link|meta)[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript\s*:/gi, '');
+  if (typeof DOMParser === 'undefined') {
+    return escapeHtmlText(raw);
+  }
+  const parsed = new DOMParser().parseFromString(raw, 'text/html');
+  return Array.from(parsed.body.childNodes).map(serializeCleanDomNode).join('');
 }
 
 export function stripHtmlToLines(raw: string): string[] {
@@ -88,16 +268,19 @@ export function RichTextEditor({
     const el = editorRef.current;
     if (!el) return;
     const safe = stripUnsafeHtml(value || '');
-    if (safe !== lastHtmlRef.current && el.innerHTML !== safe) {
-      el.innerHTML = safe.includes('<') ? safe : safe.replace(/\n/g, '<br>');
-      lastHtmlRef.current = el.innerHTML;
+    const currentSafe = stripUnsafeHtml(
+      Array.from(el.childNodes).map(serializeCleanDomNode).join('')
+    );
+    if (safe !== lastHtmlRef.current && currentSafe !== safe) {
+      el.replaceChildren(buildSanitizedFragment(safe));
+      lastHtmlRef.current = safe;
     }
   }, [value]);
 
   const emitChange = () => {
     const el = editorRef.current;
     if (!el) return;
-    const cleaned = stripUnsafeHtml(el.innerHTML);
+    const cleaned = Array.from(el.childNodes).map(serializeCleanDomNode).join('');
     lastHtmlRef.current = cleaned;
     onChange(cleaned);
   };

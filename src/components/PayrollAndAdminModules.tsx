@@ -1935,6 +1935,7 @@ export function GlobalSettingsPage() {
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoreCandidate, setRestoreCandidate] = useState<Record<string, unknown> | null>(null);
   const [restoreFileName, setRestoreFileName] = useState('');
+  const [restorePassword, setRestorePassword] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -2040,6 +2041,7 @@ export function GlobalSettingsPage() {
       const text = await file.text();
       const parsed = JSON.parse(text) as Record<string, unknown>;
       setRestoreFileName(file.name);
+      setRestorePassword('');
       setRestoreCandidate(parsed);
     } catch {
       toast('Selected file is not valid JSON.', 'error');
@@ -2050,11 +2052,16 @@ export function GlobalSettingsPage() {
 
   async function confirmRestore() {
     if (!restoreCandidate) return;
+    if (!restorePassword.trim()) {
+      toast('Enter your CEO password to authorize workspace restore.', 'error');
+      return;
+    }
     setBackupBusy(true);
     try {
-      const res = await api.restoreBackup(restoreCandidate);
+      const res = await api.restoreBackup(restoreCandidate, restorePassword);
       setRestoreCandidate(null);
       setRestoreFileName('');
+      setRestorePassword('');
       await Promise.all([refreshWorkspace(), refreshPublic()]);
       toast(`Workspace restored (${res.businesses} businesses).`);
     } catch (err) {
@@ -2301,9 +2308,22 @@ export function GlobalSettingsPage() {
         onCancel={() => {
           setRestoreCandidate(null);
           setRestoreFileName('');
+          setRestorePassword('');
         }}
         onConfirm={() => void confirmRestore()}
-      />
+      >
+        <label className="block space-y-1.5 text-sm">
+          <span className="font-medium text-foreground">Confirm CEO Password</span>
+          <input
+            type="password"
+            autoComplete="current-password"
+            value={restorePassword}
+            onChange={(e) => setRestorePassword(e.target.value)}
+            placeholder="Enter your CEO password"
+            className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+          />
+        </label>
+      </ConfirmDialog>
     </div>
   );
 }

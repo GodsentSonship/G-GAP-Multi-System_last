@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import * as XLSX from 'xlsx';
+import { downloadXlsxWorkbook, readSpreadsheetSheets } from '../lib/spreadsheet';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -181,7 +181,6 @@ function formatBytes(bytes: number): string {
 }
 
 function downloadLegacyExcelTemplate() {
-  const wb = XLSX.utils.book_new();
   const sheets: Array<{ name: string; rows: Record<string, string | number>[] }> = [
     {
       name: 'Customers',
@@ -222,11 +221,7 @@ function downloadLegacyExcelTemplate() {
     },
   ];
 
-  for (const s of sheets) {
-    const ws = XLSX.utils.json_to_sheet(s.rows);
-    XLSX.utils.book_append_sheet(wb, ws, s.name);
-  }
-  XLSX.writeFile(wb, 'ggap-old-system-import-template.xlsx');
+  downloadXlsxWorkbook(sheets, 'ggap-old-system-import-template.xlsx');
 }
 
 type ResetScope = 'wipe_all' | 'all_transactions' | 'sales' | 'payroll' | 'recruitment';
@@ -422,31 +417,29 @@ export function DataRestoreResetPage() {
             });
           }
         }
-      } else if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls') || lowerName.endsWith('.csv')) {
-        const buf = await file.arrayBuffer();
-        const wb = XLSX.read(buf, { type: 'array' });
-        for (const sheetName of wb.SheetNames) {
-          if (sheetName.trim().toLowerCase().includes('instruction')) continue;
-          const ws = wb.Sheets[sheetName];
-          const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
-          const nonEmpty = rows.filter((r) =>
+      } else if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.csv')) {
+        const sheets = await readSpreadsheetSheets(file);
+        for (const sheet of sheets) {
+          if (sheet.sheetName.trim().toLowerCase().includes('instruction')) continue;
+          const nonEmpty = sheet.rows.filter((r) =>
             Object.values(r).some((val) => String(val ?? '').trim() !== '')
           );
           if (nonEmpty.length === 0) continue;
-          const guessKey = wb.SheetNames.length === 1 && lowerName.endsWith('.csv')
-            ? file.name.replace(/\.csv$/i, '')
-            : sheetName;
+          const guessKey =
+            sheets.length === 1 && lowerName.endsWith('.csv')
+              ? file.name.replace(/\.csv$/i, '')
+              : sheet.sheetName;
           const guessed = guessCollection(guessKey);
           found.push({
-            key: sheetName,
-            label: LABEL_MAP.get(guessed) || sheetName,
+            key: sheet.sheetName,
+            label: LABEL_MAP.get(guessed) || sheet.sheetName,
             targetCollection: guessed,
             rows: nonEmpty,
             selected: true,
           });
         }
       } else {
-        toast('Please upload a .json, .xlsx, .xls, or .csv file.', 'error');
+        toast('Please upload a .json, .xlsx, or .csv file (save legacy .xls as .xlsx first).', 'error');
         return;
       }
 

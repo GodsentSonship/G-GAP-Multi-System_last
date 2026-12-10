@@ -1166,10 +1166,14 @@ export const api = {
     }),
   downloadBackup: () =>
     request<{ exportedAt: string; version: number; state: Record<string, unknown> }>('/api/workspace/backup'),
-  restoreBackup: (payload: Record<string, unknown>) =>
+  restoreBackup: (payload: Record<string, unknown>, password?: string) =>
     request<{ ok: boolean; businesses: number }>('/api/workspace/restore', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(
+        password
+          ? { state: (payload.state as Record<string, unknown> | undefined) || payload, password }
+          : payload
+      ),
     }),
   createReview: (body: Record<string, unknown>) =>
     request<ServiceReview>('/api/workspace/reviews', {

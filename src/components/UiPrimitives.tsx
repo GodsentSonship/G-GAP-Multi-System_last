@@ -9,6 +9,7 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   tone?: 'danger' | 'primary';
   busy?: boolean;
+  children?: React.ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -21,6 +22,7 @@ export function ConfirmDialog({
   cancelLabel = 'Cancel',
   tone = 'danger',
   busy = false,
+  children,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -70,6 +72,7 @@ export function ConfirmDialog({
           </button>
         </div>
         <p className="text-sm leading-relaxed text-muted-foreground">{message}</p>
+        {children}
         <div className="flex flex-wrap justify-end gap-2 pt-2">
           <button
             type="button"

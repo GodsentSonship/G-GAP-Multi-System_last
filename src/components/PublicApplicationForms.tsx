@@ -43,7 +43,26 @@ function domNodeToReact(node: ChildNode, key: string): React.ReactNode {
   if (node.nodeType !== Node.ELEMENT_NODE) return null;
   const el = node as HTMLElement;
   const tag = el.tagName.toLowerCase();
-  if (['script', 'iframe', 'object', 'embed', 'style', 'link', 'meta'].includes(tag)) {
+  if (
+    [
+      'script',
+      'iframe',
+      'object',
+      'embed',
+      'style',
+      'link',
+      'meta',
+      'svg',
+      'math',
+      'form',
+      'textarea',
+      'template',
+      'title',
+      'noscript',
+      'xmp',
+      'base',
+    ].includes(tag)
+  ) {
     return null;
   }
   const children = Array.from(el.childNodes).map((child, i) => domNodeToReact(child, `${key}-${i}`));
