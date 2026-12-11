@@ -68,6 +68,7 @@ import {
   LedgerTrialBalancePage,
   ServiceReviewsPage,
 } from './components/FinanceModules';
+import { AssetRegisterPage } from './components/AssetRegisterPage';
 import {
   GlobalSettingsPage,
   PayrollExtrasPage,
@@ -309,6 +310,7 @@ function AppRouter() {
     if (path === '/reports') return <ReportsCentrePage />;
     if (path === '/reports/service-reviews' || path === '/service-reviews') return <ServiceReviewsPage />;
     if (path === '/finance/closing') return <DailyClosingPage />;
+    if (path === '/finance/assets') return <AssetRegisterPage />;
     if (path === '/finance/loans') return <BusinessLoansPage />;
     if (path === '/finance/audit') return <AuditLogPage />;
 

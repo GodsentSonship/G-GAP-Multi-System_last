@@ -91,6 +91,7 @@ export const PERMISSION_SECTIONS: PermissionSectionDef[] = [
       { key: '/finance/taxes', label: 'PAYE & GRA Taxes', description: 'Tax schedules and statutory filings', parentKey: 'finance' },
       { key: '/finance/closing', label: 'Daily Closing', description: 'End-of-day cash, MoMo, susu & deposit reconciliation', parentKey: 'finance' },
       { key: '/finance/loans', label: 'Business Loans', description: 'Track business loan schedules and repayments', parentKey: 'finance' },
+      { key: '/finance/assets', label: 'Fixed Assets Register', description: 'Record fixed assets, depreciation schedules, custodians, and maintenance', parentKey: 'finance' },
       { key: '/finance/audit', label: 'Audit Log', description: 'Inspect system activity and audit findings', parentKey: 'audit' },
       { key: '/finance/monthly', label: 'Monthly Report', description: 'Monthly income and expense comparison', parentKey: 'reports' },
       { key: '/finance/reports', label: 'Financial Summary', description: 'Profit & loss and balance sheet summaries', parentKey: 'reports' },

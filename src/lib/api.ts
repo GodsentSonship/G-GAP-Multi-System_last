@@ -20,6 +20,7 @@ import type {
   EmailNotificationLog,
   Employee,
   ExpenseRecord,
+  FixedAsset,
   FreeApprenticeshipGrant,
   GlobalSettings,
   HrLetter,
@@ -121,6 +122,7 @@ export interface WorkspaceData {
   inquiries: PublicInquiry[];
   momoBalances: MomoDailyBalance[];
   businessLoans: BusinessLoan[];
+  assets?: FixedAsset[];
   auditLogs: AuditLogEntry[];
   emailNotifications?: EmailNotificationLog[];
   emailProviderConfigured?: boolean;
@@ -1249,6 +1251,29 @@ export const api = {
   deleteLoan: (id: string) =>
     request<{ ok: boolean }>(`/api/workspace/loans/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    }),
+  listAssets: (businessId?: string) =>
+    request<FixedAsset[]>(
+      businessId ? `/api/workspace/assets?businessId=${encodeURIComponent(businessId)}` : '/api/workspace/assets'
+    ),
+  createAsset: (body: Record<string, unknown>) =>
+    request<FixedAsset>('/api/workspace/assets', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateAsset: (id: string, body: Record<string, unknown>) =>
+    request<FixedAsset>(`/api/workspace/assets/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteAsset: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/assets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  addAssetMaintenance: (id: string, body: Record<string, unknown>) =>
+    request<FixedAsset>(`/api/workspace/assets/${encodeURIComponent(id)}/maintenance`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   getAccessControl: () =>
     request<{

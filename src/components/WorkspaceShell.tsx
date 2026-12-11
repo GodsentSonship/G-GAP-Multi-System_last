@@ -22,6 +22,7 @@ import {
   Gift,
   Globe,
   HandCoins,
+  HardDrive,
   Landmark,
   LayoutGrid,
   LogOut,
@@ -238,6 +239,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           items: [
             { to: '/finance/expense-entry', label: 'Expenses', icon: Wallet },
             { to: '/finance/liquidity', label: 'Bank, MoMo & Liquidity', icon: Landmark },
+            { to: '/finance/assets', label: 'Fixed Assets', icon: HardDrive },
             { to: '/finance/ledger', label: 'Ledger & Trial Balance', icon: Scale },
             { to: '/finance/reports', label: 'Financial Summary', icon: FileChartColumn },
           ],
@@ -323,6 +325,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             { to: '/finance/monthly', label: 'Monthly Report', icon: ChartColumn },
             { to: '/finance/reports', label: 'Financial Summary', icon: FileChartColumn },
             { to: '/finance/closing', label: 'Daily Closing', icon: HandCoins },
+            { to: '/finance/assets', label: 'Fixed Assets', icon: HardDrive },
             { to: '/finance/loans', label: 'Business Loans', icon: Landmark },
           ],
         },
@@ -574,6 +577,22 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             subtitle: `${emp.jobTitle} · ${emp.staffNumber}`,
             businessId: emp.businessId,
             to: '/payroll/employees',
+          })),
+        ...(workspace?.assets || [])
+          .filter(
+            (ast) =>
+              ast.name.toLowerCase().includes(trimmedQuery) ||
+              ast.assetTag.toLowerCase().includes(trimmedQuery) ||
+              (ast.serialNumber || '').toLowerCase().includes(trimmedQuery)
+          )
+          .slice(0, 3)
+          .map((ast) => ({
+            id: `ast-${ast.id}`,
+            kind: 'Fixed Asset',
+            title: `${ast.assetTag} · ${ast.name}`,
+            subtitle: `${ast.location} · ${ast.status}`,
+            businessId: ast.businessId,
+            to: '/finance/assets',
           })),
       ]
     : [];

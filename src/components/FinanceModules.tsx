@@ -825,7 +825,10 @@ export function LedgerTrialBalancePage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
-  const accounts = (workspace?.ledgerAccounts || []).filter((a) => a.businessId === bizId);
+  const accounts = (workspace?.ledgerAccounts || [])
+    .filter((a) => a.businessId === bizId)
+    .slice()
+    .sort((a, b) => a.code.localeCompare(b.code));
   const activeJournals = (workspace?.journalEntries || []).filter((j) => j.businessId === bizId);
   const archivedJournals = (workspace?.archivedJournalEntries || []).filter(
     (j) => j.businessId === bizId
@@ -834,12 +837,15 @@ export function LedgerTrialBalancePage() {
   const [tab, setTab] = useState<'trial' | 'active' | 'archived'>('trial');
   const [busy, setBusy] = useState(false);
 
-  const totalDebits = accounts
-    .filter((a) => a.type === 'asset' || a.type === 'expense')
-    .reduce((s, a) => s + Math.abs(Number(a.balance || 0)), 0);
-  const totalCredits = accounts
-    .filter((a) => a.type === 'liability' || a.type === 'equity' || a.type === 'income')
-    .reduce((s, a) => s + Math.abs(Number(a.balance || 0)), 0);
+  const trialRows = accounts.map((a) => {
+    const bal = Number(a.balance || 0);
+    const normalDebit = a.type === 'asset' || a.type === 'expense';
+    const debit = normalDebit ? (bal >= 0 ? bal : 0) : bal < 0 ? Math.abs(bal) : 0;
+    const credit = !normalDebit ? (bal >= 0 ? bal : 0) : bal < 0 ? Math.abs(bal) : 0;
+    return { account: a, debit, credit };
+  });
+  const totalDebits = trialRows.reduce((s, r) => s + r.debit, 0);
+  const totalCredits = trialRows.reduce((s, r) => s + r.credit, 0);
   const diff = Math.abs(totalDebits - totalCredits);
 
   async function buildAndPost() {
@@ -985,22 +991,19 @@ export function LedgerTrialBalancePage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {accounts.map((a) => {
-                const isDebit = a.type === 'asset' || a.type === 'expense';
-                return (
-                  <tr key={a.id}>
-                    <td className="px-4 py-2.5 font-mono text-xs text-primary">{a.code}</td>
-                    <td className="px-4 py-2.5 font-medium">{a.name}</td>
-                    <td className="px-4 py-2.5 text-xs uppercase text-muted-foreground">{a.type}</td>
-                    <td className="px-4 py-2.5 text-right tabular-nums">
-                      {isDebit ? formatMoney(Math.abs(a.balance), currency) : '—'}
-                    </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums">
-                      {!isDebit ? formatMoney(Math.abs(a.balance), currency) : '—'}
-                    </td>
-                  </tr>
-                );
-              })}
+              {trialRows.map(({ account: a, debit, credit }) => (
+                <tr key={a.id}>
+                  <td className="px-4 py-2.5 font-mono text-xs text-primary">{a.code}</td>
+                  <td className="px-4 py-2.5 font-medium">{a.name}</td>
+                  <td className="px-4 py-2.5 text-xs uppercase text-muted-foreground">{a.type}</td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">
+                    {debit > 0 ? formatMoney(debit, currency) : '—'}
+                  </td>
+                  <td className="px-4 py-2.5 text-right tabular-nums">
+                    {credit > 0 ? formatMoney(credit, currency) : '—'}
+                  </td>
+                </tr>
+              ))}
               <tr className="bg-muted/40 font-bold">
                 <td colSpan={3} className="px-4 py-3 text-right text-xs uppercase">
                   Totals

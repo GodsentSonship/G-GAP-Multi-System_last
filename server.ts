@@ -25,6 +25,10 @@ import type { DatabaseState } from './server/store.ts';
 import type {
   AccountAuditFinding,
   ApprenticeshipFormVoucher,
+  AssetCondition,
+  AssetDepreciationMethod,
+  AssetMaintenanceLog,
+  AssetStatus,
   AttendanceRecord,
   BoardMember,
   Business,
@@ -35,6 +39,8 @@ import type {
   DailyClosingEntryType,
   DailyClosingRecord,
   EmailNotificationLog,
+  FixedAsset,
+  FixedAssetCategory,
   FormAnswerType,
   FormQuestionSection,
   Invoice,
@@ -556,6 +562,7 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/closing') ||
     p.startsWith('/api/workspace/daily-closings') ||
     p.startsWith('/api/workspace/loans') ||
+    p.startsWith('/api/workspace/assets') ||
     p.startsWith('/api/workspace/momo') ||
     p === '/api/workspace/sync-batch'
   ) {
@@ -637,6 +644,7 @@ const SECTION_ITEM_PREFIXES: Record<WorkspacePermKey, string[]> = {
     '/finance/taxes',
     '/finance/closing',
     '/finance/loans',
+    '/finance/assets',
   ],
   hr: [
     '/payroll/employees',
@@ -708,6 +716,7 @@ function resolveWorkspaceItemPath(reqPath: string): string | null {
   if (p.startsWith('/api/workspace/taxes')) return '/finance/taxes';
   if (p.startsWith('/api/workspace/closing') || p.startsWith('/api/workspace/daily-closings')) return '/finance/closing';
   if (p.startsWith('/api/workspace/loans')) return '/finance/loans';
+  if (p.startsWith('/api/workspace/assets')) return '/finance/assets';
   if (p.startsWith('/api/workspace/momo')) return '/momo/balances';
   // HR & Payroll
   if (p.startsWith('/api/workspace/employees')) return '/payroll/employees';
@@ -4371,6 +4380,7 @@ async function startServer() {
       inquiries: isGlobal ? db.inquiries : [],
       momoBalances: byBiz(db.momoBalances),
       businessLoans: byBiz(db.businessLoans),
+      assets: byBiz(db.assets || []),
       auditLogs: isAdmin
         ? db.auditLogs
         : db.auditLogs.filter((l) => l.userId === user.id || isGlobal),
@@ -5158,6 +5168,7 @@ async function startServer() {
     db.applicationFormConfigs = filterOut(db.applicationFormConfigs);
     db.momoBalances = filterOut(db.momoBalances);
     db.businessLoans = filterOut(db.businessLoans);
+    if (db.assets) db.assets = filterOut(db.assets);
     if (db.emailNotifications) db.emailNotifications = filterOut(db.emailNotifications);
 
     appendAudit(
@@ -10212,6 +10223,7 @@ async function startServer() {
     'inquiries',
     'momoBalances',
     'businessLoans',
+    'assets',
     'auditLogs',
     'emailNotifications',
     'users',
@@ -10304,6 +10316,9 @@ async function startServer() {
     messages: 'inquiries',
     business_loans: 'businessLoans',
     loans: 'businessLoans',
+    assets: 'assets',
+    fixed_assets: 'assets',
+    fixedassets: 'assets',
     businesses: 'businesses',
     branches: 'branches',
     departments: 'departments',
@@ -10677,13 +10692,14 @@ async function startServer() {
       db.suppliers = [];
       db.items = [];
       db.stockItems = [];
+      db.assets = [];
       db.employees = [];
       db.payItems = [];
       db.vacancies = [];
       db.apprenticeshipProgrammes = [];
       db.boardMembers = [];
       db.savingsBankByBusiness = {};
-      cleared.push('Customers, Suppliers, Products & Services, Stock Items, Employees, Pay Items & Vacancies');
+      cleared.push('Customers, Suppliers, Products & Services, Stock Items, Fixed Assets, Employees, Pay Items & Vacancies');
 
       if (zeroAccountBalances !== false) {
         for (const ma of db.moneyAccounts) ma.balance = 0;
@@ -12569,6 +12585,535 @@ async function startServer() {
     res.json(loan);
   });
 
+  const VALID_ASSET_CATEGORIES: readonly FixedAssetCategory[] = [
+    'machinery_equipment',
+    'computers_it',
+    'office_electronics',
+    'vehicles',
+    'furniture_fixtures',
+    'tools_instruments',
+    'buildings_land',
+    'other',
+  ];
+  const VALID_DEPR_METHODS: readonly AssetDepreciationMethod[] = [
+    'straight_line',
+    'declining_balance',
+    'none',
+  ];
+  const VALID_ASSET_CONDITIONS: readonly AssetCondition[] = [
+    'excellent',
+    'good',
+    'fair',
+    'needs_repair',
+    'retired',
+  ];
+  const VALID_ASSET_STATUSES: readonly AssetStatus[] = [
+    'active',
+    'maintenance',
+    'disposed',
+    'written_off',
+  ];
+
+  app.get('/api/workspace/assets', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const qBizId = String(req.query.businessId || '').trim();
+    const list = db.assets || [];
+    if (qBizId) {
+      if (!assertBusinessAccess(db, req.authUser!, qBizId, res)) return;
+      res.json(list.filter((a) => a.businessId === qBizId));
+      return;
+    }
+    const allowed = getAllowedBusinessIds(db, req.authUser!);
+    res.json(list.filter((a) => allowed.has(a.businessId)));
+  });
+
+  app.post('/api/workspace/assets', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(body.businessId || '').trim();
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+
+    const name = String(body.name || '').trim().slice(0, 160);
+    if (!name) {
+      res.status(400).json({ error: 'Asset name is required.' });
+      return;
+    }
+
+    const category = String(body.category || 'machinery_equipment') as FixedAssetCategory;
+    if (!VALID_ASSET_CATEGORIES.includes(category)) {
+      res.status(400).json({ error: 'Invalid asset category.' });
+      return;
+    }
+
+    const rawCost = Number(body.purchaseCost);
+    if (!Number.isFinite(rawCost) || rawCost < 0) {
+      res.status(400).json({ error: 'Purchase cost must be zero or a positive number.' });
+      return;
+    }
+    const purchaseCost = Math.round(rawCost * 100) / 100;
+
+    const rawSalvage = Number(body.salvageValue ?? 0);
+    if (!Number.isFinite(rawSalvage) || rawSalvage < 0) {
+      res.status(400).json({ error: 'Salvage value cannot be negative.' });
+      return;
+    }
+    const salvageValue = Math.round(rawSalvage * 100) / 100;
+    if (salvageValue > purchaseCost) {
+      res.status(400).json({ error: 'Salvage value cannot exceed the purchase cost.' });
+      return;
+    }
+
+    const rawLife = Number(body.usefulLifeYears ?? 5);
+    if (!Number.isFinite(rawLife) || rawLife < 0 || rawLife > 100) {
+      res.status(400).json({ error: 'Useful life must be between 0 and 100 years.' });
+      return;
+    }
+    const usefulLifeYears = Math.round(rawLife * 10) / 10;
+
+    const depreciationMethod = String(
+      body.depreciationMethod || (usefulLifeYears > 0 ? 'straight_line' : 'none')
+    ) as AssetDepreciationMethod;
+    if (!VALID_DEPR_METHODS.includes(depreciationMethod)) {
+      res.status(400).json({ error: 'Invalid depreciation method.' });
+      return;
+    }
+
+    const condition = String(body.condition || 'good') as AssetCondition;
+    if (!VALID_ASSET_CONDITIONS.includes(condition)) {
+      res.status(400).json({ error: 'Invalid asset condition.' });
+      return;
+    }
+
+    const status = String(body.status || 'active') as AssetStatus;
+    if (!VALID_ASSET_STATUSES.includes(status)) {
+      res.status(400).json({ error: 'Invalid asset status.' });
+      return;
+    }
+
+    let photoDataUrl: string | undefined;
+    if (body.photoDataUrl !== undefined && body.photoDataUrl !== null && body.photoDataUrl !== '') {
+      const sanitized = sanitizeBusinessLogoDataUrl(body.photoDataUrl);
+      if (sanitized === undefined) {
+        res.status(400).json({ error: 'Asset photo must be a valid PNG, JPG, or WebP image under 1.5 MB.' });
+        return;
+      }
+      photoDataUrl = sanitized || undefined;
+    }
+
+    const purchaseDate = String(body.purchaseDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(purchaseDate)) {
+      res.status(400).json({ error: 'Purchase date must be a valid YYYY-MM-DD date.' });
+      return;
+    }
+
+    let moneyAccountId = String(body.moneyAccountId || '').trim();
+    const deductFromAccount = Boolean(body.deductFromAccount);
+    let paymentAccount = moneyAccountId
+      ? db.moneyAccounts.find((m) => m.id === moneyAccountId && m.businessId === businessId)
+      : undefined;
+    if (moneyAccountId && !paymentAccount) {
+      res.status(400).json({ error: 'Selected payment account does not belong to this business.' });
+      return;
+    }
+    if (deductFromAccount && purchaseCost > 0) {
+      if (!paymentAccount) {
+        res.status(400).json({ error: 'Select a Cash, MoMo, or Bank account to deduct the purchase cost from.' });
+        return;
+      }
+      paymentAccount.balance = Math.round((paymentAccount.balance - purchaseCost) * 100) / 100;
+    } else if (!deductFromAccount) {
+      moneyAccountId = '';
+    }
+
+    let custodianEmployeeId = String(body.custodianEmployeeId || '').trim();
+    let custodianName = String(body.custodianName || '').trim().slice(0, 120);
+    if (custodianEmployeeId) {
+      const emp = db.employees.find((e) => e.id === custodianEmployeeId && e.businessId === businessId);
+      if (!emp) {
+        res.status(400).json({ error: 'Selected custodian employee does not belong to this business.' });
+        return;
+      }
+      custodianName = emp.fullName;
+    } else {
+      custodianEmployeeId = '';
+    }
+
+    const branchId = String(body.branchId || '').trim();
+    const branchMatch = branchId
+      ? db.branches.find((b) => b.id === branchId && b.businessId === businessId)
+      : undefined;
+
+    if (!Array.isArray(db.assets)) db.assets = [];
+    const bizAssets = db.assets.filter((a) => a.businessId === businessId);
+    const customTag = String(body.assetTag || '').trim().slice(0, 40);
+    const yearPrefix = purchaseDate.slice(0, 4) || String(new Date().getFullYear());
+    const assetTag =
+      customTag || `AST-${yearPrefix}-${String(bizAssets.length + 1).padStart(4, '0')}`;
+
+    const nowIso = new Date().toISOString();
+    const asset: FixedAsset = {
+      id: `ast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId,
+      assetTag,
+      name,
+      category,
+      description: String(body.description || '').trim().slice(0, 600),
+      serialNumber: String(body.serialNumber || '').trim().slice(0, 100),
+      brandModel: String(body.brandModel || '').trim().slice(0, 120),
+      purchaseDate,
+      purchaseCost,
+      salvageValue,
+      usefulLifeYears,
+      depreciationMethod,
+      location: String(body.location || branchMatch?.name || 'Head Office').trim().slice(0, 140),
+      branchId: branchMatch?.id || undefined,
+      custodianEmployeeId: custodianEmployeeId || undefined,
+      custodianName: custodianName || undefined,
+      supplierVendor: String(body.supplierVendor || '').trim().slice(0, 140),
+      moneyAccountId: moneyAccountId || undefined,
+      warrantyExpiry: body.warrantyExpiry ? String(body.warrantyExpiry).slice(0, 10) : undefined,
+      insurancePolicy: String(body.insurancePolicy || '').trim().slice(0, 120) || undefined,
+      insuranceExpiry: body.insuranceExpiry ? String(body.insuranceExpiry).slice(0, 10) : undefined,
+      nextServiceDate: body.nextServiceDate ? String(body.nextServiceDate).slice(0, 10) : undefined,
+      condition,
+      status,
+      disposalDate: body.disposalDate ? String(body.disposalDate).slice(0, 10) : undefined,
+      disposalAmount: (() => {
+        if (body.disposalAmount === undefined || body.disposalAmount === '' || body.disposalAmount === null) return undefined;
+        const parsed = Number(body.disposalAmount);
+        return Number.isFinite(parsed) ? Math.max(0, Math.round(parsed * 100) / 100) : undefined;
+      })(),
+      disposalNotes: String(body.disposalNotes || '').trim().slice(0, 300) || undefined,
+      photoDataUrl,
+      maintenanceLogs: [],
+      notes: String(body.notes || '').trim().slice(0, 600),
+      createdBy: req.authUser!.fullName,
+      createdAt: nowIso,
+    };
+
+    db.assets.unshift(asset);
+
+    if (Boolean(body.postToLedger) && purchaseCost > 0) {
+      const creditAcc = paymentAccount
+        ? paymentAccount.kind === 'bank'
+          ? '1020 Bank accounts'
+          : paymentAccount.kind === 'momo'
+          ? '1030 Mobile money wallets'
+          : '1000 Cash on hand'
+        : "3000 Owner's capital / stated capital";
+      db.journalEntries.unshift({
+        id: `je-ast-${asset.id}`,
+        businessId,
+        entryNo: `JV-${yearPrefix}-${String(db.journalEntries.length + 1).padStart(4, '0')}`,
+        entryDate: purchaseDate,
+        debitAccount: '1500 Machinery & equipment',
+        creditAccount: creditAcc,
+        amount: purchaseCost,
+        memo: `Fixed asset acquired: ${asset.assetTag} ${asset.name}`,
+        sourceType: 'manual',
+        sourceId: asset.id,
+        recordedBy: req.authUser!.fullName,
+        createdAt: nowIso,
+      });
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'recorded fixed asset',
+      `${asset.assetTag} · ${asset.name}`,
+      `Cost GHS ${purchaseCost.toFixed(2)} (${category})`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'assets' });
+    res.status(201).json(asset);
+  });
+
+  app.patch('/api/workspace/assets/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!Array.isArray(db.assets)) db.assets = [];
+    const asset = db.assets.find((a) => a.id === req.params.id);
+    if (!asset) {
+      res.status(404).json({ error: 'Asset not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, asset.businessId, res)) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+
+    if (body.name !== undefined) {
+      const n = String(body.name || '').trim().slice(0, 160);
+      if (!n) {
+        res.status(400).json({ error: 'Asset name cannot be empty.' });
+        return;
+      }
+      asset.name = n;
+    }
+    if (body.assetTag !== undefined) {
+      const t = String(body.assetTag || '').trim().slice(0, 40);
+      if (t) asset.assetTag = t;
+    }
+    if (body.category !== undefined) {
+      const cat = String(body.category) as FixedAssetCategory;
+      if (!VALID_ASSET_CATEGORIES.includes(cat)) {
+        res.status(400).json({ error: 'Invalid asset category.' });
+        return;
+      }
+      asset.category = cat;
+    }
+    if (body.purchaseCost !== undefined) {
+      const c = Number(body.purchaseCost);
+      if (!Number.isFinite(c) || c < 0) {
+        res.status(400).json({ error: 'Purchase cost must be zero or positive.' });
+        return;
+      }
+      asset.purchaseCost = Math.round(c * 100) / 100;
+    }
+    if (body.salvageValue !== undefined) {
+      const s = Number(body.salvageValue);
+      if (!Number.isFinite(s) || s < 0) {
+        res.status(400).json({ error: 'Salvage value cannot be negative.' });
+        return;
+      }
+      asset.salvageValue = Math.round(s * 100) / 100;
+    }
+    if (asset.salvageValue > asset.purchaseCost) {
+      res.status(400).json({ error: 'Salvage value cannot exceed purchase cost.' });
+      return;
+    }
+    if (body.usefulLifeYears !== undefined) {
+      const y = Number(body.usefulLifeYears);
+      if (!Number.isFinite(y) || y < 0 || y > 100) {
+        res.status(400).json({ error: 'Useful life must be between 0 and 100 years.' });
+        return;
+      }
+      asset.usefulLifeYears = Math.round(y * 10) / 10;
+    }
+    if (body.depreciationMethod !== undefined) {
+      const dm = String(body.depreciationMethod) as AssetDepreciationMethod;
+      if (!VALID_DEPR_METHODS.includes(dm)) {
+        res.status(400).json({ error: 'Invalid depreciation method.' });
+        return;
+      }
+      asset.depreciationMethod = dm;
+    }
+    if (body.condition !== undefined) {
+      const cond = String(body.condition) as AssetCondition;
+      if (!VALID_ASSET_CONDITIONS.includes(cond)) {
+        res.status(400).json({ error: 'Invalid asset condition.' });
+        return;
+      }
+      asset.condition = cond;
+    }
+    if (body.status !== undefined) {
+      const st = String(body.status) as AssetStatus;
+      if (!VALID_ASSET_STATUSES.includes(st)) {
+        res.status(400).json({ error: 'Invalid asset status.' });
+        return;
+      }
+      asset.status = st;
+    }
+    if (body.purchaseDate !== undefined) {
+      const d = String(body.purchaseDate || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+        res.status(400).json({ error: 'Purchase date must be YYYY-MM-DD.' });
+        return;
+      }
+      asset.purchaseDate = d;
+    }
+    if (body.photoDataUrl !== undefined) {
+      const sanitized = sanitizeBusinessLogoDataUrl(body.photoDataUrl);
+      if (sanitized === undefined) {
+        res.status(400).json({ error: 'Asset photo must be a valid PNG, JPG, or WebP image under 1.5 MB.' });
+        return;
+      }
+      asset.photoDataUrl = sanitized || undefined;
+    }
+    if (body.custodianEmployeeId !== undefined) {
+      const cid = String(body.custodianEmployeeId || '').trim();
+      if (cid) {
+        const emp = db.employees.find((e) => e.id === cid && e.businessId === asset.businessId);
+        if (!emp) {
+          res.status(400).json({ error: 'Selected custodian does not belong to this business.' });
+          return;
+        }
+        asset.custodianEmployeeId = emp.id;
+        asset.custodianName = emp.fullName;
+      } else {
+        asset.custodianEmployeeId = undefined;
+        if (body.custodianName !== undefined) {
+          asset.custodianName = String(body.custodianName || '').trim().slice(0, 120) || undefined;
+        }
+      }
+    } else if (body.custodianName !== undefined) {
+      asset.custodianName = String(body.custodianName || '').trim().slice(0, 120) || undefined;
+    }
+
+    if (body.branchId !== undefined) {
+      const bid = String(body.branchId || '').trim();
+      const br = bid ? db.branches.find((b) => b.id === bid && b.businessId === asset.businessId) : undefined;
+      asset.branchId = br?.id;
+    }
+    if (body.description !== undefined) asset.description = String(body.description || '').trim().slice(0, 600);
+    if (body.serialNumber !== undefined) asset.serialNumber = String(body.serialNumber || '').trim().slice(0, 100);
+    if (body.brandModel !== undefined) asset.brandModel = String(body.brandModel || '').trim().slice(0, 120);
+    if (body.location !== undefined) asset.location = String(body.location || '').trim().slice(0, 140) || asset.location;
+    if (body.supplierVendor !== undefined) asset.supplierVendor = String(body.supplierVendor || '').trim().slice(0, 140);
+    if (body.warrantyExpiry !== undefined) asset.warrantyExpiry = body.warrantyExpiry ? String(body.warrantyExpiry).slice(0, 10) : undefined;
+    if (body.insurancePolicy !== undefined) asset.insurancePolicy = String(body.insurancePolicy || '').trim().slice(0, 120) || undefined;
+    if (body.insuranceExpiry !== undefined) asset.insuranceExpiry = body.insuranceExpiry ? String(body.insuranceExpiry).slice(0, 10) : undefined;
+    if (body.nextServiceDate !== undefined) asset.nextServiceDate = body.nextServiceDate ? String(body.nextServiceDate).slice(0, 10) : undefined;
+    if (body.disposalDate !== undefined) asset.disposalDate = body.disposalDate ? String(body.disposalDate).slice(0, 10) : undefined;
+    if (body.disposalAmount !== undefined) {
+      if (body.disposalAmount === '' || body.disposalAmount === null) {
+        asset.disposalAmount = undefined;
+      } else {
+        const parsed = Number(body.disposalAmount);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          res.status(400).json({ error: 'Disposal amount must be zero or positive.' });
+          return;
+        }
+        asset.disposalAmount = Math.round(parsed * 100) / 100;
+      }
+    }
+    if (body.disposalNotes !== undefined) asset.disposalNotes = String(body.disposalNotes || '').trim().slice(0, 300) || undefined;
+    if (body.notes !== undefined) asset.notes = String(body.notes || '').trim().slice(0, 600);
+
+    asset.updatedAt = new Date().toISOString();
+    asset.lastEditedBy = req.authUser!.fullName;
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated fixed asset',
+      `${asset.assetTag} · ${asset.name}`,
+      `Status ${asset.status} · Condition ${asset.condition}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, asset.businessId, 'workspace:updated', { entity: 'assets' });
+    res.json(asset);
+  });
+
+  app.delete('/api/workspace/assets/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!hasUserRolePerm(db, req.authUser!, 'deleteRecords') && req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only CEO or authorized roles can delete fixed assets.' });
+      return;
+    }
+    if (!Array.isArray(db.assets)) db.assets = [];
+    const idx = db.assets.findIndex((a) => a.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Asset not found.' });
+      return;
+    }
+    const asset = db.assets[idx];
+    if (!assertBusinessAccess(db, req.authUser!, asset.businessId, res)) return;
+    db.assets.splice(idx, 1);
+    appendAudit(db, req.authUser!, 'deleted fixed asset', `${asset.assetTag} · ${asset.name}`, `Cost GHS ${asset.purchaseCost}`);
+    saveDb(db);
+    broadcastWorkspaceEvent(db, asset.businessId, 'workspace:updated', { entity: 'assets' });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/workspace/assets/:id/maintenance', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (!Array.isArray(db.assets)) db.assets = [];
+    const asset = db.assets.find((a) => a.id === req.params.id);
+    if (!asset) {
+      res.status(404).json({ error: 'Asset not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, asset.businessId, res)) return;
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const summary = String(body.summary || '').trim().slice(0, 300);
+    if (!summary) {
+      res.status(400).json({ error: 'Maintenance / service summary is required.' });
+      return;
+    }
+    const type = String(body.type || 'routine_service') as AssetMaintenanceLog['type'];
+    if (!['routine_service', 'repair', 'inspection', 'upgrade'].includes(type)) {
+      res.status(400).json({ error: 'Invalid maintenance log type.' });
+      return;
+    }
+    const cost = Math.max(0, Math.round(Number(body.cost || 0) * 100) / 100);
+    if (!Number.isFinite(cost)) {
+      res.status(400).json({ error: 'Invalid maintenance cost.' });
+      return;
+    }
+    const date = String(body.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const vendor = String(body.vendor || '').trim().slice(0, 140);
+    const nextServiceDate = body.nextServiceDate ? String(body.nextServiceDate).slice(0, 10) : undefined;
+    const moneyAccountId = String(body.moneyAccountId || '').trim();
+    const recordExpense = Boolean(body.recordExpense);
+
+    let ma = moneyAccountId
+      ? db.moneyAccounts.find((m) => m.id === moneyAccountId && m.businessId === asset.businessId)
+      : undefined;
+    if (moneyAccountId && !ma) {
+      res.status(400).json({ error: 'Selected payment account does not belong to this business.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const logEntry: AssetMaintenanceLog = {
+      id: `am-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date,
+      type,
+      summary,
+      cost,
+      vendor: vendor || undefined,
+      nextServiceDate,
+      moneyAccountId: ma?.id,
+      recordedBy: req.authUser!.fullName,
+      createdAt: nowIso,
+    };
+
+    if (!Array.isArray(asset.maintenanceLogs)) asset.maintenanceLogs = [];
+    asset.maintenanceLogs.unshift(logEntry);
+    if (nextServiceDate) asset.nextServiceDate = nextServiceDate;
+    if (body.newStatus && VALID_ASSET_STATUSES.includes(String(body.newStatus) as AssetStatus)) {
+      asset.status = String(body.newStatus) as AssetStatus;
+    }
+    if (body.newCondition && VALID_ASSET_CONDITIONS.includes(String(body.newCondition) as AssetCondition)) {
+      asset.condition = String(body.newCondition) as AssetCondition;
+    }
+    asset.updatedAt = nowIso;
+    asset.lastEditedBy = req.authUser!.fullName;
+
+    if (recordExpense && cost > 0) {
+      if (!ma) {
+        ma = db.moneyAccounts.find((m) => m.businessId === asset.businessId);
+      }
+      if (ma) {
+        ma.balance = Math.round((ma.balance - cost) * 100) / 100;
+      }
+      db.expenses.unshift({
+        id: `exp-ast-${Date.now()}`,
+        businessId: asset.businessId,
+        date,
+        category: 'Machine maintenance & repairs',
+        description: `${asset.assetTag} (${asset.name}): ${summary}`,
+        amount: cost,
+        accountCode: '6300',
+        moneyAccountId: ma?.id || '',
+        vendor: vendor || 'Asset Service Vendor',
+        source: 'manual',
+        createdAt: nowIso,
+      });
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'logged asset maintenance',
+      `${asset.assetTag} · ${asset.name}`,
+      `${type.replace(/_/g, ' ')}: ${summary}${cost > 0 ? ` · GHS ${cost.toFixed(2)}` : ''}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, asset.businessId, 'workspace:updated', { entity: 'assets' });
+    res.status(201).json(asset);
+  });
+
   app.get('/api/workspace/backup', requireAuth, (req: AuthedRequest, res) => {
     if (req.authUser!.role !== 'ceo') {
       res.status(403).json({ error: 'Only CEO / Administrator can export full workspace backups.' });
@@ -12787,6 +13332,7 @@ async function startServer() {
       { code: '1100', name: 'Accounts receivable (debtors)', type: 'asset', description: 'Unpaid invoice balances owed by customers.' },
       { code: '1200', name: 'Inventory & raw materials', type: 'asset', description: 'Value of stock, Flexy/SAV rolls, inks, paper, and resale items on hand.' },
       { code: '1500', name: 'Machinery & equipment', type: 'asset', description: 'Long-term printing machines, computers, and operational equipment.' },
+      { code: '1590', name: 'Accumulated depreciation', type: 'asset', description: 'Cumulative wear and depreciation charged against fixed assets.' },
       { code: '2000', name: 'Accounts payable (suppliers)', type: 'liability', description: 'Short-term amounts owed to vendors and material suppliers.' },
       { code: '2100', name: 'Business loans payable', type: 'liability', description: 'Outstanding principal on bank or rural bank loan facilities.' },
       { code: '2200', name: 'VAT / NHIL / GETFund payable', type: 'liability', description: 'GRA indirect taxes collected on taxable sales awaiting remittance.' },
@@ -12804,6 +13350,7 @@ async function startServer() {
       { code: '6300', name: 'Machine maintenance & repairs', type: 'expense', description: 'Servicing, spare parts, printhead care, and technical repairs.' },
       { code: '6400', name: 'Transport & delivery', type: 'expense', description: 'Dispatch riders, courier charges, and material haulage costs.' },
       { code: '6500', name: 'Administrative overheads', type: 'expense', description: 'Stationery, software, phone airtime, SMS credits, and bank fees.' },
+      { code: '6600', name: 'Asset depreciation expense', type: 'expense', description: 'Periodic depreciation allocated for fixed assets over their useful life.' },
     ];
     const existingCodes = new Set(db.ledgerAccounts.filter((a) => a.businessId === businessId).map((a) => a.code));
     let addedCount = 0;
@@ -12887,7 +13434,7 @@ async function startServer() {
 
     for (const exp of db.expenses.filter((e) => e.businessId === businessId && e.amount > 0)) {
       if (postedKeys.has(`expense:${exp.id}`)) continue;
-      const ma = db.moneyAccounts.find((m) => m.id === exp.moneyAccountId);
+      const ma = db.moneyAccounts.find((m) => m.id === exp.moneyAccountId && m.businessId === businessId);
       const cr =
         ma?.kind === 'bank'
           ? '1020 Bank accounts'
