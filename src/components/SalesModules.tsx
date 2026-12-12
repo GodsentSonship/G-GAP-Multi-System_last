@@ -7017,13 +7017,13 @@ export function DebtorsPage() {
     const latest = group.latestRow;
     const payLink = `${payOrigin}/pay/${encodeURIComponent(latest.inv.id)}`;
     if (group.rows.length === 1) {
-      return `${group.customerName}, friendly reminder from ${bizName}: you have a balance of ${formatMoney(group.totalOwed, currency)} on invoice ${latest.inv.invoiceNumber}. Please pay here: ${payLink}`;
+      return `${group.customerName}, friendly reminder from ${bizName}: your total debt is ${formatMoney(group.totalOwed, currency)} for unpaid invoice ${latest.inv.invoiceNumber}. View & pay here: ${payLink}`;
     }
     const nums = group.rows.map((r) => r.inv.invoiceNumber);
     const invList =
-      nums.length > 4 ? `${nums.slice(0, 4).join(', ')} +${nums.length - 4} more` : nums.join(', ');
+      nums.length > 6 ? `${nums.slice(0, 6).join(', ')} +${nums.length - 6} more` : nums.join(', ');
     const oldDebt = Math.round(Math.max(0, group.totalOwed - latest.dueAmt) * 100) / 100;
-    return `${group.customerName}, friendly reminder from ${bizName}: you have ${group.rows.length} unpaid invoices (${invList}) totaling ${formatMoney(group.totalOwed, currency)} (old debt: ${formatMoney(oldDebt, currency)}, new ${latest.inv.invoiceNumber}: ${formatMoney(latest.dueAmt, currency)}). Kindly pay both your old and new balances. Pay here: ${payLink}`;
+    return `${group.customerName}, friendly reminder from ${bizName}: your total debt is ${formatMoney(group.totalOwed, currency)} across ${group.rows.length} unpaid invoices (${invList}; old debt: ${formatMoney(oldDebt, currency)}, new ${latest.inv.invoiceNumber}: ${formatMoney(latest.dueAmt, currency)}). View all unpaid invoices & pay here: ${payLink}`;
   }
 
   async function sendGroupSmsReminder(group: (typeof groupedDebtors)[number], phone: string) {
@@ -7539,6 +7539,19 @@ export function DebtorsPage() {
                             WhatsApp
                           </a>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const link = `${payOrigin}/pay/${encodeURIComponent(group.latestRow.inv.id)}`;
+                            void navigator.clipboard?.writeText(link);
+                            toast(
+                              `Debtor link copied (${formatMoney(group.totalOwed, currency)} across ${group.rows.length} invoice${group.rows.length === 1 ? '' : 's'}).`
+                            );
+                          }}
+                          className="font-medium text-primary hover:underline cursor-pointer"
+                        >
+                          Copy Link
+                        </button>
                         <button
                           type="button"
                           onClick={() => navigate(`/sales/statements?customer=${encodeURIComponent(group.customerId)}`)}

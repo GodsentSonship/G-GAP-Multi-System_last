@@ -2908,6 +2908,7 @@ async function startServer() {
       notes: string;
       source?: string;
       req?: Request;
+      suppressSms?: boolean;
     }
   ) {
     const biz = db.businesses.find((b) => b.id === inv.businessId);
@@ -2972,7 +2973,8 @@ async function startServer() {
     const receiptDownloadUrl = `${baseUrl}/receipt/${payment.id}?download=1`;
     const reviewUrl = `${baseUrl}/review/${inv.reviewToken}`;
     const smsReady = Boolean(
-      biz?.smsSettings?.enabled &&
+      !opts.suppressSms &&
+        biz?.smsSettings?.enabled &&
         biz.smsSettings.sendPaymentReceiptAlert !== false &&
         biz.smsSettings.apiKey &&
         cust?.phone
@@ -3026,6 +3028,195 @@ async function startServer() {
     return { payment, receiptUrl, receiptDownloadUrl, reviewUrl, smsSent: smsReady };
   }
 
+  function getPublicCustomerDebtSummary(
+    db: DatabaseState,
+    inv: Invoice
+  ) {
+    const invBalance = Math.max(
+      0,
+      Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100
+    );
+    const cust =
+      inv.customerId && inv.customerId !== 'walk-in'
+        ? db.customers.find((c) => c.id === inv.customerId && c.businessId === inv.businessId)
+        : undefined;
+    const matchingUnpaid = (db.invoices || [])
+      .filter((other) => {
+        if (other.businessId !== inv.businessId) return false;
+        if (other.status === 'draft') return false;
+        const rem = Math.round((Number(other.total || 0) - Number(other.paidAmount || 0)) * 100) / 100;
+        if (rem <= 0.01) return false;
+        if (cust) return other.customerId === cust.id;
+        if (inv.customerId && inv.customerId !== 'walk-in') return other.customerId === inv.customerId;
+        return other.id === inv.id;
+      })
+      .sort((a, b) =>
+        `${a.issueDate || ''}|${a.invoiceNumber}`.localeCompare(
+          `${b.issueDate || ''}|${b.invoiceNumber}`
+        )
+      );
+
+    const unpaidInvoices = matchingUnpaid.map((other) => {
+      const total = Math.round(Number(other.total || 0) * 100) / 100;
+      const paidAmount = Math.round(Number(other.paidAmount || 0) * 100) / 100;
+      const balanceOwed = Math.max(0, Math.round((total - paidAmount) * 100) / 100);
+      return {
+        id: other.id,
+        invoiceNumber: other.invoiceNumber,
+        issueDate: other.issueDate,
+        dueDate: other.dueDate,
+        subject:
+          other.subject ||
+          (other.isOpeningBalance
+            ? `Migrated balance (${other.sourceSystem || 'Old System'})`
+            : other.lines?.[0]?.description || ''),
+        total,
+        paidAmount,
+        balanceOwed,
+        status: other.status,
+        isCurrent: other.id === inv.id,
+        isOpeningBalance: Boolean(other.isOpeningBalance),
+      };
+    });
+
+    const totalCustomerDebt =
+      Math.round(unpaidInvoices.reduce((s, item) => s + item.balanceOwed, 0) * 100) / 100;
+
+    return { invBalance, totalCustomerDebt, unpaidInvoices, matchingUnpaid };
+  }
+
+  function applyPublicMultiInvoiceSettlement(
+    db: DatabaseState,
+    primaryInv: Invoice,
+    opts: {
+      baseAmount: number;
+      serviceCharge: number;
+      method: 'mobile_money' | 'bank_transfer' | 'card';
+      reference: string;
+      payerName?: string;
+      notes: string;
+      source?: string;
+      targetInvoiceIds?: string[];
+      req?: Request;
+    }
+  ) {
+    const biz = db.businesses.find((b) => b.id === primaryInv.businessId);
+    const baseUrl = getPaymentBaseUrl(biz, opts.req);
+    const existingBatch = db.payments.filter(
+      (p) =>
+        p.businessId === primaryInv.businessId &&
+        opts.reference &&
+        (p.reference === opts.reference || p.reference.startsWith(`${opts.reference}:`))
+    );
+    if (existingBatch.length > 0) {
+      const first = existingBatch[0];
+      const revTok = primaryInv.reviewToken || `rev-${primaryInv.invoiceNumber.toLowerCase()}`;
+      return {
+        payment: first,
+        settledInvoices: existingBatch.map((p) => {
+          const matchedInv = db.invoices.find((i) => i.id === p.invoiceId);
+          return {
+            invoiceNumber: p.invoiceNumber,
+            amountPaid: p.amount,
+            remaining: matchedInv
+              ? Math.max(0, Math.round((matchedInv.total - matchedInv.paidAmount) * 100) / 100)
+              : 0,
+          };
+        }),
+        receiptUrl: `${baseUrl}/receipt/${first.id}`,
+        receiptDownloadUrl: `${baseUrl}/receipt/${first.id}?download=1`,
+        reviewUrl: `${baseUrl}/review/${revTok}`,
+        smsSent: false,
+      };
+    }
+
+    const { matchingUnpaid } = getPublicCustomerDebtSummary(db, primaryInv);
+    const idOrder = new Map<string, number>(
+      (opts.targetInvoiceIds || []).map((id, idx) => [id, idx])
+    );
+    const orderedTargets = [...matchingUnpaid].sort((a, b) => {
+      const oa = idOrder.has(a.id) ? idOrder.get(a.id)! : 9999;
+      const ob = idOrder.has(b.id) ? idOrder.get(b.id)! : 9999;
+      if (oa !== ob) return oa - ob;
+      return `${a.issueDate || ''}|${a.invoiceNumber}`.localeCompare(
+        `${b.issueDate || ''}|${b.invoiceNumber}`
+      );
+    });
+
+    let remainingToAllocate = Math.max(0, Math.round(opts.baseAmount * 100) / 100);
+    const settledInvoices: Array<{ invoiceNumber: string; amountPaid: number; remaining: number }> = [];
+    let primarySettled: ReturnType<typeof applyPublicInvoiceSettlement> | null = null;
+
+    for (const targetInv of orderedTargets) {
+      if (remainingToAllocate <= 0.005) break;
+      const owed = Math.max(
+        0,
+        Math.round((Number(targetInv.total || 0) - Number(targetInv.paidAmount || 0)) * 100) / 100
+      );
+      if (owed <= 0) continue;
+      const alloc = Math.min(owed, remainingToAllocate);
+      if (alloc <= 0) continue;
+
+      const isFirst = primarySettled === null;
+      const res = applyPublicInvoiceSettlement(db, targetInv, {
+        baseAmount: alloc,
+        serviceCharge: isFirst ? opts.serviceCharge : 0,
+        method: opts.method,
+        reference: isFirst ? opts.reference : `${opts.reference}:${targetInv.id}`,
+        payerName: opts.payerName,
+        notes: `${opts.notes} (Consolidated debt payment)`,
+        source: opts.source,
+        req: opts.req,
+        suppressSms: orderedTargets.length > 1,
+      });
+      if (!primarySettled) primarySettled = res;
+      settledInvoices.push({
+        invoiceNumber: targetInv.invoiceNumber,
+        amountPaid: alloc,
+        remaining: Math.max(0, Math.round((targetInv.total - targetInv.paidAmount) * 100) / 100),
+      });
+      remainingToAllocate = Math.round((remainingToAllocate - alloc) * 100) / 100;
+    }
+
+    if (!primarySettled) {
+      primarySettled = applyPublicInvoiceSettlement(db, primaryInv, {
+        baseAmount: opts.baseAmount,
+        serviceCharge: opts.serviceCharge,
+        method: opts.method,
+        reference: opts.reference,
+        payerName: opts.payerName,
+        notes: opts.notes,
+        source: opts.source,
+        req: opts.req,
+      });
+    } else if (orderedTargets.length > 1) {
+      const cust = db.customers.find((c) => c.id === primaryInv.customerId);
+      const smsReady = Boolean(
+        biz?.smsSettings?.enabled &&
+          biz.smsSettings.sendPaymentReceiptAlert !== false &&
+          biz.smsSettings.apiKey &&
+          cust?.phone
+      );
+      if (smsReady && biz && cust?.phone) {
+        const { totalCustomerDebt } = getPublicCustomerDebtSummary(db, primaryInv);
+        const totalPaidNow = settledInvoices.reduce((s, r) => s + r.amountPaid, 0);
+        const invList = settledInvoices.map((r) => r.invoiceNumber).join(', ');
+        const statusText =
+          totalCustomerDebt <= 0.01
+            ? 'All invoices paid in full'
+            : `Remaining debt: ${biz.currency} ${totalCustomerDebt.toFixed(2)}`;
+        const custName = String(cust.name || primaryInv.customerName || 'Customer').trim();
+        const smsBody = `${custName}, thank you for paying ${biz.currency} ${totalPaidNow.toFixed(2)} toward ${invList} at ${biz.name}. ${statusText}. Receipt: ${primarySettled.receiptDownloadUrl}`;
+        void sendSmsViaGateway(biz, cust.phone, smsBody);
+      }
+    }
+
+    return {
+      ...primarySettled,
+      settledInvoices,
+    };
+  }
+
   app.get('/api/public/invoice/:id', (req, res) => {
     const db = getDb();
     const inv = db.invoices.find(
@@ -3039,12 +3230,15 @@ async function startServer() {
     const payments = db.payments.filter((p) => p.invoiceId === inv.id);
     const acceptPaymentLinks = biz?.paymentSettings?.acceptPaymentLinks !== false;
     const paystackReady = isPaystackReady(biz);
+    const { totalCustomerDebt, unpaidInvoices } = getPublicCustomerDebtSummary(db, inv);
     res.json({
       invoice: inv,
       business: biz ? sanitizeBusinessForClient(biz) : undefined,
       payments,
       acceptPaymentLinks,
       paystackReady,
+      totalCustomerDebt,
+      unpaidInvoices,
     });
   });
 
@@ -3086,9 +3280,11 @@ async function startServer() {
       });
       return;
     }
-    const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
-    const requested = req.body?.amount !== undefined && req.body?.amount !== '' ? Number(req.body.amount) : balance;
-    const baseAmount = Math.min(balance, Math.max(0, Number.isFinite(requested) ? requested : balance));
+    const { invBalance, totalCustomerDebt, matchingUnpaid } = getPublicCustomerDebtSummary(db, inv);
+    const payAllUnpaid = Boolean(req.body?.payAllUnpaid) && matchingUnpaid.length > 0;
+    const maxPayable = payAllUnpaid ? totalCustomerDebt : invBalance;
+    const requested = req.body?.amount !== undefined && req.body?.amount !== '' ? Number(req.body.amount) : maxPayable;
+    const baseAmount = Math.min(maxPayable, Math.max(0, Number.isFinite(requested) ? requested : maxPayable));
     if (baseAmount <= 0) {
       res.status(400).json({ error: 'Invoice balance is already settled.' });
       return;
@@ -3134,6 +3330,8 @@ async function startServer() {
             businessId: biz.id,
             baseAmount,
             serviceCharge,
+            payAllUnpaid,
+            targetInvoiceIds: payAllUnpaid ? matchingUnpaid.map((m) => m.id) : [inv.id],
           },
         }),
         signal: AbortSignal.timeout(12000),
@@ -3183,14 +3381,32 @@ async function startServer() {
       res.status(400).json({ error: 'Paystack secret key is not configured.' });
       return;
     }
-      const existing = db.payments.find((p) => p.invoiceId === inv.id && p.reference === reference);
-      if (existing) {
+      const existingBatch = db.payments.filter(
+        (p) =>
+          p.businessId === inv.businessId &&
+          (p.reference === reference || p.reference.startsWith(`${reference}:`))
+      );
+      if (existingBatch.length > 0) {
+        const existing = existingBatch[0];
         const baseUrl = getPaymentBaseUrl(biz, req);
         const revTok = inv.reviewToken || `rev-${inv.invoiceNumber.toLowerCase()}`;
         res.json({
           payment: existing,
           invoice: inv,
           verified: true,
+          settledInvoices:
+            existingBatch.length > 1
+              ? existingBatch.map((p) => {
+                  const matchedInv = db.invoices.find((i) => i.id === p.invoiceId);
+                  return {
+                    invoiceNumber: p.invoiceNumber,
+                    amountPaid: p.amount,
+                    remaining: matchedInv
+                      ? Math.max(0, Math.round((matchedInv.total - matchedInv.paidAmount) * 100) / 100)
+                      : 0,
+                  };
+                })
+              : undefined,
           receiptUrl: `${baseUrl}/receipt/${existing.id}`,
           receiptDownloadUrl: `${baseUrl}/receipt/${existing.id}?download=1`,
           reviewUrl: `${baseUrl}/review/${revTok}`,
@@ -3212,7 +3428,12 @@ async function startServer() {
             status?: string;
             amount?: number;
             channel?: string;
-            metadata?: { baseAmount?: number; serviceCharge?: number };
+            metadata?: {
+              baseAmount?: number;
+              serviceCharge?: number;
+              payAllUnpaid?: boolean;
+              targetInvoiceIds?: string[];
+            };
           };
         };
         if (!resp.ok || !json.status || json.data?.status !== 'success') {
@@ -3221,29 +3442,61 @@ async function startServer() {
           });
           return;
         }
-        const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
-        const metaBase = Number(json.data.metadata?.baseAmount || 0);
+        const meta = json.data.metadata || {};
+        const metaBase = Number(meta.baseAmount || 0);
         const paidGhs = Number(json.data.amount || 0) / 100;
-        const baseAmount = metaBase > 0 ? Math.min(balance, metaBase) : Math.min(balance, paidGhs);
-        const serviceCharge = Number(json.data.metadata?.serviceCharge || 0);
-        const settled = applyPublicInvoiceSettlement(db, inv, {
-          baseAmount,
-          serviceCharge,
-          method: json.data.channel === 'card' ? 'card' : 'mobile_money',
-          reference,
-          notes: `Paystack verified payment (${json.data.channel || 'momo'})`,
-          source: 'paystack',
-          req,
-        });
-        res.json({
-          payment: settled.payment,
-          invoice: inv,
-          verified: true,
-          receiptUrl: settled.receiptUrl,
-          receiptDownloadUrl: settled.receiptDownloadUrl,
-          reviewUrl: settled.reviewUrl,
-          smsSent: settled.smsSent,
-        });
+        const serviceCharge = Number(meta.serviceCharge || 0);
+        const isMulti =
+          Boolean(meta.payAllUnpaid) ||
+          (Array.isArray(meta.targetInvoiceIds) && meta.targetInvoiceIds.length > 1) ||
+          Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100) <= 0.01;
+
+        if (isMulti) {
+          const { totalCustomerDebt } = getPublicCustomerDebtSummary(db, inv);
+          const baseAmount =
+            metaBase > 0 ? Math.min(totalCustomerDebt, metaBase) : Math.min(totalCustomerDebt, paidGhs);
+          const settled = applyPublicMultiInvoiceSettlement(db, inv, {
+            baseAmount,
+            serviceCharge,
+            method: json.data.channel === 'card' ? 'card' : 'mobile_money',
+            reference,
+            notes: `Paystack verified payment (${json.data.channel || 'momo'})`,
+            source: 'paystack',
+            targetInvoiceIds: Array.isArray(meta.targetInvoiceIds) ? meta.targetInvoiceIds : undefined,
+            req,
+          });
+          res.json({
+            payment: settled.payment,
+            invoice: inv,
+            verified: true,
+            settledInvoices: settled.settledInvoices,
+            receiptUrl: settled.receiptUrl,
+            receiptDownloadUrl: settled.receiptDownloadUrl,
+            reviewUrl: settled.reviewUrl,
+            smsSent: settled.smsSent,
+          });
+        } else {
+          const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
+          const baseAmount = metaBase > 0 ? Math.min(balance, metaBase) : Math.min(balance, paidGhs);
+          const settled = applyPublicInvoiceSettlement(db, inv, {
+            baseAmount,
+            serviceCharge,
+            method: json.data.channel === 'card' ? 'card' : 'mobile_money',
+            reference,
+            notes: `Paystack verified payment (${json.data.channel || 'momo'})`,
+            source: 'paystack',
+            req,
+          });
+          res.json({
+            payment: settled.payment,
+            invoice: inv,
+            verified: true,
+            receiptUrl: settled.receiptUrl,
+            receiptDownloadUrl: settled.receiptDownloadUrl,
+            reviewUrl: settled.reviewUrl,
+            smsSent: settled.smsSent,
+          });
+        }
       } catch (err) {
         res.status(502).json({ error: `Paystack verification error: ${(err as Error).message}` });
       }
@@ -3269,6 +3522,8 @@ async function startServer() {
           businessId?: string;
           baseAmount?: number;
           serviceCharge?: number;
+          payAllUnpaid?: boolean;
+          targetInvoiceIds?: string[];
         };
       };
     };
@@ -3299,21 +3554,44 @@ async function startServer() {
     }
 
     if (payload.event === 'charge.success' && inv && payload.data?.reference) {
-      const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
-      if (balance > 0) {
-        const metaBase = Number(meta?.baseAmount || 0);
-        const paidGhs = Number(payload.data.amount || 0) / 100;
-        const baseAmount = metaBase > 0 ? Math.min(balance, metaBase) : Math.min(balance, paidGhs);
-        const serviceCharge = Number(meta?.serviceCharge || 0);
-        applyPublicInvoiceSettlement(db, inv, {
-          baseAmount,
-          serviceCharge,
-          method: payload.data.channel === 'card' ? 'card' : 'mobile_money',
-          reference: payload.data.reference,
-          notes: `Paystack webhook (${payload.data.channel || 'momo'})`,
-          source: 'paystack_webhook',
-          req,
-        });
+      const isMulti =
+        Boolean(meta?.payAllUnpaid) ||
+        (Array.isArray(meta?.targetInvoiceIds) && meta.targetInvoiceIds.length > 1) ||
+        Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100) <= 0.01;
+      const metaBase = Number(meta?.baseAmount || 0);
+      const paidGhs = Number(payload.data.amount || 0) / 100;
+      const serviceCharge = Number(meta?.serviceCharge || 0);
+
+      if (isMulti) {
+        const { totalCustomerDebt } = getPublicCustomerDebtSummary(db, inv);
+        if (totalCustomerDebt > 0) {
+          const baseAmount =
+            metaBase > 0 ? Math.min(totalCustomerDebt, metaBase) : Math.min(totalCustomerDebt, paidGhs);
+          applyPublicMultiInvoiceSettlement(db, inv, {
+            baseAmount,
+            serviceCharge,
+            method: payload.data.channel === 'card' ? 'card' : 'mobile_money',
+            reference: payload.data.reference,
+            notes: `Paystack webhook (${payload.data.channel || 'momo'})`,
+            source: 'paystack_webhook',
+            targetInvoiceIds: Array.isArray(meta?.targetInvoiceIds) ? meta.targetInvoiceIds : undefined,
+            req,
+          });
+        }
+      } else {
+        const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
+        if (balance > 0) {
+          const baseAmount = metaBase > 0 ? Math.min(balance, metaBase) : Math.min(balance, paidGhs);
+          applyPublicInvoiceSettlement(db, inv, {
+            baseAmount,
+            serviceCharge,
+            method: payload.data.channel === 'card' ? 'card' : 'mobile_money',
+            reference: payload.data.reference,
+            notes: `Paystack webhook (${payload.data.channel || 'momo'})`,
+            source: 'paystack_webhook',
+            req,
+          });
+        }
       }
     }
 
@@ -15389,12 +15667,12 @@ async function dispatchDailyDebtorSmsForBusiness(
 
     let message: string;
     if (custInvs.length === 1) {
-      message = `${custName}, friendly reminder from ${biz.name}: you have a balance of ${biz.currency} ${totalOwed.toFixed(2)} on invoice ${latestInv.invoiceNumber}. Please pay here: ${payLink}`;
+      message = `${custName}, friendly reminder from ${biz.name}: your total debt is ${biz.currency} ${totalOwed.toFixed(2)} for unpaid invoice ${latestInv.invoiceNumber}. View & pay here: ${payLink}`;
     } else {
       const nums = sortedByDate.map((i) => i.invoiceNumber);
       const invList =
-        nums.length > 4 ? `${nums.slice(0, 4).join(', ')} +${nums.length - 4} more` : nums.join(', ');
-      message = `${custName}, friendly reminder from ${biz.name}: you have ${custInvs.length} unpaid invoices (${invList}) totaling ${biz.currency} ${totalOwed.toFixed(2)} (old debt: ${biz.currency} ${oldDue.toFixed(2)}, new ${latestInv.invoiceNumber}: ${biz.currency} ${latestDue.toFixed(2)}). Kindly pay both your old and new balances. Pay here: ${payLink}`;
+        nums.length > 6 ? `${nums.slice(0, 6).join(', ')} +${nums.length - 6} more` : nums.join(', ');
+      message = `${custName}, friendly reminder from ${biz.name}: your total debt is ${biz.currency} ${totalOwed.toFixed(2)} across ${custInvs.length} unpaid invoices (${invList}; old debt: ${biz.currency} ${oldDue.toFixed(2)}, new ${latestInv.invoiceNumber}: ${biz.currency} ${latestDue.toFixed(2)}). View all unpaid invoices & pay here: ${payLink}`;
     }
 
     const result = await sendSmsViaGateway(biz, phone, message);

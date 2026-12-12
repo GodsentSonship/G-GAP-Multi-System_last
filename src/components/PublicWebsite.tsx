@@ -34,7 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { api } from '../lib/api';
+import { api, type PublicUnpaidInvoiceSummary } from '../lib/api';
 import { INDUSTRY_LABELS, formatDate, formatMoney, whatsappUrl } from '../lib/format';
 import {
   WEBSITE_PRESET_IMAGES,
@@ -3622,14 +3622,17 @@ export function SetupHelpPage() {
 }
 
 export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
-  const { user, navigate, toast } = useApp();
+  const { navigate, toast } = useApp();
   const [data, setData] = useState<{
     invoice: Invoice;
     business: Business;
     paystackReady?: boolean;
     acceptPaymentLinks?: boolean;
+    totalCustomerDebt?: number;
+    unpaidInvoices?: PublicUnpaidInvoiceSummary[];
   } | null>(null);
   const [err, setErr] = useState('');
+  const [payScope, setPayScope] = useState<'all' | 'single'>('all');
   const [payAmount, setPayAmount] = useState('');
   const [payerEmail, setPayerEmail] = useState('');
   const [payingPaystack, setPayingPaystack] = useState(false);
@@ -3641,11 +3644,20 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
   const fromQrToken = searchParams.get('qrToken') || '';
 
   useEffect(() => {
+    setErr('');
     api
       .getPublicInvoice(invoiceId)
       .then((res) => {
         setData(res);
-        setPayAmount(String(Math.max(0, res.invoice.total - res.invoice.paidAmount)));
+        const invBal = Math.max(
+          0,
+          Math.round((Number(res.invoice.total || 0) - Number(res.invoice.paidAmount || 0)) * 100) / 100
+        );
+        const unpaid = res.unpaidInvoices || [];
+        const totDebt = Math.round((res.totalCustomerDebt ?? invBal) * 100) / 100;
+        const defaultToAll = unpaid.length > 1 || (invBal <= 0 && totDebt > 0.01);
+        setPayScope(defaultToAll ? 'all' : 'single');
+        setPayAmount(String(defaultToAll ? totDebt : invBal));
       })
       .catch((e) => setErr((e as Error).message));
   }, [invoiceId]);
@@ -3659,7 +3671,13 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
       api
         .verifyPublicPaystack(data.invoice.id, ref)
         .then((res) => {
-          toast(`Paystack payment ${res.payment.receiptNumber} confirmed! Invoice marked Paid.`);
+          if (res.settledInvoices && res.settledInvoices.length > 1) {
+            toast(
+              `Paystack payment ${res.payment.receiptNumber} confirmed across ${res.settledInvoices.length} invoices!`
+            );
+          } else {
+            toast(`Paystack payment ${res.payment.receiptNumber} confirmed! Invoice marked Paid.`);
+          }
           const qrSuffix = fromQrToken ? `&qrToken=${encodeURIComponent(fromQrToken)}` : '';
           navigate(`/receipt/${res.payment.id}?confirmed=1${qrSuffix}`);
         })
@@ -3667,6 +3685,21 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
         .finally(() => setVerifyingPaystack(false));
     }
   }, [data?.invoice?.id, fromQrToken]);
+
+  const balance = data
+    ? Math.max(0, Math.round((Number(data.invoice.total || 0) - Number(data.invoice.paidAmount || 0)) * 100) / 100)
+    : 0;
+  const unpaidList = data?.unpaidInvoices || [];
+  const totalCustomerDebt = data
+    ? Math.round((data.totalCustomerDebt ?? balance) * 100) / 100
+    : 0;
+  const effectiveScope: 'all' | 'single' =
+    balance <= 0 && totalCustomerDebt > 0.01
+      ? 'all'
+      : unpaidList.length > 1
+        ? payScope
+        : 'single';
+  const maxPayable = effectiveScope === 'all' ? totalCustomerDebt : balance;
 
   async function startPaystackCheckout(e?: React.FormEvent) {
     if (e) e.preventDefault();
@@ -3676,8 +3709,9 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
     try {
       const qrSuffix = fromQrToken ? `&qrToken=${encodeURIComponent(fromQrToken)}` : '';
       const init = await api.initPublicPaystack(data.invoice.id, {
-        amount: Number(payAmount || balance),
+        amount: Number(payAmount || maxPayable),
         email: payerEmail.trim() || undefined,
+        payAllUnpaid: effectiveScope === 'all' && unpaidList.length > 0,
         callbackUrl: `${window.location.origin}/pay/${data.invoice.id}?verify=1${qrSuffix}`,
       });
       if (!init.authorizationUrl || !/^https:\/\//i.test(init.authorizationUrl)) {
@@ -3701,28 +3735,28 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
     }
   }
 
-  const balance = data ? Math.max(0, data.invoice.total - data.invoice.paidAmount) : 0;
-  const baseInput = Math.min(balance, Math.max(0, Number(payAmount || 0)));
+  const baseInput = Math.min(maxPayable, Math.max(0, Number(payAmount || 0)));
   const pct = Math.max(0, Number(data?.business?.paymentSettings?.serviceChargePercent || 0));
   const fixed = Math.max(0, Number(data?.business?.paymentSettings?.serviceChargeFixed || 0));
   const serviceCharge = baseInput > 0 ? Math.round(((baseInput * pct) / 100 + fixed) * 100) / 100 : 0;
   const totalPayable = Math.round((baseInput + serviceCharge) * 100) / 100;
   const ps = data?.business?.paymentSettings;
   const linksAccepted = data?.acceptPaymentLinks !== false && ps?.acceptPaymentLinks !== false;
+  const currency = data?.business?.currency || 'GHS';
 
   return (
     <PublicLayout>
-      <div className="mx-auto max-w-2xl px-6 py-10 space-y-4">
+      <div className="mx-auto max-w-3xl px-4 sm:px-6 py-10 space-y-4">
         {err ? (
           <div className="rounded-lg border border-border bg-card p-6 text-center space-y-3">
             <p className="text-sm text-destructive">{err}</p>
           </div>
         ) : !data || verifyingPaystack ? (
           <div className="rounded-lg border border-border bg-card p-6 text-center text-sm text-muted-foreground">
-            {verifyingPaystack ? 'Verifying Paystack payment...' : 'Loading invoice...'}
+            {verifyingPaystack ? 'Verifying Paystack payment...' : 'Loading statement...'}
           </div>
         ) : (
-          <div className="rounded-xl border border-border bg-card p-6 space-y-6">
+          <div className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-6">
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
               <div className="flex items-start gap-3.5">
                 {data.business.logoUrl && (
@@ -3734,34 +3768,151 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
                 )}
                 <div>
                   <p className="text-xs uppercase tracking-wider text-muted-foreground">{data.business.name}</p>
-                  <h1 className="text-2xl font-semibold">{data.invoice.invoiceNumber}</h1>
-                  <p className="text-sm text-muted-foreground">Billed to {data.invoice.customerName}</p>
+                  <h1 className="text-2xl font-semibold">
+                    {unpaidList.length > 1 || (balance <= 0 && totalCustomerDebt > 0.01)
+                      ? 'Customer Debt Statement'
+                      : data.invoice.invoiceNumber}
+                  </h1>
+                  <p className="text-sm text-muted-foreground">
+                    Billed to <span className="font-medium text-foreground">{data.invoice.customerName}</span>
+                    {(unpaidList.length > 1 || (balance <= 0 && totalCustomerDebt > 0.01)) && (
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        · Viewing {data.invoice.invoiceNumber}
+                      </span>
+                    )}
+                  </p>
                 </div>
               </div>
               <div className="text-right">
-                <p className="text-xs text-muted-foreground">Balance due</p>
-                <p className="text-2xl font-bold tabular-nums text-primary">
-                  {formatMoney(balance, data.business.currency)}
+                <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                  {unpaidList.length > 1 ? `Total Debt (${unpaidList.length} Unpaid Invoices)` : 'Total Debt Due'}
                 </p>
+                <p
+                  className={`text-2xl font-bold tabular-nums ${
+                    totalCustomerDebt > 0.01 ? 'text-destructive' : 'text-emerald-600'
+                  }`}
+                >
+                  {formatMoney(totalCustomerDebt, currency)}
+                </p>
+                {unpaidList.length > 1 && balance > 0.01 && (
+                  <p className="text-xs text-muted-foreground tabular-nums mt-0.5">
+                    {data.invoice.invoiceNumber} alone: {formatMoney(balance, currency)}
+                  </p>
+                )}
               </div>
             </div>
 
+            {unpaidList.length > 0 && (
+              <div className="rounded-lg border border-border bg-muted/20 overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2.5">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                    Unpaid &amp; Pending Invoices ({unpaidList.length})
+                  </div>
+                  <div className="text-xs font-semibold tabular-nums text-destructive">
+                    Total Debt: {formatMoney(totalCustomerDebt, currency)}
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-border text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                        <th className="px-4 py-2">Invoice #</th>
+                        <th className="px-4 py-2">Date / Due</th>
+                        <th className="px-4 py-2 text-right">Total</th>
+                        <th className="px-4 py-2 text-right">Paid</th>
+                        <th className="px-4 py-2 text-right">Balance Owed</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/70">
+                      {unpaidList.map((item) => (
+                        <tr
+                          key={item.id}
+                          className={item.isCurrent ? 'bg-primary/5' : 'hover:bg-muted/30'}
+                        >
+                          <td className="px-4 py-2.5 align-top">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {item.isCurrent ? (
+                                <span className="font-mono font-semibold text-foreground">
+                                  {item.invoiceNumber}
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => navigate(`/pay/${encodeURIComponent(item.id)}`)}
+                                  className="font-mono font-semibold text-primary hover:underline cursor-pointer"
+                                >
+                                  {item.invoiceNumber}
+                                </button>
+                              )}
+                              {item.isCurrent && (
+                                <span className="text-[11px] font-medium text-primary">(Viewing)</span>
+                              )}
+                              {item.isOpeningBalance && (
+                                <span className="text-[11px] text-muted-foreground">(Old Balance)</span>
+                              )}
+                            </div>
+                            {item.subject && (
+                              <div className="mt-0.5 text-[11px] text-muted-foreground line-clamp-1">
+                                {item.subject}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 align-top text-muted-foreground tabular-nums whitespace-nowrap">
+                            <div>Issued {formatDate(item.issueDate)}</div>
+                            <div>Due {formatDate(item.dueDate)}</div>
+                          </td>
+                          <td className="px-4 py-2.5 align-top text-right tabular-nums text-muted-foreground">
+                            {formatMoney(item.total, currency)}
+                          </td>
+                          <td className="px-4 py-2.5 align-top text-right tabular-nums text-muted-foreground">
+                            {formatMoney(item.paidAmount, currency)}
+                          </td>
+                          <td className="px-4 py-2.5 align-top text-right tabular-nums font-semibold text-destructive">
+                            {formatMoney(item.balanceOwed, currency)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t border-border bg-muted/30 font-semibold">
+                        <td colSpan={4} className="px-4 py-2.5 text-right text-foreground">
+                          Total Debt Across {unpaidList.length} Unpaid Invoice{unpaidList.length === 1 ? '' : 's'}
+                        </td>
+                        <td className="px-4 py-2.5 text-right tabular-nums text-destructive text-sm font-bold">
+                          {formatMoney(totalCustomerDebt, currency)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            )}
+
             <div className="space-y-2 text-sm">
+              <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                {data.invoice.invoiceNumber} Line Items
+              </div>
               {data.invoice.lines.map((l, idx) => (
                 <div key={idx} className="flex justify-between border-b border-border/60 pb-2">
                   <span>
                     {l.description} × {l.quantity}
                   </span>
-                  <span className="tabular-nums font-medium">{formatMoney(l.total, data.business.currency)}</span>
+                  <span className="tabular-nums font-medium">{formatMoney(l.total, currency)}</span>
                 </div>
               ))}
             </div>
 
-            {balance <= 0 ? (
+            {balance <= 0 && (
               <div className="space-y-3 rounded-lg border border-emerald-600/30 bg-emerald-500/10 p-4">
                 <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900 dark:text-emerald-200">
                   <CheckCircle2 className="size-4 text-emerald-600" />
-                  This invoice is PAID IN FULL.
+                  Invoice {data.invoice.invoiceNumber} is PAID IN FULL.
+                  {totalCustomerDebt > 0.01 && (
+                    <span className="font-normal text-xs ml-1">
+                      ({unpaidList.length} other unpaid invoice{unpaidList.length === 1 ? '' : 's'} totaling{' '}
+                      {formatMoney(totalCustomerDebt, currency)} remain below.)
+                    </span>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-3">
                   <button
@@ -3782,108 +3933,168 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
                   )}
                 </div>
               </div>
-            ) : !linksAccepted ? (
-              <div className="rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground">
-                Online payments through links are currently paused for {data.business.name}. Please pay at the cash
-                desk or call {data.business.phone}.
-              </div>
-            ) : (
-              <form onSubmit={startPaystackCheckout} className="space-y-4 border-t border-border pt-4 text-sm">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h2 className="font-semibold flex items-center gap-2">
-                      <CreditCard className="size-4 text-primary" />
-                      Paystack Online Checkout
-                    </h2>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      Online checkout is processed exclusively via Paystack (MoMo Prompt, Visa &amp; Mastercard). Your invoice updates to Paid automatically upon confirmation.
-                    </p>
-                  </div>
+            )}
+
+            {totalCustomerDebt > 0.01 && (
+              !linksAccepted ? (
+                <div className="rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground">
+                  Online payments through links are currently paused for {data.business.name}. Please pay at the cash
+                  desk or call {data.business.phone}.
                 </div>
-
-                <label className="block space-y-1">
-                  <span className="font-medium">Amount to pay ({data.business.currency})</span>
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    max={balance}
-                    value={payAmount}
-                    onChange={(e) => setPayAmount(e.target.value)}
-                    className="h-11 w-full rounded-md border border-input bg-background px-3 tabular-nums"
-                  />
-                </label>
-
-                {serviceCharge > 0 && (
-                  <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs space-y-1">
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Invoice amount</span>
-                      <span className="tabular-nums">{formatMoney(baseInput, data.business.currency)}</span>
+              ) : (
+                <form onSubmit={startPaystackCheckout} className="space-y-4 border-t border-border pt-4 text-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="font-semibold flex items-center gap-2">
+                        <CreditCard className="size-4 text-primary" />
+                        Paystack Online Checkout
+                      </h2>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        Online checkout is processed exclusively via Paystack (MoMo Prompt, Visa &amp; Mastercard). Your invoice statement updates automatically upon confirmation.
+                      </p>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">
-                        Service charge ({pct > 0 ? `${pct}%` : ''}
-                        {pct > 0 && fixed > 0 ? ' + ' : ''}
-                        {fixed > 0 ? formatMoney(fixed, data.business.currency) : ''})
+                  </div>
+
+                  {unpaidList.length > 1 && balance > 0.01 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayScope('all');
+                          setPayAmount(String(totalCustomerDebt));
+                        }}
+                        className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                          effectiveScope === 'all'
+                            ? 'border-primary bg-primary/10 text-foreground'
+                            : 'border-border bg-background text-muted-foreground hover:bg-muted/40'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold text-foreground">
+                          Pay Total Debt ({unpaidList.length} invoices)
+                        </div>
+                        <div className="text-sm font-bold tabular-nums text-primary mt-0.5">
+                          {formatMoney(totalCustomerDebt, currency)}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayScope('single');
+                          setPayAmount(String(balance));
+                        }}
+                        className={`rounded-lg border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                          effectiveScope === 'single'
+                            ? 'border-primary bg-primary/10 text-foreground'
+                            : 'border-border bg-background text-muted-foreground hover:bg-muted/40'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold text-foreground">
+                          Pay {data.invoice.invoiceNumber} Only
+                        </div>
+                        <div className="text-sm font-bold tabular-nums text-foreground mt-0.5">
+                          {formatMoney(balance, currency)}
+                        </div>
+                      </button>
+                    </div>
+                  )}
+
+                  {effectiveScope === 'all' && unpaidList.length > 1 && (
+                    <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                      <span className="font-medium text-foreground">Invoices covered: </span>
+                      <span className="font-mono">
+                        {unpaidList.map((u) => u.invoiceNumber).join(', ')}
                       </span>
-                      <span className="tabular-nums">{formatMoney(serviceCharge, data.business.currency)}</span>
                     </div>
-                    <div className="flex justify-between border-t border-border pt-1 font-semibold text-sm">
-                      <span>Total to pay</span>
-                      <span className="text-primary tabular-nums">{formatMoney(totalPayable, data.business.currency)}</span>
-                    </div>
-                  </div>
-                )}
+                  )}
 
-                {data.paystackReady ? (
-                  <div className="rounded-lg border border-primary/25 bg-primary/5 p-4 space-y-3">
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium text-foreground">Receipt email (optional)</span>
-                      <input
-                        type="email"
-                        value={payerEmail}
-                        onChange={(e) => setPayerEmail(e.target.value)}
-                        placeholder="customer@email.com"
-                        className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm"
-                      />
-                    </label>
-                    <button
-                      type="submit"
-                      disabled={payingPaystack || baseInput <= 0}
-                      className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-md bg-primary px-5 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
-                    >
-                      <CreditCard className="size-4" />
-                      {payingPaystack
-                        ? 'Connecting to Paystack...'
-                        : `Pay ${formatMoney(totalPayable, data.business.currency)} with Paystack`}
-                    </button>
-                    {paystackCheckoutUrl && (
-                      <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-center space-y-2">
-                        <p className="text-xs text-emerald-900 dark:text-emerald-200">
-                          Checkout link ready. If Paystack did not open automatically, click below:
-                        </p>
-                        <a
-                          href={paystackCheckoutUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700"
-                        >
-                          Open Paystack Checkout &rarr;
-                        </a>
+                  <label className="block space-y-1">
+                    <span className="font-medium">
+                      Amount to pay ({currency}) — max {formatMoney(maxPayable, currency)}
+                    </span>
+                    <input
+                      required
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max={maxPayable}
+                      value={payAmount}
+                      onChange={(e) => setPayAmount(e.target.value)}
+                      className="h-11 w-full rounded-md border border-input bg-background px-3 tabular-nums"
+                    />
+                  </label>
+
+                  {serviceCharge > 0 && (
+                    <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">
+                          {effectiveScope === 'all' && unpaidList.length > 1 ? 'Debt payment amount' : 'Invoice amount'}
+                        </span>
+                        <span className="tabular-nums">{formatMoney(baseInput, currency)}</span>
                       </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-2">
-                    <p className="font-semibold">Paystack is not activated yet for {data.business.name}.</p>
-                    <p>
-                      The CEO / Administrator can enable Paystack by adding a live secret key under{' '}
-                      <strong>Businesses → Payment settings</strong>. Online and QR checkout payments are processed exclusively through Paystack.
-                    </p>
-                  </div>
-                )}
-              </form>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">
+                          Service charge ({pct > 0 ? `${pct}%` : ''}
+                          {pct > 0 && fixed > 0 ? ' + ' : ''}
+                          {fixed > 0 ? formatMoney(fixed, currency) : ''})
+                        </span>
+                        <span className="tabular-nums">{formatMoney(serviceCharge, currency)}</span>
+                      </div>
+                      <div className="flex justify-between border-t border-border pt-1 font-semibold text-sm">
+                        <span>Total to pay</span>
+                        <span className="text-primary tabular-nums">{formatMoney(totalPayable, currency)}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {data.paystackReady ? (
+                    <div className="rounded-lg border border-primary/25 bg-primary/5 p-4 space-y-3">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-medium text-foreground">Receipt email (optional)</span>
+                        <input
+                          type="email"
+                          value={payerEmail}
+                          onChange={(e) => setPayerEmail(e.target.value)}
+                          placeholder="customer@email.com"
+                          className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm"
+                        />
+                      </label>
+                      <button
+                        type="submit"
+                        disabled={payingPaystack || baseInput <= 0}
+                        className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-md bg-primary px-5 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <CreditCard className="size-4" />
+                        {payingPaystack
+                          ? 'Connecting to Paystack...'
+                          : `Pay ${formatMoney(totalPayable, currency)} with Paystack`}
+                      </button>
+                      {paystackCheckoutUrl && (
+                        <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-center space-y-2">
+                          <p className="text-xs text-emerald-900 dark:text-emerald-200">
+                            Checkout link ready. If Paystack did not open automatically, click below:
+                          </p>
+                          <a
+                            href={paystackCheckoutUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700"
+                          >
+                            Open Paystack Checkout &rarr;
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                      <p className="font-semibold">Paystack is not activated yet for {data.business.name}.</p>
+                      <p>
+                        The CEO / Administrator can enable Paystack by adding a live secret key under{' '}
+                        <strong>Businesses → Payment settings</strong>. Online and QR checkout payments are processed exclusively through Paystack.
+                      </p>
+                    </div>
+                  )}
+                </form>
+              )
             )}
           </div>
         )}

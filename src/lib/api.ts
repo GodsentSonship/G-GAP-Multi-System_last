@@ -62,6 +62,20 @@ import type { BlacklistMatch } from './blacklist';
 
 export type SafeUser = Omit<UserAccount, 'passwordHash'>;
 
+export interface PublicUnpaidInvoiceSummary {
+  id: string;
+  invoiceNumber: string;
+  issueDate: string;
+  dueDate: string;
+  subject?: string;
+  total: number;
+  paidAmount: number;
+  balanceOwed: number;
+  status: string;
+  isCurrent?: boolean;
+  isOpeningBalance?: boolean;
+}
+
 export interface PublicSiteData {
   settings: GlobalSettings;
   businesses: Business[];
@@ -303,6 +317,8 @@ export const api = {
       payments?: Payment[];
       paystackReady?: boolean;
       acceptPaymentLinks?: boolean;
+      totalCustomerDebt?: number;
+      unpaidInvoices?: PublicUnpaidInvoiceSummary[];
     }>(`/api/public/invoice/${encodeURIComponent(id)}`),
   payPublicInvoice: (id: string, body: Record<string, unknown>) =>
     request<{
@@ -317,7 +333,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  initPublicPaystack: (id: string, body: { amount?: number; email?: string; callbackUrl?: string }) =>
+  initPublicPaystack: (
+    id: string,
+    body: { amount?: number; email?: string; callbackUrl?: string; payAllUnpaid?: boolean }
+  ) =>
     request<{
       authorizationUrl: string;
       accessCode: string;
@@ -334,6 +353,7 @@ export const api = {
       payment: Payment;
       invoice: Invoice;
       verified: boolean;
+      settledInvoices?: Array<{ invoiceNumber: string; amountPaid: number; remaining: number }>;
       receiptUrl?: string;
       receiptDownloadUrl?: string;
       reviewUrl?: string;
