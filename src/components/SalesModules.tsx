@@ -31,8 +31,14 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { Ban, ShieldCheck } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { api } from '../lib/api';
+import { api, extractBlacklistAlert } from '../lib/api';
+import {
+  BLACKLIST_REASON_LABELS,
+  findBlacklistedCustomerMatch,
+  type BlacklistMatch,
+} from '../lib/blacklist';
 import { CatalogItemSearch, ItemDescriptionAutocomplete } from './CatalogItemSearch';
 import {
   CATALOG_CATEGORIES,
@@ -68,6 +74,7 @@ import {
   whatsappUrl,
 } from '../lib/format';
 import type {
+  BlacklistReasonType,
   CatalogCategory,
   CatalogItem,
   Customer,
@@ -78,10 +85,11 @@ import type {
   LargeFormatMaterial,
   Supplier,
 } from '../types/ggap';
+import { BlacklistInlineWarning, BlacklistedCustomerModal } from './BlacklistedCustomerAlert';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
 
 export function CustomersPage() {
-  const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, isAdmin, refreshWorkspace, toast } = useApp();
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [sortBy, setSortBy] = useState('name');
@@ -89,23 +97,108 @@ export function CustomersPage() {
   const [form, setForm] = useState({ name: '', partyType: 'individual', phone: '', email: '', address: '' });
   const [editing, setEditing] = useState<Customer | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
+  const [blacklistActionTarget, setBlacklistActionTarget] = useState<Customer | null>(null);
+  const [blacklistReasonType, setBlacklistReasonType] = useState<BlacklistReasonType>('unpaid_job');
+  const [blacklistReason, setBlacklistReason] = useState('');
+  const [blacklistAlertMatch, setBlacklistAlertMatch] = useState<BlacklistMatch | null>(null);
   const [busy, setBusy] = useState(false);
 
   const bizId = activeBusiness?.id || '';
+  const currency = activeBusiness?.currency || 'GHS';
+  const bizCustomers = useMemo(
+    () => (workspace?.customers || []).filter((c) => c.businessId === bizId),
+    [workspace?.customers, bizId]
+  );
+  const blacklistedCount = useMemo(
+    () => bizCustomers.filter((c) => c.isBlacklisted).length,
+    [bizCustomers]
+  );
+
+  const addCustomerBlacklistMatch = useMemo(
+    () =>
+      findBlacklistedCustomerMatch({
+        businessId: bizId,
+        customers: workspace?.customers || [],
+        invoices: workspace?.invoices || [],
+        name: form.name,
+        phone: form.phone,
+        email: form.email,
+      }),
+    [bizId, workspace?.customers, workspace?.invoices, form.name, form.phone, form.email]
+  );
+
   const customers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = (workspace?.customers || [])
-      .filter((c) => c.businessId === bizId)
-      .filter((c) => typeFilter === 'all' || c.partyType === typeFilter)
-      .filter((c) => !q || `${c.name} ${c.phone} ${c.address} ${c.email}`.toLowerCase().includes(q));
+    const list = bizCustomers
+      .filter((c) => {
+        if (typeFilter === 'all') return true;
+        if (typeFilter === 'blacklisted') return Boolean(c.isBlacklisted);
+        return c.partyType === typeFilter;
+      })
+      .filter(
+        (c) =>
+          !q ||
+          `${c.name} ${c.phone} ${c.address} ${c.email} ${c.blacklistReason || ''}`
+            .toLowerCase()
+            .includes(q)
+      );
     if (sortBy === 'balance_desc') {
       return [...list].sort((a, b) => b.balance - a.balance);
     }
     return [...list].sort((a, b) => a.name.localeCompare(b.name));
-  }, [workspace?.customers, bizId, search, typeFilter, sortBy]);
+  }, [bizCustomers, search, typeFilter, sortBy]);
+
+  function openBlacklistModalForCustomer(c: Customer) {
+    setBlacklistActionTarget(c);
+    if (c.isBlacklisted) {
+      setBlacklistReasonType(c.blacklistReasonType || 'unpaid_job');
+      setBlacklistReason('');
+    } else {
+      const hasUnpaid = c.balance > 0.01;
+      setBlacklistReasonType(hasUnpaid ? 'unpaid_job' : 'misconduct');
+      setBlacklistReason(
+        hasUnpaid ? `Unpaid job balance of ${formatMoney(c.balance, currency)}` : ''
+      );
+    }
+  }
+
+  async function submitBlacklistAction(e: React.FormEvent) {
+    e.preventDefault();
+    if (!blacklistActionTarget) return;
+    const turningOn = !blacklistActionTarget.isBlacklisted;
+    if (turningOn && blacklistReason.trim().length < 3) {
+      toast('Enter a clear reason for blacklisting this customer.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.setCustomerBlacklist(blacklistActionTarget.id, {
+        blacklisted: turningOn,
+        ...(turningOn
+          ? { reasonType: blacklistReasonType, reason: blacklistReason.trim() }
+          : { note: blacklistReason.trim() || undefined }),
+      });
+      await refreshWorkspace();
+      toast(
+        turningOn
+          ? `"${blacklistActionTarget.name}" has been blacklisted.`
+          : `"${blacklistActionTarget.name}" removed from blacklist.`
+      );
+      setBlacklistActionTarget(null);
+      setBlacklistReason('');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function addCustomer(e: React.FormEvent) {
     e.preventDefault();
+    if (addCustomerBlacklistMatch) {
+      setBlacklistAlertMatch(addCustomerBlacklistMatch);
+      return;
+    }
     setBusy(true);
     try {
       await api.createCustomer({ businessId: bizId, ...form });
@@ -114,7 +207,12 @@ export function CustomersPage() {
       await refreshWorkspace();
       toast('Customer added.');
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistAlertMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     } finally {
       setBusy(false);
     }
@@ -137,7 +235,12 @@ export function CustomersPage() {
       await refreshWorkspace();
       toast('Customer updated.');
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistAlertMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     } finally {
       setBusy(false);
     }
@@ -164,60 +267,97 @@ export function CustomersPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Customers</h1>
           <p className="text-sm text-muted-foreground">
-            Client directory and debt limit monitoring ({formatMoney(activeBusiness?.debtLimit ?? 200, activeBusiness?.currency)} limit).
+            Client directory, debt limit monitoring ({formatMoney(activeBusiness?.debtLimit ?? 200, currency)} limit)
+            {blacklistedCount > 0 ? ` · ${blacklistedCount} blacklisted` : ''}.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Plus className="size-4" />
-          New customer
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {blacklistedCount > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setTypeFilter((prev) => (prev === 'blacklisted' ? 'all' : 'blacklisted'))
+              }
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 text-xs font-medium cursor-pointer ${
+                typeFilter === 'blacklisted'
+                  ? 'border-destructive bg-destructive text-destructive-foreground'
+                  : 'border-destructive/40 bg-destructive/5 text-destructive hover:bg-destructive/10'
+              }`}
+            >
+              <Ban className="size-3.5" />
+              Blacklisted ({blacklistedCount})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="size-4" />
+            New customer
+          </button>
+        </div>
       </div>
 
       {open && (
-        <form onSubmit={addCustomer} className="rounded-xl border border-border bg-card p-4 grid gap-3 sm:grid-cols-6">
-          <input
-            required
-            placeholder="Full / church / company name"
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
-          />
-          <select
-            value={form.partyType}
-            onChange={(e) => setForm({ ...form, partyType: e.target.value })}
-            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-          >
-            <option value="individual">Individual</option>
-            <option value="business">Business</option>
-            <option value="church">Church</option>
-            <option value="school">School</option>
-            <option value="ngo">NGO</option>
-            <option value="government">Government</option>
-          </select>
-          <input
-            required
-            placeholder="Phone (e.g. 024 000 0000)"
-            value={form.phone}
-            onChange={(e) => setForm({ ...form, phone: e.target.value })}
-            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-          />
-          <input
-            placeholder="Town / Address"
-            value={form.address}
-            onChange={(e) => setForm({ ...form, address: e.target.value })}
-            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-          />
-          <button
-            type="submit"
-            disabled={busy}
-            className="h-10 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer"
-          >
-            Save customer
-          </button>
+        <form onSubmit={addCustomer} className="rounded-xl border border-border bg-card p-4 space-y-3">
+          <div className="grid gap-3 sm:grid-cols-6">
+            <input
+              required
+              placeholder="Full / church / company name"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
+            />
+            <select
+              value={form.partyType}
+              onChange={(e) => setForm({ ...form, partyType: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="individual">Individual</option>
+              <option value="business">Business</option>
+              <option value="church">Church</option>
+              <option value="school">School</option>
+              <option value="ngo">NGO</option>
+              <option value="government">Government</option>
+            </select>
+            <input
+              required
+              placeholder="Phone (e.g. 024 000 0000)"
+              value={form.phone}
+              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              type="email"
+              placeholder="Email (optional)"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              placeholder="Town / Address"
+              value={form.address}
+              onChange={(e) => setForm({ ...form, address: e.target.value })}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+          </div>
+          {addCustomerBlacklistMatch && (
+            <BlacklistInlineWarning
+              match={addCustomerBlacklistMatch}
+              currency={currency}
+              onReview={() => setBlacklistAlertMatch(addCustomerBlacklistMatch)}
+            />
+          )}
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={busy}
+              className="h-10 rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer"
+            >
+              Save customer
+            </button>
+          </div>
         </form>
       )}
 
@@ -233,7 +373,7 @@ export function CustomersPage() {
               Cancel
             </button>
           </div>
-          <div className="grid gap-3 sm:grid-cols-5">
+          <div className="grid gap-3 sm:grid-cols-6">
             <input
               required
               value={editing.name}
@@ -244,6 +384,13 @@ export function CustomersPage() {
               value={editing.phone}
               onChange={(e) => setEditing({ ...editing, phone: e.target.value })}
               placeholder="Phone"
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            />
+            <input
+              type="email"
+              value={editing.email || ''}
+              onChange={(e) => setEditing({ ...editing, email: e.target.value })}
+              placeholder="Email"
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             />
             <input
@@ -266,11 +413,12 @@ export function CustomersPage() {
       <FilterBar
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder="Search customer name or phone..."
+        searchPlaceholder="Search customer name, phone, email, or blacklist reason..."
         filterValue={typeFilter}
         onFilterChange={setTypeFilter}
         filterOptions={[
           { value: 'all', label: 'All client types' },
+          { value: 'blacklisted', label: `Blacklisted (${blacklistedCount})` },
           { value: 'individual', label: 'Individual' },
           { value: 'business', label: 'Business' },
           { value: 'church', label: 'Church' },
@@ -301,8 +449,8 @@ export function CustomersPage() {
               <tr>
                 <th className="px-4 py-3 text-left font-medium">Customer</th>
                 <th className="px-4 py-3 text-left font-medium">Type</th>
-                <th className="px-4 py-3 text-left font-medium">Phone</th>
-                <th className="px-4 py-3 text-left font-medium">Location</th>
+                <th className="px-4 py-3 text-left font-medium">Contact</th>
+                <th className="px-4 py-3 text-left font-medium">Status</th>
                 <th className="px-4 py-3 text-right font-medium">Balance</th>
                 <th className="px-4 py-3 text-right font-medium">Actions</th>
               </tr>
@@ -310,23 +458,92 @@ export function CustomersPage() {
             <tbody className="divide-y divide-border">
               {customers.map((c) => {
                 const wa = whatsappUrl(c.phone, `Hello ${c.name}, greetings from ${activeBusiness?.name}.`);
+                const matchForModal = c.isBlacklisted
+                  ? findBlacklistedCustomerMatch({
+                      businessId: bizId,
+                      customers: workspace?.customers || [],
+                      invoices: workspace?.invoices || [],
+                      customerId: c.id,
+                    })
+                  : null;
                 return (
-                  <tr key={c.id} className="hover:bg-muted/30">
-                    <td className="px-4 py-3 font-medium">{c.name}</td>
-                    <td className="px-4 py-3 capitalize text-muted-foreground">{c.partyType}</td>
-                    <td className="px-4 py-3 font-mono text-xs">
-                      {c.phone || '—'}
-                      {wa && (
-                        <a href={wa} target="_blank" rel="noreferrer" className="ml-2 text-primary underline">
-                          WhatsApp
-                        </a>
+                  <tr
+                    key={c.id}
+                    className={c.isBlacklisted ? 'bg-destructive/5 hover:bg-destructive/10' : 'hover:bg-muted/30'}
+                  >
+                    <td className="px-4 py-3">
+                      <div className="font-medium flex items-center gap-1.5">
+                        {c.isBlacklisted && <Ban className="size-3.5 text-destructive shrink-0" />}
+                        <span>{c.name}</span>
+                      </div>
+                      {c.address && (
+                        <div className="text-xs text-muted-foreground mt-0.5">{c.address}</div>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-muted-foreground">{c.address || '—'}</td>
-                    <td className={`px-4 py-3 text-right font-semibold tabular-nums ${c.balance > 0 ? 'text-destructive' : ''}`}>
-                      {formatMoney(c.balance, activeBusiness?.currency)}
+                    <td className="px-4 py-3 capitalize text-muted-foreground">{c.partyType}</td>
+                    <td className="px-4 py-3 text-xs space-y-0.5">
+                      <div className="font-mono">
+                        {c.phone || '—'}
+                        {wa && (
+                          <a href={wa} target="_blank" rel="noreferrer" className="ml-2 text-primary underline">
+                            WhatsApp
+                          </a>
+                        )}
+                      </div>
+                      {c.email && <div className="text-muted-foreground">{c.email}</div>}
                     </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                    <td className="px-4 py-3 text-xs max-w-[260px]">
+                      {c.isBlacklisted ? (
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-destructive">
+                            Blacklisted · {BLACKLIST_REASON_LABELS[c.blacklistReasonType || 'other']}
+                          </div>
+                          <div className="text-muted-foreground line-clamp-2" title={c.blacklistReason}>
+                            {c.blacklistReason}
+                          </div>
+                          {matchForModal && (
+                            <button
+                              type="button"
+                              onClick={() => setBlacklistAlertMatch(matchForModal)}
+                              className="text-primary font-medium hover:underline cursor-pointer"
+                            >
+                              {matchForModal.isUnpaidJob && matchForModal.totalOwed > 0.01
+                                ? 'Review & Collect Payment'
+                                : 'Review details'}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-muted-foreground">Active</span>
+                      )}
+                    </td>
+                    <td className={`px-4 py-3 text-right font-semibold tabular-nums ${c.balance > 0 ? 'text-destructive' : ''}`}>
+                      {formatMoney(c.balance, currency)}
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openBlacklistModalForCustomer(c)}
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-xs cursor-pointer ${
+                            c.isBlacklisted
+                              ? 'border-emerald-600/40 text-emerald-700 hover:bg-emerald-500/10'
+                              : 'border-destructive/40 text-destructive hover:bg-destructive/10'
+                          }`}
+                        >
+                          {c.isBlacklisted ? (
+                            <>
+                              <ShieldCheck className="size-3" />
+                              Unblacklist
+                            </>
+                          ) : (
+                            <>
+                              <Ban className="size-3" />
+                              Blacklist
+                            </>
+                          )}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setEditing(c)}
@@ -352,6 +569,136 @@ export function CustomersPage() {
           </table>
         </div>
       )}
+
+      {/* Administrator Blacklist / Unblacklist Modal */}
+      {blacklistActionTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={() => !busy && setBlacklistActionTarget(null)}
+        >
+          <form
+            onSubmit={submitBlacklistAction}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold">
+                  {blacklistActionTarget.isBlacklisted
+                    ? `Unblacklist ${blacklistActionTarget.name}?`
+                    : `Blacklist ${blacklistActionTarget.name}`}
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {blacklistActionTarget.isBlacklisted
+                    ? 'Lifting this restriction allows this customer to place new orders again.'
+                    : 'Blocks this customer (even if they try using a different name, phone, or email).'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBlacklistActionTarget(null)}
+                className="rounded p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            {!blacklistActionTarget.isBlacklisted ? (
+              <div className="space-y-3">
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Blacklist Category</span>
+                  <select
+                    value={blacklistReasonType}
+                    onChange={(e) => setBlacklistReasonType(e.target.value as BlacklistReasonType)}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    <option value="unpaid_job">{BLACKLIST_REASON_LABELS.unpaid_job}</option>
+                    <option value="misconduct">{BLACKLIST_REASON_LABELS.misconduct}</option>
+                    <option value="fraud_chargeback">{BLACKLIST_REASON_LABELS.fraud_chargeback}</option>
+                    <option value="other">{BLACKLIST_REASON_LABELS.other}</option>
+                  </select>
+                </label>
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Detailed Reason *</span>
+                  <textarea
+                    required
+                    rows={3}
+                    placeholder={
+                      blacklistReasonType === 'unpaid_job'
+                        ? 'e.g. Refused to pay balance for banner printing INV-2026-0041'
+                        : 'Explain why this customer is barred from patronizing the business...'
+                    }
+                    value={blacklistReason}
+                    onChange={(e) => setBlacklistReason(e.target.value)}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  />
+                </label>
+                {blacklistReasonType === 'unpaid_job' && (
+                  <p className="text-[11px] text-muted-foreground">
+                    If staff encounter this customer again, the system will display this reason and prompt them to collect the unpaid job payment on the spot before attending to their new job.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-1">
+                  <div className="font-semibold text-destructive">
+                    Current Reason ({BLACKLIST_REASON_LABELS[blacklistActionTarget.blacklistReasonType || 'other']})
+                  </div>
+                  <p className="text-foreground">{blacklistActionTarget.blacklistReason || 'No reason noted'}</p>
+                  {blacklistActionTarget.balance > 0.01 && (
+                    <p className="font-semibold text-destructive tabular-nums">
+                      Note: Customer still owes {formatMoney(blacklistActionTarget.balance, currency)}.
+                    </p>
+                  )}
+                </div>
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Unblacklist Note (optional)</span>
+                  <input
+                    placeholder="e.g. Issue resolved with management"
+                    value={blacklistReason}
+                    onChange={(e) => setBlacklistReason(e.target.value)}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setBlacklistActionTarget(null)}
+                className="min-h-[38px] rounded-md border border-border px-4 text-sm cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className={`min-h-[38px] rounded-md px-4 text-sm font-medium text-white cursor-pointer ${
+                  blacklistActionTarget.isBlacklisted
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-destructive hover:bg-destructive/90'
+                }`}
+              >
+                {busy
+                  ? 'Saving...'
+                  : blacklistActionTarget.isBlacklisted
+                  ? 'Confirm Unblacklist'
+                  : 'Confirm Blacklist'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <BlacklistedCustomerModal
+        open={Boolean(blacklistAlertMatch)}
+        initialMatch={blacklistAlertMatch}
+        onClose={() => setBlacklistAlertMatch(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
@@ -2670,6 +3017,7 @@ export function QuotationsPage() {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sendingSmsId, setSendingSmsId] = useState<string | null>(null);
+  const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
 
   const quoteOrigin =
     activeBusiness?.paymentSettings?.paymentLinkBaseUrl?.replace(/\/+$/, '') || window.location.origin;
@@ -2711,7 +3059,12 @@ export function QuotationsPage() {
       toast(`Converted to invoice ${inv.invoiceNumber}`);
       navigate(`/sales/invoices/${inv.id}`);
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistModalMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     }
   }
 
@@ -2996,6 +3349,11 @@ export function QuotationsPage() {
           />
         );
       })()}
+      <BlacklistedCustomerModal
+        open={Boolean(blacklistModalMatch)}
+        initialMatch={blacklistModalMatch}
+        onClose={() => setBlacklistModalMatch(null)}
+      />
     </div>
   );
 }
@@ -3009,6 +3367,7 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
   const [sendingSms, setSendingSms] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [recipientPhone, setRecipientPhone] = useState(cust?.phone || '');
+  const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
 
   useEffect(() => {
     if (cust?.phone) setRecipientPhone(cust.phone);
@@ -3043,7 +3402,12 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
       toast(`Converted to invoice ${inv.invoiceNumber}`);
       navigate(`/sales/invoices/${inv.id}`);
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistModalMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     } finally {
       setBusy(false);
     }
@@ -3426,6 +3790,11 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
           }
         }}
       />
+      <BlacklistedCustomerModal
+        open={Boolean(blacklistModalMatch)}
+        initialMatch={blacklistModalMatch}
+        onClose={() => setBlacklistModalMatch(null)}
+      />
     </div>
   );
 }
@@ -3437,6 +3806,7 @@ export function InvoicesPage() {
   const [sortBy, setSortBy] = useState('newest');
   const [voidTarget, setVoidTarget] = useState<Invoice | null>(null);
   const [busy, setBusy] = useState(false);
+  const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
 
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
@@ -3483,7 +3853,12 @@ export function InvoicesPage() {
       toast(`Converted request into ${inv.invoiceNumber}!`);
       navigate(`/sales/invoices/${inv.id}`);
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistModalMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     }
   }
 
@@ -3704,6 +4079,11 @@ export function InvoicesPage() {
         busy={busy}
         onConfirm={() => void confirmVoid()}
         onCancel={() => setVoidTarget(null)}
+      />
+      <BlacklistedCustomerModal
+        open={Boolean(blacklistModalMatch)}
+        initialMatch={blacklistModalMatch}
+        onClose={() => setBlacklistModalMatch(null)}
       />
     </div>
   );
@@ -4043,8 +4423,49 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     isInvoice && selectedCustomer && selectedCustomer.balance + Math.max(0, totals.grandTotal - depositNow) > custLimit
   );
 
+  const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
+  const liveBlacklistMatch = useMemo(
+    () =>
+      findBlacklistedCustomerMatch({
+        businessId: bizId,
+        customers: workspace?.customers || [],
+        invoices: workspace?.invoices || [],
+        customerId: customerId === 'walk-in' || customerId === 'new-inline' ? undefined : customerId,
+        name: customerId === 'new-inline' ? newCustInline.name : selectedCustomer?.name,
+        phone: customerId === 'new-inline' ? newCustInline.phone : selectedCustomer?.phone,
+        email: customerId === 'new-inline' ? newCustInline.email : selectedCustomer?.email,
+      }),
+    [
+      bizId,
+      workspace?.customers,
+      workspace?.invoices,
+      customerId,
+      newCustInline.name,
+      newCustInline.phone,
+      newCustInline.email,
+      selectedCustomer,
+    ]
+  );
+
+  const quickCustBlacklistMatch = useMemo(
+    () =>
+      findBlacklistedCustomerMatch({
+        businessId: bizId,
+        customers: workspace?.customers || [],
+        invoices: workspace?.invoices || [],
+        name: custForm.name,
+        phone: custForm.phone,
+        email: custForm.email,
+      }),
+    [bizId, workspace?.customers, workspace?.invoices, custForm.name, custForm.phone, custForm.email]
+  );
+
   async function saveQuickCustomer(e: React.FormEvent) {
     e.preventDefault();
+    if (quickCustBlacklistMatch) {
+      setBlacklistModalMatch(quickCustBlacklistMatch);
+      return;
+    }
     setCustBusy(true);
     try {
       const created = await api.createCustomer({ businessId: bizId, ...custForm });
@@ -4054,7 +4475,12 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
       setCustModalOpen(false);
       toast(`Customer "${created.name}" created and selected.`);
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistModalMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     } finally {
       setCustBusy(false);
     }
@@ -4138,6 +4564,10 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     }
     if (customerId === 'new-inline' && !newCustInline.name.trim()) {
       toast('Please enter the new customer name.', 'error');
+      return;
+    }
+    if (liveBlacklistMatch) {
+      setBlacklistModalMatch(liveBlacklistMatch);
       return;
     }
 
@@ -4275,7 +4705,12 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
         navigate(`/sales/quotations/${created.id}`);
       }
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistModalMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -4351,7 +4786,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                 <option value="new-inline">+ Enter new customer (auto-save to customer list)</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} {c.phone ? `(${c.phone})` : ''}
+                    {c.name} {c.phone ? `(${c.phone})` : ''}{c.isBlacklisted ? ' [BLACKLISTED]' : ''}
                   </option>
                 ))}
               </select>
@@ -4389,6 +4824,15 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                     This customer will automatically be saved to your Customers list when you save this{' '}
                     {isInvoice ? 'invoice' : 'quotation'}.
                   </p>
+                </div>
+              )}
+              {liveBlacklistMatch && (
+                <div className="mt-2">
+                  <BlacklistInlineWarning
+                    match={liveBlacklistMatch}
+                    currency={currency}
+                    onReview={() => setBlacklistModalMatch(liveBlacklistMatch)}
+                  />
                 </div>
               )}
             </div>
@@ -5309,6 +5753,13 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               />
             </div>
+            {quickCustBlacklistMatch && (
+              <BlacklistInlineWarning
+                match={quickCustBlacklistMatch}
+                currency={currency}
+                onReview={() => setBlacklistModalMatch(quickCustBlacklistMatch)}
+              />
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -5554,6 +6005,11 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
           </form>
         </div>
       )}
+      <BlacklistedCustomerModal
+        open={Boolean(blacklistModalMatch)}
+        initialMatch={blacklistModalMatch}
+        onClose={() => setBlacklistModalMatch(null)}
+      />
     </div>
   );
 }
@@ -5580,6 +6036,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   const [voidOpen, setVoidOpen] = useState(false);
   const [voiding, setVoiding] = useState(false);
   const [issuingDraft, setIssuingDraft] = useState(false);
+  const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
 
   if (!inv) {
     return (
@@ -5650,7 +6107,12 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
       await refreshWorkspace();
       toast(`Invoice ${inv!.invoiceNumber} issued!`);
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistModalMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     } finally {
       setIssuingDraft(false);
     }
@@ -6010,6 +6472,11 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
         busy={voiding}
         onConfirm={() => void voidCurrentInvoice()}
         onCancel={() => setVoidOpen(false)}
+      />
+      <BlacklistedCustomerModal
+        open={Boolean(blacklistModalMatch)}
+        initialMatch={blacklistModalMatch}
+        onClose={() => setBlacklistModalMatch(null)}
       />
     </div>
   );

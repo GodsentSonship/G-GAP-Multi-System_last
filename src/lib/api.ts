@@ -7,6 +7,7 @@ import type {
   ApprenticeshipProgramme,
   AttendanceRecord,
   AuditLogEntry,
+  BlacklistReasonType,
   BoardMember,
   Branch,
   Business,
@@ -57,6 +58,7 @@ import type {
   UserAccount,
   Vacancy,
 } from '../types/ggap';
+import type { BlacklistMatch } from './blacklist';
 
 export type SafeUser = Omit<UserAccount, 'passwordHash'>;
 
@@ -148,6 +150,26 @@ const API_BASE_URL = String(
   .trim()
   .replace(/\/+$/, '');
 
+export class ApiError extends Error {
+  status: number;
+  blacklistAlert?: BlacklistMatch;
+
+  constructor(message: string, status: number, blacklistAlert?: BlacklistMatch) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.blacklistAlert = blacklistAlert;
+  }
+}
+
+export function extractBlacklistAlert(err: unknown): BlacklistMatch | null {
+  if (err && typeof err === 'object' && 'blacklistAlert' in err) {
+    const alert = (err as { blacklistAlert?: BlacklistMatch }).blacklistAlert;
+    if (alert && alert.customer) return alert;
+  }
+  return null;
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const token = getStoredToken();
   const fullUrl = API_BASE_URL && url.startsWith('/') ? `${API_BASE_URL}${url}` : url;
@@ -171,7 +193,12 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     setStoredToken(null);
   }
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    const typed = data as { error?: string; blacklistAlert?: BlacklistMatch };
+    throw new ApiError(
+      typed.error || `Request failed (${res.status})`,
+      res.status,
+      typed.blacklistAlert
+    );
   }
   return data as T;
 }
@@ -591,6 +618,34 @@ export const api = {
     request<{ ok: boolean }>(`/api/workspace/customers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  setCustomerBlacklist: (
+    id: string,
+    body: {
+      blacklisted: boolean;
+      reasonType?: BlacklistReasonType;
+      reason?: string;
+      note?: string;
+    }
+  ) =>
+    request<Customer>(`/api/workspace/customers/${encodeURIComponent(id)}/blacklist`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  checkCustomerBlacklist: (body: {
+    businessId: string;
+    customerId?: string;
+    name?: string;
+    phone?: string;
+    email?: string;
+    excludeCustomerId?: string;
+  }) =>
+    request<{ blacklisted: boolean; match: BlacklistMatch | null }>(
+      '/api/workspace/customers/blacklist-check',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
   createSupplier: (body: Record<string, unknown>) =>
     request<Supplier>('/api/workspace/suppliers', {
       method: 'POST',
@@ -767,6 +822,7 @@ export const api = {
       receiptDownloadUrl?: string;
       reviewUrl?: string;
       smsSent?: boolean;
+      blacklistCleared?: boolean;
     }>('/api/workspace/payments', {
       method: 'POST',
       body: JSON.stringify(body),

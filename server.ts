@@ -30,6 +30,8 @@ import type {
   AssetMaintenanceLog,
   AssetStatus,
   AttendanceRecord,
+  AuditLogEntry,
+  BlacklistReasonType,
   BoardMember,
   Business,
   Customer,
@@ -59,6 +61,12 @@ import type {
   WebsiteContentConfig,
 } from './src/types/ggap.ts';
 import { computeEmployeeAttendanceForPeriod } from './src/lib/attendance.ts';
+import {
+  BLACKLIST_REASON_LABELS,
+  findBlacklistedCustomerMatch,
+  getCustomerUnpaidInvoices,
+  type BlacklistMatch,
+} from './src/lib/blacklist.ts';
 import {
   ALLOWED_PRESET_IMAGE_PATHS,
   isAllowedWebsiteImage,
@@ -472,7 +480,8 @@ function isUnrestrictedWorkspaceSelfService(method: string, reqPath: string): bo
       p === '/api/workspace/staff-loans' ||
       p === '/api/workspace/hr/leave' ||
       p === '/api/workspace/hr/resignations' ||
-      p === '/api/workspace/hr/attendance/punch')
+      p === '/api/workspace/hr/attendance/punch' ||
+      p === '/api/workspace/customers/blacklist-check')
   );
 }
 
@@ -496,7 +505,8 @@ function resolveWorkspacePermission(
     p === '/api/workspace/backup' ||
     p === '/api/workspace/restore' ||
     p.startsWith('/api/workspace/email-logs') ||
-    p.startsWith('/api/workspace/board-members')
+    p.startsWith('/api/workspace/board-members') ||
+    /^\/api\/workspace\/customers\/[^/]+\/blacklist$/.test(p)
   ) {
     return 'ceo_only';
   }
@@ -2947,7 +2957,10 @@ async function startServer() {
     inv.paidAmount = Math.min(inv.total, Math.round((inv.paidAmount + settledAmount) * 100) / 100);
     inv.status = inv.paidAmount >= inv.total ? 'paid' : 'partial';
     const cust = db.customers.find((c) => c.id === inv.customerId);
-    if (cust) cust.balance = Math.max(0, Math.round((cust.balance - settledAmount) * 100) / 100);
+    if (cust) {
+      cust.balance = Math.max(0, Math.round((cust.balance - settledAmount) * 100) / 100);
+      maybeAutoClearUnpaidBlacklist(db, cust, 'Online Payment Settlement');
+    }
     const ma = db.moneyAccounts.find((m) => m.id === payment.moneyAccountId);
     if (ma) ma.balance = Math.round((ma.balance + settledAmount) * 100) / 100;
     const arAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1100');
@@ -5647,16 +5660,160 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  function buildBlacklistRejectPayload(match: BlacklistMatch) {
+    const actionHint = match.isUnpaidJob
+      ? match.totalOwed > 0.01
+        ? `Customer owes ${match.totalOwed.toFixed(2)} for unpaid job(s). Ask customer to pay right now before attending to their job.`
+        : 'Customer was blacklisted due to an unpaid job. Administrator review is required before proceeding.'
+      : 'Administrator has blacklisted this customer from patronizing the business.';
+    return {
+      error: `${match.matchSummary} Reason: ${match.reason}. ${actionHint}`,
+      blacklistAlert: match,
+    };
+  }
+
+  function assertNotBlacklisted(
+    db: DatabaseState,
+    businessId: string,
+    params: {
+      customerId?: string | null;
+      name?: string | null;
+      phone?: string | null;
+      email?: string | null;
+      excludeCustomerId?: string | null;
+    },
+    res: Response
+  ): boolean {
+    if (!businessId) return true;
+    const match = findBlacklistedCustomerMatch({
+      businessId,
+      customers: db.customers,
+      invoices: db.invoices,
+      ...params,
+    });
+    if (!match) return true;
+    res.status(403).json(buildBlacklistRejectPayload(match));
+    return false;
+  }
+
+  function maybeAutoClearUnpaidBlacklist(
+    db: DatabaseState,
+    cust: Customer | undefined,
+    actorName: string
+  ): boolean {
+    if (!cust || !cust.isBlacklisted) return false;
+    if (cust.blacklistReasonType !== 'unpaid_job') return false;
+    const openInvoices = getCustomerUnpaidInvoices(db.invoices, cust.businessId, cust.id);
+    const remainingInvoicesSum = openInvoices.reduce((s, inv) => s + inv.balanceOwed, 0);
+    if (remainingInvoicesSum > 0.01 || Number(cust.balance || 0) > 0.01) {
+      return false;
+    }
+    cust.isBlacklisted = false;
+    cust.blacklistReason = `${cust.blacklistReason || 'Unpaid job'} (Settled in full on ${new Date().toISOString().slice(0, 10)})`;
+    appendAudit(
+      db,
+      { id: 'system', fullName: actorName, email: '', role: 'ceo' } as UserAccount,
+      'cleared unpaid-job blacklist after full payment',
+      cust.name,
+      cust.phone || cust.email || cust.id
+    );
+    return true;
+  }
+
   // Customers & Suppliers & Items
+  app.post('/api/workspace/customers/blacklist-check', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(body.businessId || '').trim();
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const match = findBlacklistedCustomerMatch({
+      businessId,
+      customers: db.customers,
+      invoices: db.invoices,
+      customerId: body.customerId ? String(body.customerId) : undefined,
+      name: body.name ? String(body.name) : undefined,
+      phone: body.phone ? String(body.phone) : undefined,
+      email: body.email ? String(body.email) : undefined,
+      excludeCustomerId: body.excludeCustomerId ? String(body.excludeCustomerId) : undefined,
+    });
+    res.json({
+      blacklisted: Boolean(match),
+      match,
+    });
+  });
+
+  app.post('/api/workspace/customers/:id/blacklist', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Only the Administrator / CEO can blacklist or unblacklist customers.',
+      });
+      return;
+    }
+    const db = getDb();
+    const cust = db.customers.find((c) => c.id === req.params.id);
+    if (!cust) {
+      res.status(404).json({ error: 'Customer not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, cust.businessId, res)) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const blacklisted = Boolean(body.blacklisted);
+    if (blacklisted) {
+      const validTypes: BlacklistReasonType[] = ['unpaid_job', 'misconduct', 'fraud_chargeback', 'other'];
+      const rawType = String(body.reasonType || 'unpaid_job') as BlacklistReasonType;
+      const reasonType: BlacklistReasonType = validTypes.includes(rawType) ? rawType : 'other';
+      const reason = String(body.reason || '').trim();
+      if (reason.length < 3) {
+        res.status(400).json({
+          error: 'Enter a clear reason for blacklisting this customer (at least 3 characters).',
+        });
+        return;
+      }
+      cust.isBlacklisted = true;
+      cust.blacklistReasonType = reasonType;
+      cust.blacklistReason = reason.slice(0, 500);
+      cust.blacklistedAt = new Date().toISOString();
+      cust.blacklistedBy = req.authUser!.fullName || req.authUser!.email;
+      appendAudit(
+        db,
+        req.authUser!,
+        'blacklisted customer',
+        cust.name,
+        `${BLACKLIST_REASON_LABELS[reasonType]}: ${cust.blacklistReason}`
+      );
+    } else {
+      cust.isBlacklisted = false;
+      if (body.note && String(body.note).trim()) {
+        cust.blacklistReason = `${cust.blacklistReason ? `${cust.blacklistReason} · ` : ''}Unblacklisted: ${String(body.note).trim().slice(0, 200)}`;
+      }
+      appendAudit(
+        db,
+        req.authUser!,
+        'unblacklisted customer',
+        cust.name,
+        String(body.note || cust.phone || '').trim()
+      );
+    }
+    saveDb(db);
+    broadcastWorkspaceEvent(db, cust.businessId, 'workspace:updated', {
+      entity: 'customers',
+      customerId: cust.id,
+      reason: blacklisted ? 'customer_blacklisted' : 'customer_unblacklisted',
+    });
+    res.json(cust);
+  });
+
   app.post('/api/workspace/customers', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
     const name = String(req.body.name || '').trim();
     const phone = String(req.body.phone || '').trim();
+    const email = String(req.body.email || '').trim();
     if (!name) {
       res.status(400).json({ error: 'Customer name is required.' });
       return;
     }
+    if (!assertNotBlacklisted(db, req.body.businessId, { name, phone, email }, res)) return;
     const dup = db.customers.find(
       (c) =>
         c.businessId === req.body.businessId &&
@@ -5676,7 +5833,7 @@ async function startServer() {
       partyType: (req.body.partyType === 'organization' ? 'organization' : 'individual') as 'individual' | 'organization',
       contactPerson: String(req.body.contactPerson || '').trim(),
       phone,
-      email: String(req.body.email || '').trim(),
+      email,
       address: String(req.body.address || '').trim(),
       debtLimit: req.body.debtLimit !== undefined ? Math.max(0, Number(req.body.debtLimit)) : undefined,
       balance: 0,
@@ -5697,10 +5854,23 @@ async function startServer() {
     }
     if (!assertBusinessAccess(db, req.authUser!, cust.businessId, res)) return;
     const body = (req.body || {}) as Record<string, unknown>;
-    if (body.name !== undefined && String(body.name).trim()) cust.name = String(body.name).trim();
+    const nextName = body.name !== undefined && String(body.name).trim() ? String(body.name).trim() : cust.name;
+    const nextPhone = body.phone !== undefined ? String(body.phone).trim() : cust.phone;
+    const nextEmail = body.email !== undefined ? String(body.email).trim() : cust.email;
+    if (
+      !assertNotBlacklisted(
+        db,
+        cust.businessId,
+        { name: nextName, phone: nextPhone, email: nextEmail, excludeCustomerId: cust.id },
+        res
+      )
+    ) {
+      return;
+    }
+    cust.name = nextName;
     if (body.partyType === 'individual' || body.partyType === 'organization') cust.partyType = body.partyType;
-    if (body.phone !== undefined) cust.phone = String(body.phone).trim();
-    if (body.email !== undefined) cust.email = String(body.email).trim();
+    cust.phone = nextPhone;
+    cust.email = nextEmail;
     if (body.address !== undefined) cust.address = String(body.address).trim();
     if (body.contactPerson !== undefined) cust.contactPerson = String(body.contactPerson).trim();
     if (body.debtLimit !== undefined) cust.debtLimit = Math.max(0, Number(body.debtLimit));
@@ -6532,6 +6702,22 @@ async function startServer() {
       return;
     }
     const pricingTier = (req.body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
+    const qtNewCust = (req.body.newCustomer || {}) as Record<string, unknown>;
+    if (
+      !assertNotBlacklisted(
+        db,
+        req.body.businessId,
+        {
+          customerId: req.body.customerId,
+          name: String(qtNewCust.name || req.body.customerName || ''),
+          phone: String(qtNewCust.phone || req.body.customerPhone || ''),
+          email: String(qtNewCust.email || req.body.customerEmail || ''),
+        },
+        res
+      )
+    ) {
+      return;
+    }
     const ensuredCustomer = autoEnsureCustomerForDoc(db, req.authUser!, req.body.businessId, req.body || {});
     if (req.body.autoSaveToCatalog !== false) {
       autoEnsureCatalogItemsForLines(
@@ -6731,6 +6917,22 @@ async function startServer() {
     }
 
     const pricingTier = (body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
+    const psNewCust = (body.newCustomer || {}) as Record<string, unknown>;
+    if (
+      !assertNotBlacklisted(
+        db,
+        businessId,
+        {
+          customerId: body.customerId ? String(body.customerId) : undefined,
+          name: String(psNewCust.name || body.customerName || ''),
+          phone: String(body.customerPhone || psNewCust.phone || ''),
+          email: String(psNewCust.email || body.customerEmail || ''),
+        },
+        res
+      )
+    ) {
+      return;
+    }
     const ensuredCustomer = autoEnsureCustomerForDoc(db, req.authUser!, businessId, body);
     const resolvedPhone = String(
       body.customerPhone ||
@@ -6918,6 +7120,22 @@ async function startServer() {
       res.status(409).json({ error: 'This quotation has already been converted to an invoice.' });
       return;
     }
+    const qtCust = db.customers.find((c) => c.id === qt.customerId);
+    if (
+      !assertNotBlacklisted(
+        db,
+        qt.businessId,
+        {
+          customerId: qt.customerId,
+          name: qt.customerName,
+          phone: qtCust?.phone,
+          email: qtCust?.email,
+        },
+        res
+      )
+    ) {
+      return;
+    }
     qt.status = 'converted';
     const invNum = `INV-2026-${String(db.invoices.length + 30).padStart(4, '0')}`;
     const subtotal = qt.subtotal ?? qt.total;
@@ -7011,6 +7229,22 @@ async function startServer() {
       res.status(409).json({
         error: `Customer debt limit (GHS ${limit.toFixed(2)}) would be exceeded. Current owed: GHS ${existingCust.balance.toFixed(2)}. Enable manager override to proceed.`,
       });
+      return;
+    }
+    const invNewCust = (req.body.newCustomer || {}) as Record<string, unknown>;
+    if (
+      !assertNotBlacklisted(
+        db,
+        req.body.businessId,
+        {
+          customerId: req.body.customerId,
+          name: String(invNewCust.name || req.body.customerName || ''),
+          phone: String(invNewCust.phone || req.body.customerPhone || ''),
+          email: String(invNewCust.email || req.body.customerEmail || ''),
+        },
+        res
+      )
+    ) {
       return;
     }
     const ensuredCustomer = autoEnsureCustomerForDoc(db, req.authUser!, req.body.businessId, req.body || {});
@@ -7195,8 +7429,23 @@ async function startServer() {
     if (!assertBusinessAccess(db, req.authUser!, inv.businessId, res)) return;
     const b = (req.body || {}) as Record<string, unknown>;
     if (inv.status === 'draft' && b.status === 'sent') {
-      inv.status = 'sent';
       const cust = db.customers.find((c) => c.id === inv.customerId);
+      if (
+        !assertNotBlacklisted(
+          db,
+          inv.businessId,
+          {
+            customerId: inv.customerId,
+            name: inv.customerName,
+            phone: cust?.phone,
+            email: cust?.email,
+          },
+          res
+        )
+      ) {
+        return;
+      }
+      inv.status = 'sent';
       if (cust) cust.balance = Math.round((cust.balance + inv.total) * 100) / 100;
       const netRevenue = Math.max(0, Math.round((inv.subtotal - (inv.discountTotal || 0)) * 100) / 100);
       const revAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '4000');
@@ -7249,6 +7498,20 @@ async function startServer() {
       return;
     }
     if (!assertBusinessAccess(db, req.authUser!, ir.businessId, res)) return;
+    if (
+      !assertNotBlacklisted(
+        db,
+        ir.businessId,
+        {
+          name: ir.customerName,
+          phone: ir.customerPhone,
+          email: ir.customerEmail,
+        },
+        res
+      )
+    ) {
+      return;
+    }
     let cust = db.customers.find(
       (c) =>
         c.businessId === ir.businessId &&
@@ -7356,7 +7619,10 @@ async function startServer() {
     inv.paidAmount = Math.min(inv.total, Math.round((inv.paidAmount + amount) * 100) / 100);
     inv.status = inv.paidAmount >= inv.total ? 'paid' : 'partial';
     const cust = db.customers.find((c) => c.id === inv.customerId);
-    if (cust) cust.balance = Math.max(0, Math.round((cust.balance - amount) * 100) / 100);
+    if (cust) {
+      cust.balance = Math.max(0, Math.round((cust.balance - amount) * 100) / 100);
+    }
+    const blacklistCleared = maybeAutoClearUnpaidBlacklist(db, cust, req.authUser!.fullName);
     if (targetAccount) targetAccount.balance = Math.round((targetAccount.balance + amount) * 100) / 100;
     const arAcc = db.ledgerAccounts.find(
       (a) => a.businessId === inv.businessId && a.code === '1100'
@@ -7431,7 +7697,7 @@ async function startServer() {
       receiptUrl,
       reviewUrl,
     });
-    res.status(201).json({ payment, invoice: inv, receiptUrl, receiptDownloadUrl, reviewUrl, smsSent });
+    res.status(201).json({ payment, invoice: inv, receiptUrl, receiptDownloadUrl, reviewUrl, smsSent, blacklistCleared });
   });
 
   app.delete('/api/workspace/payments/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -7948,6 +8214,21 @@ async function startServer() {
       return;
     }
     const cust = db.customers.find((c) => c.id === req.body.customerId);
+    if (
+      !assertNotBlacklisted(
+        db,
+        req.body.businessId,
+        {
+          customerId: req.body.customerId,
+          name: String(req.body.customerName || cust?.name || ''),
+          phone: String(req.body.customerPhone || cust?.phone || ''),
+          email: String(req.body.customerEmail || cust?.email || ''),
+        },
+        res
+      )
+    ) {
+      return;
+    }
     const emp = db.employees.find((e) => e.id === req.body.assignedEmployeeId);
     const bizForJob = db.businesses.find((item) => item.id === req.body.businessId);
     const baseAmount = Math.max(

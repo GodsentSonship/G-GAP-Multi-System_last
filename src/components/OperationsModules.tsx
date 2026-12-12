@@ -18,7 +18,8 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { api } from '../lib/api';
+import { api, extractBlacklistAlert } from '../lib/api';
+import { findBlacklistedCustomerMatch, type BlacklistMatch } from '../lib/blacklist';
 import { computeGraLevies, formatDate, formatDateTime, formatMoney } from '../lib/format';
 import { enqueueOutbox } from '../lib/outbox';
 import type {
@@ -28,6 +29,7 @@ import type {
   StockItem,
   SupplierPayment,
 } from '../types/ggap';
+import { BlacklistInlineWarning, BlacklistedCustomerModal } from './BlacklistedCustomerAlert';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
 
 const JOB_STATUS_LABELS: Record<PrintJobStatus, string> = {
@@ -100,6 +102,25 @@ export function PrintJobsPage() {
   const [empId, setEmpId] = useState(employees[0]?.id || '');
   const [dueDate, setDueDate] = useState(new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
+  const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
+
+  const selectedCustomer = useMemo(
+    () => customers.find((c) => c.id === customerId),
+    [customers, customerId]
+  );
+  const liveBlacklistMatch = useMemo(
+    () =>
+      findBlacklistedCustomerMatch({
+        businessId: bizId,
+        customers: workspace?.customers || [],
+        invoices: workspace?.invoices || [],
+        customerId,
+        name: selectedCustomer?.name,
+        phone: selectedCustomer?.phone,
+        email: selectedCustomer?.email,
+      }),
+    [bizId, workspace?.customers, workspace?.invoices, customerId, selectedCustomer]
+  );
 
   const stageCounts = useMemo(() => {
     const counts: Record<string, number> = { all: jobs.length };
@@ -127,6 +148,10 @@ export function PrintJobsPage() {
 
   async function createJob(e: React.FormEvent) {
     e.preventDefault();
+    if (liveBlacklistMatch) {
+      setBlacklistModalMatch(liveBlacklistMatch);
+      return;
+    }
     try {
       await api.createPrintJob({
         businessId: bizId,
@@ -149,7 +174,12 @@ export function PrintJobsPage() {
       await refreshWorkspace();
       toast('Print job card created.');
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistModalMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     }
   }
 
@@ -365,7 +395,7 @@ export function PrintJobsPage() {
             >
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name}
+                  {c.name}{c.isBlacklisted ? ' [BLACKLISTED]' : ''}
                 </option>
               ))}
             </select>
@@ -393,6 +423,13 @@ export function PrintJobsPage() {
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             />
           </div>
+          {liveBlacklistMatch && (
+            <BlacklistInlineWarning
+              match={liveBlacklistMatch}
+              currency={currency}
+              onReview={() => setBlacklistModalMatch(liveBlacklistMatch)}
+            />
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -654,6 +691,11 @@ export function PrintJobsPage() {
         busy={busy}
         onConfirm={() => void confirmDeleteJob()}
         onCancel={() => setDeleteJob(null)}
+      />
+      <BlacklistedCustomerModal
+        open={Boolean(blacklistModalMatch)}
+        initialMatch={blacklistModalMatch}
+        onClose={() => setBlacklistModalMatch(null)}
       />
     </div>
   );

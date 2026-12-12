@@ -196,6 +196,8 @@ export interface Department {
   status: 'active' | 'inactive';
 }
 
+export type BlacklistReasonType = 'unpaid_job' | 'misconduct' | 'fraud_chargeback' | 'other';
+
 export interface Customer {
   id: string;
   businessId: string;
@@ -209,6 +211,11 @@ export interface Customer {
   ghanaPostGps?: string;
   debtLimit?: number;
   balance: number;
+  isBlacklisted?: boolean;
+  blacklistReasonType?: BlacklistReasonType;
+  blacklistReason?: string;
+  blacklistedAt?: string;
+  blacklistedBy?: string;
   createdAt?: string;
 }
 

@@ -16,7 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { api } from '../lib/api';
+import { api, extractBlacklistAlert } from '../lib/api';
+import { findBlacklistedCustomerMatch, type BlacklistMatch } from '../lib/blacklist';
 import {
   CATALOG_CATEGORIES,
   calculateLargeFormatPricing,
@@ -33,6 +34,7 @@ import type {
   PriceSampleItem,
   PriceSampleList,
 } from '../types/ggap';
+import { BlacklistInlineWarning, BlacklistedCustomerModal } from './BlacklistedCustomerAlert';
 import { ConfirmDialog, EmptyState, StatusLabel } from './UiPrimitives';
 
 interface DraftSampleLine extends PriceSampleItem {
@@ -352,6 +354,7 @@ export function NewSamplePriceListPage() {
   });
   const [itemBusy, setItemBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
 
   const selectedCatalogIds = useMemo(
     () => new Set(selectedLines.filter((l) => l.itemId).map((l) => l.itemId as string)),
@@ -372,6 +375,49 @@ export function NewSamplePriceListPage() {
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === customerId),
     [customers, customerId]
+  );
+
+  const liveBlacklistMatch = useMemo(
+    () =>
+      findBlacklistedCustomerMatch({
+        businessId: bizId,
+        customers: workspace?.customers || [],
+        invoices: workspace?.invoices || [],
+        customerId: customerId === 'walk-in' || customerId === 'new-inline' ? undefined : customerId,
+        name:
+          customerId === 'new-inline'
+            ? newCustInline.name
+            : selectedCustomer?.name,
+        phone:
+          customerPhone ||
+          (customerId === 'new-inline' ? newCustInline.phone : selectedCustomer?.phone),
+        email:
+          customerId === 'new-inline' ? newCustInline.email : selectedCustomer?.email,
+      }),
+    [
+      bizId,
+      workspace?.customers,
+      workspace?.invoices,
+      customerId,
+      customerPhone,
+      newCustInline.name,
+      newCustInline.phone,
+      newCustInline.email,
+      selectedCustomer,
+    ]
+  );
+
+  const quickCustBlacklistMatch = useMemo(
+    () =>
+      findBlacklistedCustomerMatch({
+        businessId: bizId,
+        customers: workspace?.customers || [],
+        invoices: workspace?.invoices || [],
+        name: custForm.name,
+        phone: custForm.phone,
+        email: custForm.email,
+      }),
+    [bizId, workspace?.customers, workspace?.invoices, custForm.name, custForm.phone, custForm.email]
   );
 
   useEffect(() => {
@@ -514,6 +560,10 @@ export function NewSamplePriceListPage() {
 
   async function saveQuickCustomer(e: React.FormEvent) {
     e.preventDefault();
+    if (quickCustBlacklistMatch) {
+      setBlacklistModalMatch(quickCustBlacklistMatch);
+      return;
+    }
     setCustBusy(true);
     try {
       const created = await api.createCustomer({
@@ -528,7 +578,12 @@ export function NewSamplePriceListPage() {
       setCustModalOpen(false);
       toast(`Customer "${created.name}" created & selected.`);
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistModalMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     } finally {
       setCustBusy(false);
     }
@@ -645,6 +700,11 @@ export function NewSamplePriceListPage() {
       return;
     }
 
+    if (liveBlacklistMatch) {
+      setBlacklistModalMatch(liveBlacklistMatch);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const custName =
@@ -731,7 +791,12 @@ export function NewSamplePriceListPage() {
       toast(`Sample price list ${created.sampleNumber} saved.`);
       navigate(`/sales/sample-prices/${created.id}`);
     } catch (err) {
-      toast((err as Error).message, 'error');
+      const alertMatch = extractBlacklistAlert(err);
+      if (alertMatch) {
+        setBlacklistModalMatch(alertMatch);
+      } else {
+        toast((err as Error).message, 'error');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -794,6 +859,7 @@ export function NewSamplePriceListPage() {
                 <option key={c.id} value={c.id}>
                   {c.name}
                   {c.phone ? ` (${c.phone})` : ''}
+                  {c.isBlacklisted ? ' [BLACKLISTED]' : ''}
                 </option>
               ))}
             </select>
@@ -876,6 +942,14 @@ export function NewSamplePriceListPage() {
               This new customer will automatically be saved to your Customers directory when you save or send this price list.
             </p>
           </div>
+        )}
+
+        {liveBlacklistMatch && (
+          <BlacklistInlineWarning
+            match={liveBlacklistMatch}
+            currency={currency}
+            onReview={() => setBlacklistModalMatch(liveBlacklistMatch)}
+          />
         )}
 
         <div className="grid gap-4 md:grid-cols-2">
@@ -1267,6 +1341,13 @@ export function NewSamplePriceListPage() {
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               />
             </div>
+            {quickCustBlacklistMatch && (
+              <BlacklistInlineWarning
+                match={quickCustBlacklistMatch}
+                currency={currency}
+                onReview={() => setBlacklistModalMatch(quickCustBlacklistMatch)}
+              />
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1286,6 +1367,12 @@ export function NewSamplePriceListPage() {
           </form>
         </div>
       )}
+
+      <BlacklistedCustomerModal
+        open={Boolean(blacklistModalMatch)}
+        initialMatch={blacklistModalMatch}
+        onClose={() => setBlacklistModalMatch(null)}
+      />
 
       {/* Quick Create Catalog Item Modal (matching invoice builder) */}
       {itemModalOpen && (
