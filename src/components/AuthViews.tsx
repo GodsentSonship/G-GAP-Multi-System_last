@@ -1,18 +1,145 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, ArrowLeft, CheckCircle2, Eye, EyeOff, Lock, ShieldCheck, X } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
+  ShieldCheck,
+  User,
+  X,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { EmployeeOnboardingForm } from './EmployeeOnboardingForm';
+
+const REMEMBERED_EMAIL_KEY = 'ggap_remembered_email';
+
+function GoogleMark() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-4 shrink-0" aria-hidden="true">
+      <path
+        fill="#EA4335"
+        d="M12 10.2v3.9h5.4c-.2 1.2-1.5 3.6-5.4 3.6-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.1 14.6 2.2 12 2.2 6.6 2.2 2.2 6.6 2.2 12s4.4 9.8 9.8 9.8c5.7 0 9.4-4 9.4-9.6 0-.6-.1-1.1-.2-1.6H12z"
+      />
+      <path
+        fill="#34A853"
+        d="M3.3 7.5l3.2 2.3C7.4 7.7 9.5 6.2 12 6.2c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.1 14.6 2.2 12 2.2 8.2 2.2 4.9 4.4 3.3 7.5z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M12 21.8c2.6 0 4.8-.9 6.4-2.4l-3-2.5c-.8.6-1.9 1-3.4 1-2.6 0-4.8-1.7-5.6-4.1l-3.2 2.5c1.6 3.2 4.9 5.5 8.8 5.5z"
+      />
+      <path
+        fill="#4285F4"
+        d="M21.4 12.2c0-.6-.1-1.2-.2-1.8H12v3.9h5.4c-.3 1.4-1.1 2.5-2.1 3.1l3 2.5c1.8-1.7 3.1-4.2 3.1-7.7z"
+      />
+    </svg>
+  );
+}
+
+function ChamferCornerBrackets() {
+  return (
+    <>
+      {/* Top-right luminous cyan glass corner bracket */}
+      <svg
+        viewBox="0 0 64 64"
+        className="pointer-events-none absolute -top-2 -right-2 z-20 size-12 text-sky-400/80 drop-shadow-[0_0_12px_rgba(56,189,248,0.45)]"
+        aria-hidden="true"
+      >
+        <path
+          d="M18 10 L48 10 Q54 10 54 16 L54 46 Z"
+          fill="rgba(56, 189, 248, 0.16)"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+      </svg>
+      {/* Bottom-left luminous cyan glass corner bracket */}
+      <svg
+        viewBox="0 0 64 64"
+        className="pointer-events-none absolute -bottom-2 -left-2 z-20 size-12 text-sky-400/80 drop-shadow-[0_0_12px_rgba(56,189,248,0.45)]"
+        aria-hidden="true"
+      >
+        <path
+          d="M10 18 L10 48 Q10 54 16 54 L46 54 Z"
+          fill="rgba(56, 189, 248, 0.16)"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+      </svg>
+    </>
+  );
+}
+
+function GlassyChamferCard({
+  children,
+  className = '',
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={`relative ${className}`}>
+      <ChamferCornerBrackets />
+      <div className="auth-chamfer-frame">
+        <div className="auth-chamfer-inner p-6 sm:p-8 text-slate-100">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function GlassyAuthStage({
+  backLabel,
+  onBack,
+  children,
+  maxWidthClass = 'max-w-[460px]',
+}: {
+  backLabel: string;
+  onBack: () => void;
+  children: React.ReactNode;
+  maxWidthClass?: string;
+}) {
+  return (
+    <div className="auth-obsidian-stage flex min-h-screen flex-col items-center justify-center px-4 py-8 sm:px-6">
+      <div className="auth-light-ribbon" aria-hidden="true" />
+
+      <div className={`relative z-10 mb-5 flex w-full ${maxWidthClass} items-center justify-between gap-4`}>
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-300 transition-colors hover:text-white cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <ArrowLeft className="size-4" />
+          {backLabel}
+        </button>
+        <span className="text-xs font-medium tracking-wide text-slate-400 whitespace-nowrap shrink-0">
+          G&apos;GAP Multi-System
+        </span>
+      </div>
+
+      <div className={`relative z-10 w-full ${maxWidthClass}`}>{children}</div>
+    </div>
+  );
+}
+
+const DARK_INPUT_WRAP =
+  'flex h-11 w-full items-center gap-2.5 rounded-lg border border-white/15 bg-[#0a1322]/85 px-3 text-sm text-white transition focus-within:border-sky-400/80 focus-within:ring-2 focus-within:ring-sky-400/20';
 
 function PasswordResetFlow({
   initialEmail = '',
   submitLabel = 'Change password',
   requestLabel = 'Send code by SMS',
+  darkGlass = true,
   onSuccess,
 }: {
   initialEmail?: string;
   submitLabel?: string;
   requestLabel?: string;
+  darkGlass?: boolean;
   onSuccess: (emailUsed: string) => void;
 }) {
   const { toast } = useApp();
@@ -29,6 +156,10 @@ function PasswordResetFlow({
   const [smsWarning, setSmsWarning] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    if (initialEmail && !email) setEmail(initialEmail);
+  }, [initialEmail]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -99,14 +230,29 @@ function PasswordResetFlow({
     }
   }
 
+  const labelCls = darkGlass ? 'font-medium text-slate-200' : 'font-medium text-foreground';
+  const mutedCls = darkGlass ? 'text-slate-300' : 'text-muted-foreground';
+  const inputCls = darkGlass
+    ? 'h-11 w-full rounded-lg border border-white/15 bg-[#0a1322]/85 px-3 text-sm text-white placeholder:text-slate-400 focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-400/20'
+    : 'h-10 w-full rounded-md border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none';
+  const primaryBtnCls = darkGlass
+    ? 'min-h-[44px] w-full rounded-lg bg-gradient-to-r from-[#1d75e8] to-[#0ea5e9] px-4 text-sm font-semibold text-white shadow-[0_10px_28px_-8px_rgba(14,165,233,0.65)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer'
+    : 'min-h-[42px] w-full rounded-md bg-primary text-sm font-medium text-primary-foreground transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer';
+
   if (step === 'done') {
     return (
-      <div className="mt-4 space-y-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-4 text-sm">
-        <div className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-400">
-          <CheckCircle2 className="size-4 shrink-0" />
+      <div
+        className={`mt-4 space-y-3 rounded-lg border p-4 text-sm ${
+          darkGlass
+            ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+            : 'border-emerald-500/30 bg-emerald-500/5'
+        }`}
+      >
+        <div className="flex items-center gap-2 font-semibold">
+          <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />
           Password updated successfully
         </div>
-        <p className="text-xs text-muted-foreground">
+        <p className={`text-xs ${mutedCls}`}>
           You can now sign in with your email and new password.
         </p>
       </div>
@@ -114,38 +260,56 @@ function PasswordResetFlow({
   }
 
   return (
-    <div className="mt-3 space-y-3">
-      <p className="text-sm text-muted-foreground">
+    <div className="mt-3 space-y-3.5">
+      <p className={`text-sm ${mutedCls}`}>
         {step === 'ask'
-          ? "Enter your account email and registered phone number. We'll text you a one-time 6-digit verification code."
-          : `Enter the 6-digit SMS code sent for ${email.trim()} and choose a new password.`}
+          ? "Enter your account email and registered phone number. We'll send a one-time 6-digit verification code."
+          : `Enter the 6-digit code sent for ${email.trim()} and choose a new password.`}
       </p>
 
       {errorMsg && (
-        <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <div
+          className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+            darkGlass
+              ? 'border-red-400/40 bg-red-500/15 text-red-200'
+              : 'border-destructive/40 bg-destructive/10 text-destructive'
+          }`}
+        >
           <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
           <span>{errorMsg}</span>
         </div>
       )}
 
       {smsWarning && (
-        <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+        <div
+          className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs ${
+            darkGlass
+              ? 'border-amber-400/40 bg-amber-500/15 text-amber-200'
+              : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+          }`}
+        >
           <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
           <span>{smsWarning}</span>
         </div>
       )}
 
       {statusMessage && step === 'code' && (
-        <div className="flex items-start gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-primary">
+        <div
+          className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+            darkGlass
+              ? 'border-sky-400/35 bg-sky-500/10 text-sky-200'
+              : 'border-primary/30 bg-primary/5 text-primary'
+          }`}
+        >
           <ShieldCheck className="mt-0.5 size-3.5 shrink-0" />
           <span>{statusMessage}</span>
         </div>
       )}
 
       {step === 'ask' ? (
-        <form onSubmit={requestCode} className="space-y-3">
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium">Email</span>
+        <form onSubmit={requestCode} className="space-y-3.5">
+          <label className="block space-y-1.5 text-sm">
+            <span className={labelCls}>Email Address</span>
             <input
               type="email"
               required
@@ -153,11 +317,11 @@ function PasswordResetFlow({
               placeholder="name@company.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none"
+              className={inputCls}
             />
           </label>
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium">Registered phone number</span>
+          <label className="block space-y-1.5 text-sm">
+            <span className={labelCls}>Registered Phone Number</span>
             <input
               type="tel"
               required
@@ -165,25 +329,17 @@ function PasswordResetFlow({
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               placeholder="e.g. 055 000 0000 or +233550000000"
-              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none"
+              className={inputCls}
             />
           </label>
-          <button
-            type="submit"
-            disabled={busy || cooldown > 0}
-            className="min-h-[42px] w-full rounded-md bg-primary text-sm font-medium text-primary-foreground transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
-          >
-            {busy
-              ? 'Sending code...'
-              : cooldown > 0
-                ? `Try again in ${cooldown}s`
-                : requestLabel}
+          <button type="submit" disabled={busy || cooldown > 0} className={primaryBtnCls}>
+            {busy ? 'Sending code...' : cooldown > 0 ? `Try again in ${cooldown}s` : requestLabel}
           </button>
         </form>
       ) : (
-        <form onSubmit={confirmCode} className="space-y-3">
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium">6-digit SMS code</span>
+        <form onSubmit={confirmCode} className="space-y-3.5">
+          <label className="block space-y-1.5 text-sm">
+            <span className={labelCls}>6-digit SMS Code</span>
             <input
               inputMode="numeric"
               autoComplete="one-time-code"
@@ -192,11 +348,11 @@ function PasswordResetFlow({
               placeholder="000000"
               value={code}
               onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              className="h-10 w-full rounded-md border border-input bg-background px-3 font-mono text-base tracking-[0.25em] focus:border-primary focus:outline-none"
+              className={`${inputCls} font-mono text-base tracking-[0.25em]`}
             />
           </label>
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium">New password</span>
+          <label className="block space-y-1.5 text-sm">
+            <span className={labelCls}>New Password</span>
             <div className="relative">
               <input
                 type={showNew ? 'text' : 'password'}
@@ -206,12 +362,14 @@ function PasswordResetFlow({
                 placeholder="At least 8 characters"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                className="h-10 w-full rounded-md border border-input bg-background px-3 pr-10 text-sm focus:border-primary focus:outline-none"
+                className={`${inputCls} pr-10`}
               />
               <button
                 type="button"
                 onClick={() => setShowNew((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                className={`absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer ${
+                  darkGlass ? 'text-slate-400 hover:text-white' : 'text-muted-foreground hover:text-foreground'
+                }`}
                 aria-label={showNew ? 'Hide password' : 'Show password'}
               >
                 {showNew ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
@@ -220,9 +378,7 @@ function PasswordResetFlow({
             {newPassword.length > 0 && (
               <span
                 className={`block text-[11px] ${
-                  newPassword.length >= 8
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-muted-foreground'
+                  newPassword.length >= 8 ? 'text-emerald-400' : mutedCls
                 }`}
               >
                 {newPassword.length >= 8
@@ -231,8 +387,8 @@ function PasswordResetFlow({
               </span>
             )}
           </label>
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium">Confirm new password</span>
+          <label className="block space-y-1.5 text-sm">
+            <span className={labelCls}>Confirm New Password</span>
             <div className="relative">
               <input
                 type={showConfirm ? 'text' : 'password'}
@@ -242,29 +398,27 @@ function PasswordResetFlow({
                 placeholder="Re-enter new password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="h-10 w-full rounded-md border border-input bg-background px-3 pr-10 text-sm focus:border-primary focus:outline-none"
+                className={`${inputCls} pr-10`}
               />
               <button
                 type="button"
                 onClick={() => setShowConfirm((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                className={`absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer ${
+                  darkGlass ? 'text-slate-400 hover:text-white' : 'text-muted-foreground hover:text-foreground'
+                }`}
                 aria-label={showConfirm ? 'Hide password' : 'Show password'}
               >
                 {showConfirm ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
               </button>
             </div>
             {confirmPassword.length > 0 && newPassword !== confirmPassword && (
-              <span className="block text-[11px] text-destructive">Passwords do not match</span>
+              <span className="block text-[11px] text-red-400">Passwords do not match</span>
             )}
           </label>
-          <button
-            type="submit"
-            disabled={busy}
-            className="min-h-[42px] w-full rounded-md bg-primary text-sm font-medium text-primary-foreground transition hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
-          >
+          <button type="submit" disabled={busy} className={primaryBtnCls}>
             {busy ? 'Updating password...' : submitLabel}
           </button>
-          <div className="flex items-center justify-between pt-1 text-xs text-muted-foreground">
+          <div className={`flex items-center justify-between pt-1 text-xs ${mutedCls}`}>
             <button
               type="button"
               onClick={() => {
@@ -272,7 +426,7 @@ function PasswordResetFlow({
                 setCode('');
                 setErrorMsg('');
               }}
-              className="underline hover:text-foreground cursor-pointer"
+              className="underline hover:text-white cursor-pointer"
             >
               Change email / phone
             </button>
@@ -280,7 +434,7 @@ function PasswordResetFlow({
               type="button"
               disabled={busy || cooldown > 0}
               onClick={() => void requestCode()}
-              className="underline hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+              className="underline hover:text-white disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
             >
               {cooldown > 0 ? `Resend code in ${cooldown}s` : 'Resend code'}
             </button>
@@ -293,22 +447,37 @@ function PasswordResetFlow({
 
 export function AuthPage() {
   const { user, navigate, setAuthUser, toast } = useApp();
-  const [tab, setTab] = useState<'signin' | 'signup'>('signin');
+  const prefersReducedMotion = useReducedMotion();
+  const [backMode, setBackMode] = useState<'signup' | 'reset'>('signup');
+  const [flipped, setFlipped] = useState(false);
   const [signupLocked, setSignupLocked] = useState<boolean>(true);
   const [email, setEmail] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [fullName, setFullName] = useState('');
   const [showPass, setShowPass] = useState(false);
+  const [showSignupConfirm, setShowSignupConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-
-  // Forgot password modal state
-  const [resetOpen, setResetOpen] = useState(false);
 
   // Google account chooser modal
   const [googleOpen, setGoogleOpen] = useState(false);
   const [googleEmail, setGoogleEmail] = useState('');
   const [selectedGoogleAccount, setSelectedGoogleAccount] = useState<string | null>(null);
   const [googlePassword, setGooglePassword] = useState('');
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(REMEMBERED_EMAIL_KEY);
+      if (saved) {
+        setEmail(saved);
+        setRememberMe(true);
+      }
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+  }, []);
 
   useEffect(() => {
     if (user) {
@@ -321,18 +490,36 @@ export function AuthPage() {
       .getAuthStatus()
       .then((res) => {
         setSignupLocked(res.signupLocked);
-        if (res.signupLocked) setTab('signin');
+        if (res.signupLocked) {
+          setBackMode('reset');
+        }
       })
       .catch(() => {
         setSignupLocked(true);
+        setBackMode('reset');
       });
   }, []);
+
+  function openBackFace(mode: 'signup' | 'reset') {
+    setBackMode(mode);
+    setFlipped(true);
+  }
 
   async function handleSignIn(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
     try {
-      const res = await api.login(email, password);
+      const cleanEmail = email.trim();
+      const res = await api.login(cleanEmail, password);
+      try {
+        if (rememberMe && cleanEmail) {
+          window.localStorage.setItem(REMEMBERED_EMAIL_KEY, cleanEmail);
+        } else {
+          window.localStorage.removeItem(REMEMBERED_EMAIL_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
       setAuthUser(res.user);
       toast(`Welcome back, ${res.user.fullName}.`);
       navigate(res.user.needsOnboarding ? '/onboarding' : '/hub', { replace: true });
@@ -347,6 +534,18 @@ export function AuthPage() {
     e.preventDefault();
     if (signupLocked) {
       toast('Account creation is locked. Ask your administrator / CEO for access.', 'error');
+      return;
+    }
+    if (password.length < 8) {
+      toast('Password must be at least 8 characters long.', 'error');
+      return;
+    }
+    if (password !== confirmPassword) {
+      toast('Passwords do not match.', 'error');
+      return;
+    }
+    if (!acceptedTerms) {
+      toast('Please agree to the Terms & Privacy Policy to continue.', 'error');
       return;
     }
     setSubmitting(true);
@@ -385,354 +584,493 @@ export function AuthPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-sidebar px-4 py-8">
-      <div className="mb-4 w-full max-w-md">
-        <button
-          type="button"
-          onClick={() => navigate('/')}
-          className="inline-flex items-center gap-1.5 text-sm text-sidebar-foreground/80 hover:text-sidebar-foreground cursor-pointer"
+    <GlassyAuthStage backLabel="Back to G'GAP website" onBack={() => navigate('/')}>
+      <div style={{ perspective: 1400 }}>
+        <motion.div
+          animate={{ rotateY: flipped ? 180 : 0 }}
+          transition={
+            prefersReducedMotion
+              ? { duration: 0 }
+              : { duration: 0.72, ease: [0.22, 1, 0.36, 1] }
+          }
+          style={{ transformStyle: 'preserve-3d' }}
+          className="grid grid-cols-1"
         >
-          <ArrowLeft className="size-4" />
-          Back to G'GAP website
-        </button>
-      </div>
-
-      <div className="w-full max-w-md rounded-xl border border-border bg-card text-card-foreground shadow-xl">
-        <div className="space-y-1.5 p-5 sm:p-6">
-          <h1 className="text-2xl font-semibold tracking-tight">G'GAP Multi-System</h1>
-          <p className="text-sm text-muted-foreground">
-            Multi-business management for Ghanaian enterprises.
-          </p>
-        </div>
-
-        <div className="p-5 pt-0 sm:p-6 sm:pt-0">
-          {signupLocked ? (
-            <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-border bg-muted/50 px-3.5 py-2.5 text-xs text-muted-foreground">
-              <Lock className="mt-0.5 size-3.5 shrink-0 text-primary" />
-              <span>
-                <strong className="text-foreground">Create account locked.</strong> An Administrator / CEO account is already registered. Hired staff should sign in with their issued default credentials.
-              </span>
-            </div>
-          ) : (
-            <div className="mb-4 grid w-full grid-cols-2 rounded-lg bg-muted p-1 text-muted-foreground">
-              <button
-                type="button"
-                onClick={() => setTab('signin')}
-                className={`min-h-[36px] rounded-md px-3 py-1 text-sm font-medium transition-all cursor-pointer ${
-                  tab === 'signin'
-                    ? 'bg-background text-foreground shadow-sm'
-                    : 'hover:text-foreground'
-                }`}
-              >
-                Sign in
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('signup')}
-                className={`min-h-[36px] rounded-md px-3 py-1 text-sm font-medium transition-all cursor-pointer ${
-                  tab === 'signup'
-                    ? 'bg-background text-foreground shadow-sm'
-                    : 'hover:text-foreground'
-                }`}
-              >
-                Setup CEO account
-              </button>
-            </div>
-          )}
-
-          {tab === 'signin' ? (
-            <form onSubmit={handleSignIn} className="space-y-4">
-              <div className="space-y-1.5">
-                <label htmlFor="auth-email" className="text-sm font-medium">
-                  Email
-                </label>
-                <input
-                  id="auth-email"
-                  type="email"
-                  required
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="flex h-11 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  placeholder="name@company.com"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="auth-password" className="text-sm font-medium">
-                  Password
-                </label>
-                <div className="relative">
-                  <input
-                    id="auth-password"
-                    type={showPass ? 'text' : 'password'}
-                    required
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="flex h-11 w-full rounded-md border border-input bg-background px-3 pr-11 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                  <button
-                    type="button"
-                    aria-label={showPass ? 'Hide password' : 'Show password'}
-                    onClick={() => setShowPass((s) => !s)}
-                    className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
-                  >
-                    {showPass ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex min-h-[44px] w-full items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
-              >
-                {submitting ? 'Signing in...' : 'Sign in'}
-              </button>
-
-              <div className="text-right">
-                <button
-                  type="button"
-                  onClick={() => setResetOpen(true)}
-                  className="text-sm text-primary underline cursor-pointer"
-                >
-                  Forgot password?
-                </button>
-              </div>
-            </form>
-          ) : !signupLocked ? (
-            <form onSubmit={handleSignUp} className="space-y-4">
-              <div className="rounded-md border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-foreground">
-                The first account created becomes the system <strong>CEO / Administrator</strong> and immediately locks public registration.
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="signup-name" className="text-sm font-medium">
-                  Full name
-                </label>
-                <input
-                  id="signup-name"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  className="flex h-11 w-full rounded-md border border-input bg-background px-3 text-sm"
-                  placeholder="e.g. Kwabena Osei"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="signup-email" className="text-sm font-medium">
-                  Email
-                </label>
-                <input
-                  id="signup-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="flex h-11 w-full rounded-md border border-input bg-background px-3 text-sm"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="signup-password" className="text-sm font-medium">
-                  Password
-                </label>
-                <div className="relative">
-                  <input
-                    id="signup-password"
-                    type={showPass ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    placeholder="At least 8 characters"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="flex h-11 w-full rounded-md border border-input bg-background px-3 pr-11 text-sm"
-                  />
-                  <button
-                    type="button"
-                    aria-label={showPass ? 'Hide password' : 'Show password'}
-                    onClick={() => setShowPass((s) => !s)}
-                    className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
-                  >
-                    {showPass ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                  </button>
-                </div>
-              </div>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex min-h-[44px] w-full items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
-              >
-                {submitting ? 'Creating account...' : 'Create account'}
-              </button>
-            </form>
-          ) : null}
-
-          <div className="my-4 flex items-center gap-3 text-xs text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            or
-            <span className="h-px flex-1 bg-border" />
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setGoogleOpen(true)}
-            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-input bg-background px-4 text-sm font-medium shadow-sm hover:bg-secondary cursor-pointer"
-          >
-            Continue with Google
-          </button>
-
-          <p className="mt-4 text-center text-sm text-muted-foreground">
-            <button
-              type="button"
-              onClick={() => navigate('/setup-help')}
-              className="underline hover:text-foreground cursor-pointer"
-            >
-              Need help signing in?
-            </button>
-            {' · '}
-            <button
-              type="button"
-              onClick={() => navigate('/recover')}
-              className="underline hover:text-foreground cursor-pointer"
-            >
-              Lost administrator access?
-            </button>
-          </p>
-        </div>
-      </div>
-
-      {/* Reset Password Modal */}
-      {resetOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Reset your password"
-          onClick={() => setResetOpen(false)}
-        >
+          {/* FRONT FACE: SIGN IN */}
           <div
-            className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
+            aria-hidden={flipped}
+            style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden' }}
+            className={`col-start-1 row-start-1 ${flipped ? 'pointer-events-none' : ''}`}
           >
-            <div className="flex items-center justify-between border-b border-border pb-3">
-              <h2 className="text-lg font-semibold">Reset your password</h2>
-              <button
-                type="button"
-                onClick={() => setResetOpen(false)}
-                className="p-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
-                aria-label="Close"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-            <PasswordResetFlow
-              initialEmail={email}
-              onSuccess={(usedEmail) => {
-                setEmail(usedEmail);
-                setPassword('');
-                setResetOpen(false);
-              }}
-            />
-          </div>
-        </div>
-      )}
+            <GlassyChamferCard>
+              <div className="mb-6 space-y-1.5">
+                <h1 className="text-3xl font-bold tracking-tight text-white">
+                  Welcome <span className="text-sky-400">Back</span>
+                </h1>
+                <p className="text-sm text-slate-300">
+                  Enter your credentials to access your secure account
+                </p>
+              </div>
 
-      {/* Continue with Google Modal */}
-      {googleOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-3">
-              <h2 className="text-lg font-semibold">
-                {selectedGoogleAccount ? 'Verify Google Account' : 'Choose a Google Account'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => {
-                  setGoogleOpen(false);
-                  setSelectedGoogleAccount(null);
-                  setGooglePassword('');
-                }}
-                className="p-1.5 text-muted-foreground hover:text-foreground cursor-pointer"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-            {selectedGoogleAccount ? (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleGoogleContinue(selectedGoogleAccount, googlePassword);
-                }}
-                className="space-y-3"
-              >
-                <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs">
-                  Signing in as <span className="font-semibold text-foreground">{selectedGoogleAccount}</span>
+              <form onSubmit={handleSignIn} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-email" className="block text-xs font-medium text-slate-200">
+                    Email Address
+                  </label>
+                  <div className={DARK_INPUT_WRAP}>
+                    <Mail className="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+                    <input
+                      id="auth-email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      className="h-full w-full bg-transparent text-sm text-white placeholder:text-slate-400 focus:outline-none"
+                      placeholder="name@company.com"
+                    />
+                  </div>
                 </div>
-                <label className="block space-y-1 text-sm">
-                  <span className="font-medium">Account password</span>
-                  <input
-                    type="password"
-                    required
-                    autoFocus
-                    value={googlePassword}
-                    onChange={(e) => setGooglePassword(e.target.value)}
-                    placeholder="Enter account password"
-                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                  />
-                </label>
-                <div className="flex items-center justify-between gap-2">
+
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-password" className="block text-xs font-medium text-slate-200">
+                    Password
+                  </label>
+                  <div className={DARK_INPUT_WRAP}>
+                    <Lock className="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+                    <input
+                      id="auth-password"
+                      type={showPass ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter your password"
+                      className="h-full w-full bg-transparent text-sm text-white placeholder:text-slate-400 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showPass ? 'Hide password' : 'Show password'}
+                      onClick={() => setShowPass((s) => !s)}
+                      className="flex size-8 shrink-0 items-center justify-center text-slate-400 transition-colors hover:text-white cursor-pointer"
+                    >
+                      {showPass ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={rememberMe}
+                      onChange={(e) => setRememberMe(e.target.checked)}
+                      className="size-4 rounded border-white/25 bg-[#0a1322] accent-sky-400 cursor-pointer"
+                    />
+                    <span>Remember me</span>
+                  </label>
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelectedGoogleAccount(null);
-                      setGooglePassword('');
-                    }}
-                    className="min-h-[40px] rounded-md border border-input px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+                    onClick={() => openBackFace('reset')}
+                    className="font-medium text-sky-400 transition-colors hover:text-sky-300 cursor-pointer whitespace-nowrap"
                   >
-                    Back
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="min-h-[40px] flex-1 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground cursor-pointer"
-                  >
-                    {submitting ? 'Verifying...' : 'Confirm & sign in'}
+                    Forgot password?
                   </button>
                 </div>
-              </form>
-            ) : (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleGoogleContinue(googleEmail);
-                }}
-                className="space-y-3"
-              >
-                <label className="block space-y-1 text-xs font-medium text-muted-foreground">
-                  <span>Enter your Google / workspace email</span>
-                  <input
-                    type="email"
-                    required
-                    autoFocus
-                    value={googleEmail}
-                    onChange={(e) => setGoogleEmail(e.target.value)}
-                    placeholder="you@company.com"
-                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
-                  />
-                </label>
+
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="min-h-[40px] w-full rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground cursor-pointer"
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#1d75e8] to-[#0ea5e9] px-5 text-sm font-semibold text-white shadow-[0_12px_30px_-8px_rgba(14,165,233,0.7)] transition hover:brightness-110 disabled:opacity-50 cursor-pointer"
                 >
-                  {submitting ? 'Continuing...' : 'Continue'}
+                  <span>{submitting ? 'Signing in...' : 'Sign In'}</span>
+                  <ArrowRight className="size-4" aria-hidden="true" />
                 </button>
               </form>
-            )}
+
+              <div className="my-5 flex items-center gap-3 text-[11px] font-medium tracking-wider text-slate-400">
+                <span className="h-px flex-1 bg-white/10" />
+                <span>OR CONTINUE WITH</span>
+                <span className="h-px flex-1 bg-white/10" />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setGoogleOpen(true)}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-lg border border-white/15 bg-white/[0.04] px-4 text-sm font-medium text-white transition hover:bg-white/[0.09] cursor-pointer"
+              >
+                <GoogleMark />
+                <span>Continue with Google</span>
+              </button>
+
+              <div className="mt-5 space-y-2 text-center text-xs text-slate-400">
+                {!signupLocked ? (
+                  <p>
+                    Don&apos;t have an account?{' '}
+                    <button
+                      type="button"
+                      onClick={() => openBackFace('signup')}
+                      className="font-semibold text-sky-400 hover:text-sky-300 cursor-pointer"
+                    >
+                      Sign up
+                    </button>
+                  </p>
+                ) : (
+                  <p>
+                    Administrator registration locked · Hired staff sign in with issued credentials
+                  </p>
+                )}
+
+                <p className="flex flex-wrap items-center justify-center gap-2 text-slate-400">
+                  <button
+                    type="button"
+                    onClick={() => navigate('/setup-help')}
+                    className="hover:text-slate-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    Need help signing in?
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => openBackFace('reset')}
+                    className="hover:text-slate-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    Reset via SMS
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/recover')}
+                    className="hover:text-slate-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    Admin recovery
+                  </button>
+                </p>
+              </div>
+            </GlassyChamferCard>
+          </div>
+
+          {/* BACK FACE: CREATE ACCOUNT (when unlocked) OR PASSWORD RESET (when locked or requested) */}
+          <div
+            aria-hidden={!flipped}
+            style={{
+              backfaceVisibility: 'hidden',
+              WebkitBackfaceVisibility: 'hidden',
+              transform: 'rotateY(180deg)',
+            }}
+            className={`col-start-1 row-start-1 ${!flipped ? 'pointer-events-none' : ''}`}
+          >
+            <GlassyChamferCard>
+              {backMode === 'signup' && !signupLocked ? (
+                <>
+                  <div className="mb-5 space-y-1.5">
+                    <h2 className="text-3xl font-bold tracking-tight text-white">
+                      Create <span className="text-sky-400">Account</span>
+                    </h2>
+                    <p className="text-sm text-slate-300">
+                      Set up the primary CEO / Administrator workspace account
+                    </p>
+                  </div>
+
+                  <form onSubmit={handleSignUp} className="space-y-3.5">
+                    <div className="space-y-1.5">
+                      <label htmlFor="signup-name" className="block text-xs font-medium text-slate-200">
+                        Full Name
+                      </label>
+                      <div className={DARK_INPUT_WRAP}>
+                        <User className="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+                        <input
+                          id="signup-name"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="Kwabena Osei"
+                          className="h-full w-full bg-transparent text-sm text-white placeholder:text-slate-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="signup-email" className="block text-xs font-medium text-slate-200">
+                        Email Address
+                      </label>
+                      <div className={DARK_INPUT_WRAP}>
+                        <Mail className="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+                        <input
+                          id="signup-email"
+                          type="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="name@company.com"
+                          className="h-full w-full bg-transparent text-sm text-white placeholder:text-slate-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <label htmlFor="signup-password" className="block text-xs font-medium text-slate-200">
+                          Password
+                        </label>
+                        <div className={DARK_INPUT_WRAP}>
+                          <Lock className="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+                          <input
+                            id="signup-password"
+                            type={showPass ? 'text' : 'password'}
+                            required
+                            minLength={8}
+                            placeholder="Min 8 chars"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            className="h-full w-full bg-transparent text-sm text-white placeholder:text-slate-400 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            aria-label={showPass ? 'Hide password' : 'Show password'}
+                            onClick={() => setShowPass((s) => !s)}
+                            className="flex size-7 shrink-0 items-center justify-center text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            {showPass ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label htmlFor="signup-confirm" className="block text-xs font-medium text-slate-200">
+                          Confirm Password
+                        </label>
+                        <div className={DARK_INPUT_WRAP}>
+                          <Lock className="size-4 shrink-0 text-slate-400" aria-hidden="true" />
+                          <input
+                            id="signup-confirm"
+                            type={showSignupConfirm ? 'text' : 'password'}
+                            required
+                            minLength={8}
+                            placeholder="Repeat password"
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            className="h-full w-full bg-transparent text-sm text-white placeholder:text-slate-400 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            aria-label={showSignupConfirm ? 'Hide password' : 'Show password'}
+                            onClick={() => setShowSignupConfirm((s) => !s)}
+                            className="flex size-7 shrink-0 items-center justify-center text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            {showSignupConfirm ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={acceptedTerms}
+                        onChange={(e) => setAcceptedTerms(e.target.checked)}
+                        className="size-4 rounded border-white/25 bg-[#0a1322] accent-sky-400 cursor-pointer"
+                      />
+                      <span>
+                        I agree to the{' '}
+                        <span className="font-medium text-sky-400">Terms &amp; Privacy Policy</span>
+                      </span>
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#1d75e8] to-[#0ea5e9] px-5 text-sm font-semibold text-white shadow-[0_12px_30px_-8px_rgba(14,165,233,0.7)] transition hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                    >
+                      <span>{submitting ? 'Creating account...' : 'Create Account'}</span>
+                      <ArrowRight className="size-4" aria-hidden="true" />
+                    </button>
+                  </form>
+
+                  <div className="my-4 flex items-center gap-3 text-[11px] font-medium tracking-wider text-slate-400">
+                    <span className="h-px flex-1 bg-white/10" />
+                    <span>OR CONTINUE WITH</span>
+                    <span className="h-px flex-1 bg-white/10" />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setGoogleOpen(true)}
+                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2.5 rounded-lg border border-white/15 bg-white/[0.04] px-4 text-sm font-medium text-white transition hover:bg-white/[0.09] cursor-pointer"
+                  >
+                    <GoogleMark />
+                    <span>Continue with Google</span>
+                  </button>
+
+                  <p className="mt-4 text-center text-xs text-slate-400">
+                    Already have an account?{' '}
+                    <button
+                      type="button"
+                      onClick={() => setFlipped(false)}
+                      className="font-semibold text-sky-400 hover:text-sky-300 cursor-pointer"
+                    >
+                      Sign in
+                    </button>
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="mb-3 flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-2xl font-bold tracking-tight text-white">
+                        Reset <span className="text-sky-400">Password</span>
+                      </h2>
+                      <p className="mt-1 text-xs text-slate-400">
+                        SMS &amp; workspace verification recovery
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFlipped(false)}
+                      className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/[0.05] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer whitespace-nowrap"
+                    >
+                      <ArrowLeft className="size-3.5" />
+                      Sign in
+                    </button>
+                  </div>
+
+                  <PasswordResetFlow
+                    initialEmail={email}
+                    darkGlass
+                    onSuccess={(usedEmail) => {
+                      setEmail(usedEmail);
+                      setPassword('');
+                      setFlipped(false);
+                    }}
+                  />
+
+                  <p className="mt-4 border-t border-white/10 pt-3 text-center text-xs text-slate-400">
+                    Remembered your password?{' '}
+                    <button
+                      type="button"
+                      onClick={() => setFlipped(false)}
+                      className="font-semibold text-sky-400 hover:text-sky-300 cursor-pointer"
+                    >
+                      Back to Sign in
+                    </button>
+                  </p>
+                </>
+              )}
+            </GlassyChamferCard>
+          </div>
+        </motion.div>
+      </div>
+
+      {/* Continue with Google Modal */}
+      {googleOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Google workspace sign in"
+          onClick={() => {
+            setGoogleOpen(false);
+            setSelectedGoogleAccount(null);
+            setGooglePassword('');
+          }}
+        >
+          <div className="w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
+            <GlassyChamferCard>
+              <div className="mb-4 flex items-center justify-between border-b border-white/10 pb-3">
+                <h2 className="flex items-center gap-2 text-base font-semibold text-white">
+                  <GoogleMark />
+                  {selectedGoogleAccount ? 'Verify Google Account' : 'Continue with Google'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGoogleOpen(false);
+                    setSelectedGoogleAccount(null);
+                    setGooglePassword('');
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                  aria-label="Close"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+              {selectedGoogleAccount ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleGoogleContinue(selectedGoogleAccount, googlePassword);
+                  }}
+                  className="space-y-3.5"
+                >
+                  <div className="rounded-lg border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-xs text-slate-200">
+                    Signing in as <span className="font-semibold text-white">{selectedGoogleAccount}</span>
+                  </div>
+                  <label className="block space-y-1.5 text-sm">
+                    <span className="text-xs font-medium text-slate-200">Account password</span>
+                    <input
+                      type="password"
+                      required
+                      autoFocus
+                      value={googlePassword}
+                      onChange={(e) => setGooglePassword(e.target.value)}
+                      placeholder="Enter account password"
+                      className="h-11 w-full rounded-lg border border-white/15 bg-[#0a1322]/85 px-3 text-sm text-white placeholder:text-slate-400 focus:border-sky-400 focus:outline-none"
+                    />
+                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedGoogleAccount(null);
+                        setGooglePassword('');
+                      }}
+                      className="min-h-[40px] rounded-lg border border-white/15 bg-white/[0.04] px-3 text-xs font-medium text-slate-200 hover:bg-white/[0.08] cursor-pointer"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="min-h-[40px] flex-1 rounded-lg bg-gradient-to-r from-[#1d75e8] to-[#0ea5e9] px-4 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {submitting ? 'Verifying...' : 'Confirm & sign in'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleGoogleContinue(googleEmail);
+                  }}
+                  className="space-y-3.5"
+                >
+                  <label className="block space-y-1.5 text-xs font-medium text-slate-300">
+                    <span>Enter your Google / workspace email</span>
+                    <input
+                      type="email"
+                      required
+                      autoFocus
+                      value={googleEmail}
+                      onChange={(e) => setGoogleEmail(e.target.value)}
+                      placeholder="you@company.com"
+                      className="h-11 w-full rounded-lg border border-white/15 bg-[#0a1322]/85 px-3 text-sm text-white placeholder:text-slate-400 focus:border-sky-400 focus:outline-none"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="min-h-[42px] w-full rounded-lg bg-gradient-to-r from-[#1d75e8] to-[#0ea5e9] px-4 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {submitting ? 'Continuing...' : 'Continue'}
+                  </button>
+                </form>
+              )}
+            </GlassyChamferCard>
           </div>
         </div>
       )}
-    </div>
+    </GlassyAuthStage>
   );
 }
 
@@ -743,59 +1081,45 @@ export function OnboardingPage() {
 export function RecoverAccessPage() {
   const { navigate } = useApp();
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-sidebar px-4 py-10">
-      <div className="mb-4 w-full max-w-md">
-        <button
-          type="button"
-          onClick={() => navigate('/auth')}
-          className="inline-flex items-center gap-1.5 text-sm text-sidebar-foreground/80 hover:text-sidebar-foreground cursor-pointer"
-        >
-          <ArrowLeft className="size-4" />
-          Back to sign in
-        </button>
-      </div>
-      <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl">
-        <h1 className="text-xl font-semibold text-foreground">Account &amp; Admin Access Recovery</h1>
+    <GlassyAuthStage backLabel="Back to sign in" onBack={() => navigate('/auth')}>
+      <GlassyChamferCard>
+        <h1 className="text-2xl font-bold tracking-tight text-white">
+          Account &amp; Admin <span className="text-sky-400">Recovery</span>
+        </h1>
         <PasswordResetFlow
           submitLabel="Reset password"
           requestLabel="Send recovery code by SMS"
+          darkGlass
           onSuccess={() => {
             window.setTimeout(() => navigate('/auth', { replace: true }), 1200);
           }}
         />
-        <div className="mt-5 border-t border-border pt-3 text-xs text-muted-foreground">
+        <div className="mt-5 border-t border-white/10 pt-3 text-xs text-slate-400">
           Need help? Staff members can also ask their Administrator / CEO to reset their password
-          from <strong>Users &amp; Access</strong> if SMS is not yet activated.
+          from <strong className="text-slate-200">Users &amp; Access</strong> if SMS is not yet activated.
         </div>
-      </div>
-    </div>
+      </GlassyChamferCard>
+    </GlassyAuthStage>
   );
 }
 
 export function SetPasswordPage() {
   const { navigate } = useApp();
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-sidebar px-4 py-10">
-      <div className="mb-4 w-full max-w-md">
-        <button
-          type="button"
-          onClick={() => navigate('/auth')}
-          className="inline-flex items-center gap-1.5 text-sm text-sidebar-foreground/80 hover:text-sidebar-foreground cursor-pointer"
-        >
-          <ArrowLeft className="size-4" />
-          Back to sign in
-        </button>
-      </div>
-      <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl">
-        <h1 className="text-xl font-semibold text-foreground">Set Your Staff Password</h1>
+    <GlassyAuthStage backLabel="Back to sign in" onBack={() => navigate('/auth')}>
+      <GlassyChamferCard>
+        <h1 className="text-2xl font-bold tracking-tight text-white">
+          Set Your Staff <span className="text-sky-400">Password</span>
+        </h1>
         <PasswordResetFlow
           submitLabel="Save password"
           requestLabel="Send verification code"
+          darkGlass
           onSuccess={() => {
             window.setTimeout(() => navigate('/auth', { replace: true }), 1200);
           }}
         />
-      </div>
-    </div>
+      </GlassyChamferCard>
+    </GlassyAuthStage>
   );
 }
