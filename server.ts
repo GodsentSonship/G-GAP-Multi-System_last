@@ -514,6 +514,7 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/price-samples') ||
     p.startsWith('/api/workspace/quotations') ||
     p.startsWith('/api/workspace/invoices') ||
+    p.startsWith('/api/workspace/debtors') ||
     p.startsWith('/api/workspace/invoice-requests') ||
     p.startsWith('/api/workspace/payments') ||
     /^\/api\/workspace\/businesses\/[^/]+\/send-sms$/.test(p)
@@ -7473,6 +7474,469 @@ async function startServer() {
     saveDb(db);
     broadcastWorkspaceEvent(db, payment.businessId, 'workspace:updated', { reason: 'payment_deleted' });
     res.json({ ok: true });
+  });
+
+  // Migrate Old-System Debtors (Single & Bulk Opening Balances / Unpaid Invoices)
+  app.post('/api/workspace/debtors/import-single', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(body.businessId || '').trim();
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+
+    const biz = db.businesses.find((b) => b.id === businessId);
+    const totalAmount = Math.round(Number(body.totalAmount) * 100) / 100;
+    const paidAmountRaw = body.paidAmount !== undefined && body.paidAmount !== '' ? Number(body.paidAmount) : 0;
+    const paidAmount = Math.round(paidAmountRaw * 100) / 100;
+
+    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+      res.status(400).json({ error: 'Original / Total debt amount must be greater than zero.' });
+      return;
+    }
+    if (!Number.isFinite(paidAmount) || paidAmount < 0 || paidAmount >= totalAmount) {
+      res.status(400).json({ error: 'Amount already paid must be zero or less than the total debt amount.' });
+      return;
+    }
+    const remaining = Math.round((totalAmount - paidAmount) * 100) / 100;
+
+    const rawCustId = String(body.customerId || '').trim();
+    const customerNameInput = String(body.customerName || '').trim().slice(0, 140);
+    const phoneInput = String(body.phone || '').trim().slice(0, 40);
+    const emailInput = String(body.email || '').trim().slice(0, 120);
+    const addressInput = String(body.address || '').trim().slice(0, 240);
+    const partyType: 'individual' | 'organization' =
+      body.partyType === 'organization' ? 'organization' : 'individual';
+    const explicitLimit =
+      body.debtLimit !== undefined && body.debtLimit !== '' && Number.isFinite(Number(body.debtLimit))
+        ? Math.max(0, Math.round(Number(body.debtLimit) * 100) / 100)
+        : undefined;
+
+    let cust: Customer | undefined;
+    let customerCreated = false;
+    if (rawCustId && rawCustId !== 'new') {
+      cust = db.customers.find((c) => c.id === rawCustId && c.businessId === businessId);
+      if (!cust) {
+        res.status(400).json({ error: 'Selected customer does not belong to this business.' });
+        return;
+      }
+      if (phoneInput && !cust.phone) cust.phone = phoneInput;
+      if (emailInput && !cust.email) cust.email = emailInput;
+      if (addressInput && !cust.address) cust.address = addressInput;
+      if (explicitLimit !== undefined) cust.debtLimit = explicitLimit;
+    } else {
+      if (!customerNameInput) {
+        res.status(400).json({ error: 'Customer / debtor name is required.' });
+        return;
+      }
+      const cleanPhone = phoneInput.replace(/[^\d]/g, '');
+      cust = db.customers.find(
+        (c) =>
+          c.businessId === businessId &&
+          (c.name.trim().toLowerCase() === customerNameInput.toLowerCase() ||
+            (cleanPhone.length >= 9 && c.phone.replace(/[^\d]/g, '') === cleanPhone))
+      );
+      if (!cust) {
+        cust = {
+          id: `cus-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+          businessId,
+          name: customerNameInput,
+          partyType,
+          customerType: 'Standard',
+          contactPerson: '',
+          phone: phoneInput,
+          email: emailInput,
+          address: addressInput,
+          debtLimit: explicitLimit ?? Math.max(biz?.debtLimit ?? 200, remaining),
+          balance: 0,
+          createdAt: new Date().toISOString(),
+        };
+        db.customers.unshift(cust);
+        customerCreated = true;
+      } else {
+        if (phoneInput && !cust.phone) cust.phone = phoneInput;
+        if (emailInput && !cust.email) cust.email = emailInput;
+        if (addressInput && !cust.address) cust.address = addressInput;
+        if (explicitLimit !== undefined) cust.debtLimit = explicitLimit;
+      }
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const issueDateRaw = String(body.issueDate || todayStr).slice(0, 10);
+    const issueDate = /^\d{4}-\d{2}-\d{2}$/.test(issueDateRaw) ? issueDateRaw : todayStr;
+    const dueDateRaw = String(body.dueDate || issueDate).slice(0, 10);
+    const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(dueDateRaw) ? dueDateRaw : issueDate;
+
+    const existingNums = new Set(
+      db.invoices.filter((i) => i.businessId === businessId).map((i) => i.invoiceNumber.trim().toLowerCase())
+    );
+    let invoiceNumber = String(body.invoiceNumber || '').trim().slice(0, 60);
+    if (invoiceNumber) {
+      if (existingNums.has(invoiceNumber.toLowerCase())) {
+        res.status(409).json({
+          error: `Reference / Invoice # "${invoiceNumber}" already exists in this business.`,
+        });
+        return;
+      }
+    } else {
+      let seq = db.invoices.filter((i) => i.businessId === businessId).length + 1;
+      const yr = issueDate.slice(0, 4) || String(new Date().getFullYear());
+      do {
+        invoiceNumber = `OLD-${yr}-${String(seq++).padStart(4, '0')}`;
+      } while (existingNums.has(invoiceNumber.toLowerCase()));
+    }
+
+    const sourceSystem = String(body.sourceSystem || 'Old System').trim().slice(0, 80) || 'Old System';
+    const description =
+      String(body.description || '').trim().slice(0, 260) ||
+      `Opening balance brought forward (${sourceSystem})`;
+    const accountingMode: 'opening_balance' | 'revenue' =
+      body.accountingMode === 'revenue' ? 'revenue' : 'opening_balance';
+    const isOpeningBalance = accountingMode === 'opening_balance';
+    const notesText = String(body.notes || '').trim().slice(0, 500);
+
+    const invStatus: 'sent' | 'partial' = paidAmount > 0 ? 'partial' : 'sent';
+    const nowIso = new Date().toISOString();
+    const invId = `inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const inv = {
+      id: invId,
+      businessId,
+      customerId: cust.id,
+      customerName: cust.name,
+      pricingTier: 'standard' as const,
+      subject: `Migrated Debtor Balance · ${sourceSystem}`,
+      jobReference: sourceSystem,
+      invoiceNumber,
+      issueDate,
+      dueDate,
+      lines: [
+        {
+          itemId: null,
+          mode: 'free_text' as const,
+          description,
+          quantity: 1,
+          unitPrice: totalAmount,
+          discount: 0,
+          taxRate: 0,
+          total: totalAmount,
+        },
+      ],
+      subtotal: totalAmount,
+      discountTotal: 0,
+      taxAmount: 0,
+      total: totalAmount,
+      paidAmount,
+      status: invStatus,
+      qrToken: `qr-${invoiceNumber.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${invId.slice(-4)}`,
+      reviewToken: `rev-${invoiceNumber.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${invId.slice(-4)}`,
+      isOpeningBalance,
+      sourceSystem,
+      notes: notesText || `Imported from ${sourceSystem} on ${todayStr}.`,
+      createdAt: nowIso,
+    };
+
+    db.invoices.unshift(inv);
+    cust.balance = Math.round((Number(cust.balance || 0) + remaining) * 100) / 100;
+
+    const arAcc = db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '1100');
+    if (arAcc) arAcc.balance = Math.round((Number(arAcc.balance || 0) + remaining) * 100) / 100;
+    const creditAccCode = isOpeningBalance ? '3000' : '4000';
+    const creditAcc = db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === creditAccCode);
+    if (creditAcc) {
+      creditAcc.balance = Math.round((Number(creditAcc.balance || 0) + remaining) * 100) / 100;
+    }
+
+    db.journalEntries.unshift({
+      id: `je-old-${inv.id}`,
+      businessId,
+      entryNo: `JV-${issueDate.slice(0, 4)}-${String(db.journalEntries.length + 1).padStart(4, '0')}`,
+      entryDate: issueDate,
+      debitAccount: arAcc ? `${arAcc.code} ${arAcc.name}` : '1100 Accounts receivable',
+      creditAccount: creditAcc
+        ? `${creditAcc.code} ${creditAcc.name}`
+        : isOpeningBalance
+          ? "3000 Owner's capital / stated capital"
+          : '4000 Sales revenue',
+      amount: remaining,
+      memo: `Migrated debtor (${sourceSystem}): ${cust.name} · ${invoiceNumber}`,
+      sourceType: 'manual',
+      sourceId: inv.id,
+      recordedBy: req.authUser!.fullName,
+      createdAt: nowIso,
+    });
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'imported old-system debtor',
+      `${cust.name} (${invoiceNumber})`,
+      `Owed GHS ${remaining.toFixed(2)} from ${sourceSystem}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'invoices' });
+    res.status(201).json({ invoice: inv, customer: cust, customerCreated });
+  });
+
+  app.post('/api/workspace/debtors/import-bulk', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(body.businessId || '').trim();
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+
+    const rawRows = Array.isArray(body.rows) ? body.rows : [];
+    if (rawRows.length === 0) {
+      res.status(400).json({ error: 'Upload at least one debtor row to import.' });
+      return;
+    }
+    if (rawRows.length > 1000) {
+      res.status(400).json({ error: 'Maximum 1,000 rows per upload batch. Split larger files into batches.' });
+      return;
+    }
+
+    const mode: 'skip' | 'update' = body.mode === 'update' ? 'update' : 'skip';
+    const accountingMode: 'opening_balance' | 'revenue' =
+      body.accountingMode === 'revenue' ? 'revenue' : 'opening_balance';
+    const isOpeningBalance = accountingMode === 'opening_balance';
+    const defaultSourceSystem =
+      String(body.defaultSourceSystem || 'Old System').trim().slice(0, 80) || 'Old System';
+    const biz = db.businesses.find((b) => b.id === businessId);
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    let customersCreated = 0;
+    let totalBalanceImported = 0;
+    let newlyCreatedBalance = 0;
+    const errors: string[] = [];
+    const arAcc = db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '1100');
+    const creditAccCode = isOpeningBalance ? '3000' : '4000';
+    const creditAcc = db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === creditAccCode);
+    const existingNums = new Set(
+      db.invoices.filter((i) => i.businessId === businessId).map((i) => i.invoiceNumber.trim().toLowerCase())
+    );
+    let seqCounter = db.invoices.filter((i) => i.businessId === businessId).length + 1;
+
+    rawRows.forEach((rawUnknown, idx) => {
+      const raw = (rawUnknown || {}) as Record<string, unknown>;
+      const customerName = String(raw.customerName || '').trim().slice(0, 140);
+      if (!customerName) {
+        errors.push(`Row ${idx + 1}: Missing customer name.`);
+        return;
+      }
+
+      const totalAmount = Math.round(Number(raw.totalAmount) * 100) / 100;
+      const paidRaw = raw.paidAmount !== undefined && raw.paidAmount !== '' ? Number(raw.paidAmount) : 0;
+      const paidAmount = Math.round(paidRaw * 100) / 100;
+
+      if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+        errors.push(`Row ${idx + 1} ("${customerName}"): Total/opening amount must be greater than 0.`);
+        return;
+      }
+      if (!Number.isFinite(paidAmount) || paidAmount < 0 || paidAmount >= totalAmount) {
+        errors.push(
+          `Row ${idx + 1} ("${customerName}"): Paid amount (${paidAmount}) must be between 0 and less than total (${totalAmount}).`
+        );
+        return;
+      }
+      const remaining = Math.round((totalAmount - paidAmount) * 100) / 100;
+
+      const phone = String(raw.phone || '').trim().slice(0, 40);
+      const email = String(raw.email || '').trim().slice(0, 120);
+      const address = String(raw.address || '').trim().slice(0, 240);
+      const partyType: 'individual' | 'organization' =
+        raw.partyType === 'organization' ? 'organization' : 'individual';
+      const explicitLimit =
+        raw.debtLimit !== undefined && raw.debtLimit !== '' && Number.isFinite(Number(raw.debtLimit))
+          ? Math.max(0, Math.round(Number(raw.debtLimit) * 100) / 100)
+          : undefined;
+
+      const cleanPhone = phone.replace(/[^\d]/g, '');
+      let cust = db.customers.find(
+        (c) =>
+          c.businessId === businessId &&
+          (c.name.trim().toLowerCase() === customerName.toLowerCase() ||
+            (cleanPhone.length >= 9 && c.phone.replace(/[^\d]/g, '') === cleanPhone))
+      );
+      if (!cust) {
+        cust = {
+          id: `cus-${Date.now()}-${idx}-${Math.floor(100 + Math.random() * 900)}`,
+          businessId,
+          name: customerName,
+          partyType,
+          customerType: 'Standard',
+          contactPerson: '',
+          phone,
+          email,
+          address,
+          debtLimit: explicitLimit ?? Math.max(biz?.debtLimit ?? 200, remaining),
+          balance: 0,
+          createdAt: new Date().toISOString(),
+        };
+        db.customers.unshift(cust);
+        customersCreated += 1;
+      } else {
+        if (phone && !cust.phone) cust.phone = phone;
+        if (email && !cust.email) cust.email = email;
+        if (address && !cust.address) cust.address = address;
+        if (explicitLimit !== undefined) cust.debtLimit = explicitLimit;
+      }
+
+      const issueDateRaw = String(raw.issueDate || todayStr).slice(0, 10);
+      const issueDate = /^\d{4}-\d{2}-\d{2}$/.test(issueDateRaw) ? issueDateRaw : todayStr;
+      const dueDateRaw = String(raw.dueDate || issueDate).slice(0, 10);
+      const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(dueDateRaw) ? dueDateRaw : issueDate;
+      const sourceSystem =
+        String(raw.sourceSystem || defaultSourceSystem).trim().slice(0, 80) || defaultSourceSystem;
+      const description =
+        String(raw.description || '').trim().slice(0, 260) ||
+        `Opening balance brought forward (${sourceSystem})`;
+      const notesText = String(raw.notes || '').trim().slice(0, 500);
+
+      let invoiceNumber = String(raw.invoiceNumber || '').trim().slice(0, 60);
+      if (invoiceNumber) {
+        const existingInv = db.invoices.find(
+          (i) => i.businessId === businessId && i.invoiceNumber.trim().toLowerCase() === invoiceNumber.toLowerCase()
+        );
+        if (existingInv) {
+          if (mode === 'skip') {
+            skipped += 1;
+            return;
+          }
+          if (!existingInv.isOpeningBalance) {
+            errors.push(
+              `Row ${idx + 1} ("${invoiceNumber}"): Skipped update because this is an active system invoice, not a migrated balance.`
+            );
+            return;
+          }
+          const prevRem = Math.max(0, Math.round((Number(existingInv.total || 0) - Number(existingInv.paidAmount || 0)) * 100) / 100);
+          const delta = Math.round((remaining - prevRem) * 100) / 100;
+          existingInv.issueDate = issueDate;
+          existingInv.dueDate = dueDate;
+          existingInv.subtotal = totalAmount;
+          existingInv.total = totalAmount;
+          existingInv.paidAmount = paidAmount;
+          existingInv.status = paidAmount > 0 ? 'partial' : 'sent';
+          existingInv.sourceSystem = sourceSystem;
+          existingInv.jobReference = sourceSystem;
+          existingInv.lines = [
+            {
+              itemId: null,
+              mode: 'free_text',
+              description,
+              quantity: 1,
+              unitPrice: totalAmount,
+              discount: 0,
+              taxRate: 0,
+              total: totalAmount,
+            },
+          ];
+          if (notesText) existingInv.notes = notesText;
+          cust.balance = Math.max(0, Math.round((Number(cust.balance || 0) + delta) * 100) / 100);
+          if (arAcc) arAcc.balance = Math.max(0, Math.round((Number(arAcc.balance || 0) + delta) * 100) / 100);
+          if (creditAcc) {
+            creditAcc.balance = Math.max(0, Math.round((Number(creditAcc.balance || 0) + delta) * 100) / 100);
+          }
+          totalBalanceImported = Math.round((totalBalanceImported + remaining) * 100) / 100;
+          updated += 1;
+          return;
+        }
+      } else {
+        const yr = issueDate.slice(0, 4) || String(new Date().getFullYear());
+        do {
+          invoiceNumber = `OLD-${yr}-${String(seqCounter++).padStart(4, '0')}`;
+        } while (existingNums.has(invoiceNumber.toLowerCase()));
+      }
+
+      existingNums.add(invoiceNumber.toLowerCase());
+      const nowIso = new Date().toISOString();
+      const invId = `inv-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+      const inv = {
+        id: invId,
+        businessId,
+        customerId: cust.id,
+        customerName: cust.name,
+        pricingTier: 'standard' as const,
+        subject: `Migrated Debtor Balance · ${sourceSystem}`,
+        jobReference: sourceSystem,
+        invoiceNumber,
+        issueDate,
+        dueDate,
+        lines: [
+          {
+            itemId: null,
+            mode: 'free_text' as const,
+            description,
+            quantity: 1,
+            unitPrice: totalAmount,
+            discount: 0,
+            taxRate: 0,
+            total: totalAmount,
+          },
+        ],
+        subtotal: totalAmount,
+        discountTotal: 0,
+        taxAmount: 0,
+        total: totalAmount,
+        paidAmount,
+        status: (paidAmount > 0 ? 'partial' : 'sent') as 'partial' | 'sent',
+        qrToken: `qr-${invoiceNumber.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${invId.slice(-4)}`,
+        reviewToken: `rev-${invoiceNumber.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${invId.slice(-4)}`,
+        isOpeningBalance,
+        sourceSystem,
+        notes: notesText || `Imported from ${sourceSystem} on ${todayStr}.`,
+        createdAt: nowIso,
+      };
+      db.invoices.unshift(inv);
+      cust.balance = Math.round((Number(cust.balance || 0) + remaining) * 100) / 100;
+      totalBalanceImported = Math.round((totalBalanceImported + remaining) * 100) / 100;
+      newlyCreatedBalance = Math.round((newlyCreatedBalance + remaining) * 100) / 100;
+      created += 1;
+    });
+
+    if (newlyCreatedBalance > 0 && created > 0) {
+      const netAdded = newlyCreatedBalance;
+      if (netAdded > 0) {
+        if (arAcc) arAcc.balance = Math.round((Number(arAcc.balance || 0) + netAdded) * 100) / 100;
+        if (creditAcc) {
+          creditAcc.balance = Math.round((Number(creditAcc.balance || 0) + netAdded) * 100) / 100;
+        }
+        db.journalEntries.unshift({
+          id: `je-old-bulk-${Date.now()}`,
+          businessId,
+          entryNo: `JV-${todayStr.slice(0, 4)}-${String(db.journalEntries.length + 1).padStart(4, '0')}`,
+          entryDate: todayStr,
+          debitAccount: arAcc ? `${arAcc.code} ${arAcc.name}` : '1100 Accounts receivable',
+          creditAccount: creditAcc
+            ? `${creditAcc.code} ${creditAcc.name}`
+            : isOpeningBalance
+              ? "3000 Owner's capital / stated capital"
+              : '4000 Sales revenue',
+          amount: netAdded,
+          memo: `Bulk migrated ${created} old-system debtor balance(s) (${defaultSourceSystem})`,
+          sourceType: 'manual',
+          sourceId: `bulk-debtors-${Date.now()}`,
+          recordedBy: req.authUser!.fullName,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'bulk imported debtors',
+      `${created} added, ${updated} updated, ${skipped} skipped`,
+      `${biz?.name || businessId} · Total GHS ${totalBalanceImported.toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'invoices' });
+    res.status(201).json({
+      created,
+      updated,
+      skipped,
+      customersCreated,
+      totalBalanceImported,
+      errors,
+    });
   });
 
   // Print Jobs

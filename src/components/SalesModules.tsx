@@ -49,6 +49,11 @@ import {
   type ParsedCatalogRow,
 } from '../lib/catalog';
 import {
+  downloadDebtorsTemplateXlsx,
+  parseDebtorsSpreadsheetFile,
+  type ParsedLegacyDebtorRow,
+} from '../lib/debtorsImport';
+import {
   downloadCounterQrPosterPdf,
   downloadFinancialReportPdf,
   downloadOfficialReceiptPdf,
@@ -6397,8 +6402,46 @@ export function DebtorsPage() {
   const [bucket, setBucket] = useState<'all' | 'current' | '31_60' | '61_90' | '90_plus'>('all');
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
+  const bizCustomers = useMemo(
+    () => (workspace?.customers || []).filter((c) => c.businessId === bizId),
+    [workspace?.customers, bizId]
+  );
   const payOrigin =
     activeBusiness?.paymentSettings?.paymentLinkBaseUrl?.replace(/\/+$/, '') || window.location.origin;
+
+  // Single upload from old system state
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const [singleOpen, setSingleOpen] = useState(false);
+  const [singleBusy, setSingleBusy] = useState(false);
+  const [singleForm, setSingleForm] = useState({
+    customerMode: 'new' as 'new' | 'existing',
+    customerId: '',
+    customerName: '',
+    phone: '',
+    email: '',
+    address: '',
+    partyType: 'individual' as 'individual' | 'organization',
+    debtLimit: '',
+    invoiceNumber: '',
+    issueDate: todayStr,
+    dueDate: todayStr,
+    totalAmount: '',
+    paidAmount: '0',
+    description: '',
+    sourceSystem: 'Old System',
+    accountingMode: 'opening_balance' as 'opening_balance' | 'revenue',
+    notes: '',
+  });
+
+  // Bulk upload from old system state
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkFileName, setBulkFileName] = useState('');
+  const [bulkRows, setBulkRows] = useState<ParsedLegacyDebtorRow[]>([]);
+  const [bulkErrors, setBulkErrors] = useState<string[]>([]);
+  const [bulkMode, setBulkMode] = useState<'skip' | 'update'>('skip');
+  const [bulkAccountingMode, setBulkAccountingMode] = useState<'opening_balance' | 'revenue'>('opening_balance');
+  const [bulkSourceSystem, setBulkSourceSystem] = useState('Old System');
 
   const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
   const allUnpaid = useMemo(() => {
@@ -6548,6 +6591,178 @@ export function DebtorsPage() {
     }
   }
 
+  function openSingleUpload() {
+    const today = new Date().toISOString().slice(0, 10);
+    setSingleForm({
+      customerMode: 'new',
+      customerId: bizCustomers[0]?.id || '',
+      customerName: '',
+      phone: '',
+      email: '',
+      address: '',
+      partyType: 'individual',
+      debtLimit: '',
+      invoiceNumber: '',
+      issueDate: today,
+      dueDate: today,
+      totalAmount: '',
+      paidAmount: '0',
+      description: '',
+      sourceSystem: 'Old System',
+      accountingMode: 'opening_balance',
+      notes: '',
+    });
+    setSingleOpen(true);
+  }
+
+  async function submitSingleUpload(e: React.FormEvent) {
+    e.preventDefault();
+    if (!bizId) return;
+    const totalAmt = Number(singleForm.totalAmount);
+    const paidAmt = Number(singleForm.paidAmount || 0);
+    if (!Number.isFinite(totalAmt) || totalAmt <= 0) {
+      toast('Enter a valid total/opening balance greater than zero.', 'error');
+      return;
+    }
+    if (!Number.isFinite(paidAmt) || paidAmt < 0 || paidAmt >= totalAmt) {
+      toast('Amount already paid must be zero or less than the total balance.', 'error');
+      return;
+    }
+    if (singleForm.customerMode === 'existing' && !singleForm.customerId) {
+      toast('Select an existing customer.', 'error');
+      return;
+    }
+    if (singleForm.customerMode === 'new' && !singleForm.customerName.trim()) {
+      toast('Customer name is required.', 'error');
+      return;
+    }
+
+    setSingleBusy(true);
+    try {
+      const selectedCust =
+        singleForm.customerMode === 'existing'
+          ? bizCustomers.find((c) => c.id === singleForm.customerId)
+          : undefined;
+      const result = await api.importDebtor({
+        businessId: bizId,
+        customerId: singleForm.customerMode === 'existing' ? singleForm.customerId : undefined,
+        customerName:
+          singleForm.customerMode === 'existing'
+            ? selectedCust?.name || ''
+            : singleForm.customerName.trim(),
+        phone: singleForm.phone.trim() || undefined,
+        email: singleForm.email.trim() || undefined,
+        address: singleForm.address.trim() || undefined,
+        partyType: singleForm.partyType,
+        debtLimit:
+          singleForm.debtLimit.trim() !== '' && Number.isFinite(Number(singleForm.debtLimit))
+            ? Number(singleForm.debtLimit)
+            : undefined,
+        invoiceNumber: singleForm.invoiceNumber.trim() || undefined,
+        issueDate: singleForm.issueDate || undefined,
+        dueDate: singleForm.dueDate || singleForm.issueDate || undefined,
+        totalAmount: totalAmt,
+        paidAmount: paidAmt,
+        description: singleForm.description.trim() || undefined,
+        sourceSystem: singleForm.sourceSystem.trim() || 'Old System',
+        accountingMode: singleForm.accountingMode,
+        notes: singleForm.notes.trim() || undefined,
+      });
+      await refreshWorkspace();
+      setSingleOpen(false);
+      const owed = Math.max(0, result.invoice.total - result.invoice.paidAmount);
+      toast(
+        `Uploaded ${result.customer.name} (${result.invoice.invoiceNumber}) — ${formatMoney(owed, currency)} added to debtors.`
+      );
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSingleBusy(false);
+    }
+  }
+
+  function openBulkUpload() {
+    setBulkFileName('');
+    setBulkRows([]);
+    setBulkErrors([]);
+    setBulkMode('skip');
+    setBulkAccountingMode('opening_balance');
+    setBulkSourceSystem('Old System');
+    setBulkOpen(true);
+  }
+
+  async function handleBulkDebtorFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBulkFileName(file.name);
+    try {
+      const parsed = await parseDebtorsSpreadsheetFile(file, bulkSourceSystem);
+      setBulkRows(parsed.rows);
+      setBulkErrors(parsed.errors);
+      if (parsed.rows.length === 0 && parsed.errors.length === 0) {
+        toast('No debtor rows found in that file.', 'error');
+      }
+    } catch (err) {
+      setBulkRows([]);
+      setBulkErrors([(err as Error).message]);
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function runBulkDebtorImport() {
+    if (!bizId || bulkRows.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await api.bulkImportDebtors({
+        businessId: bizId,
+        mode: bulkMode,
+        accountingMode: bulkAccountingMode,
+        defaultSourceSystem: bulkSourceSystem.trim() || 'Old System',
+        rows: bulkRows.map((r) => ({
+          customerName: r.customerName,
+          phone: r.phone,
+          email: r.email,
+          address: r.address,
+          partyType: r.partyType,
+          invoiceNumber: r.invoiceNumber,
+          issueDate: r.issueDate,
+          dueDate: r.dueDate,
+          totalAmount: r.totalAmount,
+          paidAmount: r.paidAmount,
+          description: r.description,
+          sourceSystem: r.sourceSystem,
+          debtLimit: r.debtLimit,
+          notes: r.notes,
+        })),
+      });
+      await refreshWorkspace();
+      setBulkOpen(false);
+      const summary = `Imported ${res.created} debtor(s), updated ${res.updated}, skipped ${res.skipped} (${formatMoney(res.totalBalanceImported, currency)} total).`;
+      if (res.errors.length > 0) {
+        toast(`${summary} ${res.errors.length} row(s) had issues.`, 'info');
+      } else {
+        toast(summary);
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  const bulkTotalBalance = useMemo(
+    () => Math.round(bulkRows.reduce((s, r) => s + r.remainingBalance, 0) * 100) / 100,
+    [bulkRows]
+  );
+
+  const singleNetRemaining = useMemo(() => {
+    const t = Number(singleForm.totalAmount || 0);
+    const p = Number(singleForm.paidAmount || 0);
+    if (!Number.isFinite(t) || !Number.isFinite(p)) return 0;
+    return Math.max(0, Math.round((t - p) * 100) / 100);
+  }, [singleForm.totalAmount, singleForm.paidAmount]);
+
   const smsCfg = activeBusiness?.smsSettings;
   const autoSmsActive = Boolean(
     smsCfg?.enabled &&
@@ -6562,16 +6777,32 @@ export function DebtorsPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Debtors &amp; Receivables Aging</h1>
           <p className="text-sm text-muted-foreground">
-            Consolidated unpaid balances per customer — new unpaid invoices automatically add to a customer&apos;s existing debt.
+            Consolidated unpaid balances per customer — new unpaid invoices and migrated old-system balances combine cleanly.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openSingleUpload}
+            className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="size-3.5" />
+            Single Upload
+          </button>
+          <button
+            type="button"
+            onClick={openBulkUpload}
+            className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Upload className="size-3.5" />
+            Bulk Upload
+          </button>
           {canBulkSms && (
             <button
               type="button"
               disabled={sendingBulk || allUnpaid.length === 0}
               onClick={() => void sendDailyBatchSms()}
-              className="inline-flex h-10 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              className="inline-flex h-10 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
             >
               <MessageSquare className="size-3.5" />
               {sendingBulk ? 'Sending daily SMS...' : 'Send daily SMS now'}
@@ -6595,7 +6826,7 @@ export function DebtorsPage() {
                 ])
               )
             }
-            className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+            className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer whitespace-nowrap shrink-0"
           >
             <Download className="size-3.5" />
             Export CSV
@@ -6755,13 +6986,20 @@ export function DebtorsPage() {
                             </div>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => navigate(`/sales/invoices/${group.latestRow.inv.id}`)}
-                            className="font-mono text-xs font-semibold text-primary hover:underline cursor-pointer"
-                          >
-                            {group.latestRow.inv.invoiceNumber}
-                          </button>
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/sales/invoices/${group.latestRow.inv.id}`)}
+                              className="font-mono text-xs font-semibold text-primary hover:underline cursor-pointer"
+                            >
+                              {group.latestRow.inv.invoiceNumber}
+                            </button>
+                            {group.latestRow.inv.isOpeningBalance && (
+                              <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                Migrated · {group.latestRow.inv.sourceSystem || 'Old System'}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="px-4 py-3 align-top">
@@ -6906,6 +7144,497 @@ export function DebtorsPage() {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* Single Upload from Old System Modal */}
+      {singleOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => !singleBusy && setSingleOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-border bg-card p-6 space-y-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold">Single Upload Debtor from Old System</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Record an existing unpaid debtor balance migrated from your previous ledger or software.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !singleBusy && setSingleOpen(false)}
+                className="rounded p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void submitSingleUpload(e)} className="space-y-4">
+              {/* Customer mode segmented tabs */}
+              <div className="flex items-center gap-1 rounded-lg bg-muted p-1 w-fit">
+                <button
+                  type="button"
+                  onClick={() => setSingleForm((f) => ({ ...f, customerMode: 'new' }))}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                    singleForm.customerMode === 'new'
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  New / Match by Name
+                </button>
+                <button
+                  type="button"
+                  disabled={bizCustomers.length === 0}
+                  onClick={() =>
+                    setSingleForm((f) => ({
+                      ...f,
+                      customerMode: 'existing',
+                      customerId: f.customerId || bizCustomers[0]?.id || '',
+                    }))
+                  }
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap disabled:opacity-50 cursor-pointer ${
+                    singleForm.customerMode === 'existing'
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Existing Customer ({bizCustomers.length})
+                </button>
+              </div>
+
+              {singleForm.customerMode === 'existing' ? (
+                <label className="block space-y-1 text-xs">
+                  <span className="font-medium text-foreground">Select customer</span>
+                  <select
+                    required
+                    value={singleForm.customerId}
+                    onChange={(e) => setSingleForm((f) => ({ ...f, customerId: e.target.value }))}
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                  >
+                    <option value="">Choose a customer...</option>
+                    {bizCustomers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} {c.phone ? `· ${c.phone}` : ''} (Current bal: {formatMoney(c.balance, currency)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="space-y-1 text-xs">
+                    <span className="font-medium text-foreground">Customer / Debtor Name *</span>
+                    <input
+                      required
+                      value={singleForm.customerName}
+                      onChange={(e) => setSingleForm((f) => ({ ...f, customerName: e.target.value }))}
+                      placeholder="e.g. Kwame Mensah or Apex Ltd"
+                      className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 text-xs">
+                    <span className="font-medium text-foreground">Phone Number (for SMS/WhatsApp)</span>
+                    <input
+                      value={singleForm.phone}
+                      onChange={(e) => setSingleForm((f) => ({ ...f, phone: e.target.value }))}
+                      placeholder="e.g. 0244123456"
+                      className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 text-xs">
+                    <span className="font-medium text-foreground">Customer Type</span>
+                    <select
+                      value={singleForm.partyType}
+                      onChange={(e) =>
+                        setSingleForm((f) => ({
+                          ...f,
+                          partyType: e.target.value as 'individual' | 'organization',
+                        }))
+                      }
+                      className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                    >
+                      <option value="individual">Individual</option>
+                      <option value="organization">Organization / Company</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1 text-xs">
+                    <span className="font-medium text-foreground">Email (optional)</span>
+                    <input
+                      type="email"
+                      value={singleForm.email}
+                      onChange={(e) => setSingleForm((f) => ({ ...f, email: e.target.value }))}
+                      placeholder="Optional email for receipts"
+                      className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 text-xs sm:col-span-2">
+                    <span className="font-medium text-foreground">Address / Location</span>
+                    <input
+                      value={singleForm.address}
+                      onChange={(e) => setSingleForm((f) => ({ ...f, address: e.target.value }))}
+                      placeholder="Optional street or town"
+                      className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-3 border-t border-border pt-4">
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">Original / Total Balance ({currency}) *</span>
+                  <input
+                    required
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={singleForm.totalAmount}
+                    onChange={(e) => setSingleForm((f) => ({ ...f, totalAmount: e.target.value }))}
+                    placeholder="0.00"
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">Already Paid in Old System ({currency})</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={singleForm.paidAmount}
+                    onChange={(e) => setSingleForm((f) => ({ ...f, paidAmount: e.target.value }))}
+                    placeholder="0.00"
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs tabular-nums"
+                  />
+                </label>
+                <div className="space-y-1 text-xs">
+                  <span className="font-medium text-muted-foreground">Net Balance Owed</span>
+                  <div className="flex h-9 items-center rounded-md border border-border bg-muted/40 px-3 text-sm font-bold tabular-nums text-destructive">
+                    {formatMoney(singleNetRemaining, currency)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">Old Invoice / Ref #</span>
+                  <input
+                    value={singleForm.invoiceNumber}
+                    onChange={(e) => setSingleForm((f) => ({ ...f, invoiceNumber: e.target.value }))}
+                    placeholder="Auto if left blank (OLD-...)"
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs font-mono"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">Original Issue Date</span>
+                  <input
+                    type="date"
+                    value={singleForm.issueDate}
+                    onChange={(e) => setSingleForm((f) => ({ ...f, issueDate: e.target.value }))}
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">Due Date (sets aging days)</span>
+                  <input
+                    type="date"
+                    value={singleForm.dueDate}
+                    onChange={(e) => setSingleForm((f) => ({ ...f, dueDate: e.target.value }))}
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                  />
+                </label>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">Source System</span>
+                  <input
+                    value={singleForm.sourceSystem}
+                    onChange={(e) => setSingleForm((f) => ({ ...f, sourceSystem: e.target.value }))}
+                    placeholder="e.g. Old System, Excel Ledger, QuickBooks"
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">Accounting Treatment</span>
+                  <select
+                    value={singleForm.accountingMode}
+                    onChange={(e) =>
+                      setSingleForm((f) => ({
+                        ...f,
+                        accountingMode: e.target.value as 'opening_balance' | 'revenue',
+                      }))
+                    }
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                  >
+                    <option value="opening_balance">Opening Balance (Recommended — keeps current P&amp;L clean)</option>
+                    <option value="revenue">Count in Sales Revenue (4000)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">Description / Reason</span>
+                  <input
+                    value={singleForm.description}
+                    onChange={(e) => setSingleForm((f) => ({ ...f, description: e.target.value }))}
+                    placeholder="e.g. Carried forward print job balance"
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="font-medium text-foreground">Notes / Custom Debt Limit ({currency})</span>
+                  <div className="flex gap-2">
+                    <input
+                      value={singleForm.notes}
+                      onChange={(e) => setSingleForm((f) => ({ ...f, notes: e.target.value }))}
+                      placeholder="Optional note"
+                      className="h-9 flex-1 rounded-md border border-input bg-background px-3 text-xs"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={singleForm.debtLimit}
+                      onChange={(e) => setSingleForm((f) => ({ ...f, debtLimit: e.target.value }))}
+                      placeholder="Limit"
+                      title="Optional Customer Debt Limit"
+                      className="h-9 w-24 rounded-md border border-input bg-background px-2.5 text-xs tabular-nums"
+                    />
+                  </div>
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-border pt-3">
+                <button
+                  type="button"
+                  disabled={singleBusy}
+                  onClick={() => setSingleOpen(false)}
+                  className="h-9 rounded-md border border-border px-4 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={singleBusy || singleNetRemaining <= 0}
+                  className="h-9 rounded-md bg-primary px-5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  {singleBusy ? 'Uploading...' : 'Save Migrated Debtor'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Upload Debtors from Old System Modal */}
+      {bulkOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => !bulkBusy && setBulkOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold">Bulk Upload Debtors from Old System</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Upload an Excel (.xlsx) or CSV spreadsheet of customers and opening balances from your previous system.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !bulkBusy && setBulkOpen(false)}
+                className="rounded p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/30 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-muted-foreground space-y-0.5">
+                <div className="font-medium text-foreground">Need the spreadsheet template?</div>
+                <div>
+                  Include Customer Name, Phone, Old Invoice / Ref #, Issue Date, Due Date, Total Amount, and Amount Paid. Existing customers are automatically matched by name or phone.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => downloadDebtorsTemplateXlsx(currency)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-secondary cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="size-3.5 text-primary" />
+                Download Template (.xlsx)
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="space-y-1 text-xs sm:col-span-2">
+                <span className="font-medium text-foreground">Select Excel (.xlsx) or CSV file</span>
+                <input
+                  type="file"
+                  accept=".xlsx,.csv"
+                  onChange={(e) => void handleBulkDebtorFile(e)}
+                  className="block w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs file:mr-3 file:rounded file:border-0 file:bg-primary/10 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-primary"
+                />
+                {bulkFileName && (
+                  <span className="block text-[11px] text-muted-foreground">Loaded: {bulkFileName}</span>
+                )}
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">Duplicate Ref # action</span>
+                <select
+                  value={bulkMode}
+                  onChange={(e) => setBulkMode(e.target.value as 'skip' | 'update')}
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                >
+                  <option value="skip">Skip existing refs</option>
+                  <option value="update">Update migrated refs</option>
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">Accounting mode</span>
+                <select
+                  value={bulkAccountingMode}
+                  onChange={(e) =>
+                    setBulkAccountingMode(e.target.value as 'opening_balance' | 'revenue')
+                  }
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                >
+                  <option value="opening_balance">Opening Balance (Equity)</option>
+                  <option value="revenue">Count in Sales Revenue</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">Default Source System Label</span>
+                <input
+                  value={bulkSourceSystem}
+                  onChange={(e) => setBulkSourceSystem(e.target.value)}
+                  placeholder="e.g. Old System, Tally, Excel Ledger"
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                />
+              </label>
+              {bulkRows.length > 0 && (
+                <div className="flex items-end">
+                  <div className="flex h-9 w-full items-center justify-between rounded-md border border-border bg-muted/40 px-3 text-xs">
+                    <span className="text-muted-foreground">
+                      Ready to import <strong className="text-foreground">{bulkRows.length}</strong> debtor row(s)
+                    </span>
+                    <span className="font-bold tabular-nums text-destructive">
+                      {formatMoney(bulkTotalBalance, currency)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {bulkErrors.length > 0 && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-1">
+                <div className="font-semibold text-amber-800 dark:text-amber-300">
+                  {bulkErrors.length} row issue{bulkErrors.length === 1 ? '' : 's'} detected:
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 text-amber-800/90 dark:text-amber-200 max-h-28 overflow-y-auto">
+                  {bulkErrors.slice(0, 12).map((err, i) => (
+                    <li key={i}>{err}</li>
+                  ))}
+                  {bulkErrors.length > 12 && <li>...and {bulkErrors.length - 12} more</li>}
+                </ul>
+              </div>
+            )}
+
+            {bulkRows.length > 0 && (
+              <div className="space-y-2">
+                <div className="rounded-lg border border-border overflow-x-auto max-h-72 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-muted/50 text-muted-foreground sticky top-0">
+                      <tr>
+                        <th className="px-3 py-2 text-left font-medium">Customer</th>
+                        <th className="px-3 py-2 text-left font-medium">Phone</th>
+                        <th className="px-3 py-2 text-left font-medium">Old Ref #</th>
+                        <th className="px-3 py-2 text-left font-medium">Due Date</th>
+                        <th className="px-3 py-2 text-right font-medium">Total</th>
+                        <th className="px-3 py-2 text-right font-medium">Paid</th>
+                        <th className="px-3 py-2 text-right font-medium">Balance Owed</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {bulkRows.slice(0, 60).map((r) => (
+                        <tr key={r.rowNumber}>
+                          <td className="px-3 py-1.5 font-medium">
+                            <div>{r.customerName}</div>
+                            <div className="text-[11px] font-normal text-muted-foreground">
+                              {r.description}
+                            </div>
+                          </td>
+                          <td className="px-3 py-1.5 whitespace-nowrap text-muted-foreground">
+                            {r.phone || '—'}
+                          </td>
+                          <td className="px-3 py-1.5 whitespace-nowrap font-mono text-[11px]">
+                            {r.invoiceNumber || 'Auto (OLD-...)'}
+                          </td>
+                          <td className="px-3 py-1.5 whitespace-nowrap text-muted-foreground tabular-nums">
+                            {formatDate(r.dueDate)}
+                          </td>
+                          <td className="px-3 py-1.5 text-right tabular-nums">
+                            {formatMoney(r.totalAmount, currency)}
+                          </td>
+                          <td className="px-3 py-1.5 text-right tabular-nums text-muted-foreground">
+                            {formatMoney(r.paidAmount, currency)}
+                          </td>
+                          <td className="px-3 py-1.5 text-right tabular-nums font-semibold text-destructive">
+                            {formatMoney(r.remainingBalance, currency)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {bulkRows.length > 60 && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Showing first 60 rows. All {bulkRows.length} valid rows will be imported.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+              <div className="text-[11px] text-muted-foreground">
+                Each imported debtor appears immediately under Debtors Aging, Customer Statements, and Payment Collection.
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => setBulkOpen(false)}
+                  className="h-9 rounded-md border border-border px-4 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy || bulkRows.length === 0}
+                  onClick={() => void runBulkDebtorImport()}
+                  className="h-9 rounded-md bg-primary px-5 text-xs font-semibold text-primary-foreground disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {bulkBusy
+                    ? 'Importing...'
+                    : `Import ${bulkRows.length} Debtor${bulkRows.length === 1 ? '' : 's'}`}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

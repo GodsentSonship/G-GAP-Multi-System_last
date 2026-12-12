@@ -164,7 +164,7 @@ export function ReportsCentrePage() {
     [workspace?.invoices, bizId]
   );
   const invoices = useMemo(
-    () => allInvoices.filter((i) => inRange(i.issueDate, fromDate, toDate)),
+    () => allInvoices.filter((i) => !i.isOpeningBalance && inRange(i.issueDate, fromDate, toDate)),
     [allInvoices, fromDate, toDate]
   );
   const payments = useMemo(
@@ -1299,7 +1299,10 @@ export function MonthlyReportPage() {
   }, [month]);
 
   const invoices = useMemo(
-    () => (workspace?.invoices || []).filter((i) => i.businessId === bizId && i.status !== 'draft'),
+    () =>
+      (workspace?.invoices || []).filter(
+        (i) => i.businessId === bizId && i.status !== 'draft' && !i.isOpeningBalance
+      ),
     [workspace?.invoices, bizId]
   );
   const payments = useMemo(
@@ -1564,7 +1567,10 @@ export function FinancialSummaryPage() {
   const currency = activeBusiness?.currency || 'GHS';
 
   const invoices = useMemo(
-    () => (workspace?.invoices || []).filter((i) => i.businessId === bizId && i.status !== 'draft'),
+    () =>
+      (workspace?.invoices || []).filter(
+        (i) => i.businessId === bizId && i.status !== 'draft' && !i.isOpeningBalance
+      ),
     [workspace?.invoices, bizId]
   );
   const payments = useMemo(

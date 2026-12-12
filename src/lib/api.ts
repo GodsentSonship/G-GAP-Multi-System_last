@@ -715,6 +715,50 @@ export const api = {
     request<{ ok: boolean }>(`/api/workspace/invoices/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  importDebtor: (body: {
+    businessId: string;
+    customerId?: string;
+    customerName: string;
+    phone?: string;
+    email?: string;
+    address?: string;
+    partyType?: 'individual' | 'organization';
+    debtLimit?: number;
+    invoiceNumber?: string;
+    issueDate?: string;
+    dueDate?: string;
+    totalAmount: number;
+    paidAmount?: number;
+    description?: string;
+    sourceSystem?: string;
+    accountingMode?: 'opening_balance' | 'revenue';
+    notes?: string;
+  }) =>
+    request<{ invoice: Invoice; customer: Customer; customerCreated: boolean }>(
+      '/api/workspace/debtors/import-single',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  bulkImportDebtors: (body: {
+    businessId: string;
+    mode?: 'skip' | 'update';
+    accountingMode?: 'opening_balance' | 'revenue';
+    defaultSourceSystem?: string;
+    rows: Array<Record<string, unknown>>;
+  }) =>
+    request<{
+      created: number;
+      updated: number;
+      skipped: number;
+      customersCreated: number;
+      totalBalanceImported: number;
+      errors: string[];
+    }>('/api/workspace/debtors/import-bulk', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   recordPayment: (body: Record<string, unknown>) =>
     request<{
       payment: Payment;

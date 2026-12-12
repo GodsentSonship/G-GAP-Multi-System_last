@@ -335,6 +335,8 @@ export interface Invoice {
   qrToken?: string;
   reviewToken?: string;
   lastDebtorSmsDate?: string;
+  isOpeningBalance?: boolean;
+  sourceSystem?: string;
   notes: string;
   createdAt: string;
 }
