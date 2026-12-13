@@ -2138,7 +2138,9 @@ function ProductionCostTab({ business, readOnly }: { business: Business; readOnl
 }
 
 function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: boolean }) {
-  const { refreshWorkspace, toast } = useApp();
+  const { user, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
+  const scheduleReadOnly = readOnly || !isCeo;
   const buildDefaults = (): BusinessSmsSettings => ({
     enabled: business.smsSettings?.enabled ?? false,
     provider: business.smsSettings?.provider ?? 'arkesel',
@@ -2152,6 +2154,10 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
     sendPaymentReceiptAlert: business.smsSettings?.sendPaymentReceiptAlert ?? true,
     sendDebtorReminderAlert: business.smsSettings?.sendDebtorReminderAlert ?? true,
     sendJobReadyAlert: business.smsSettings?.sendJobReadyAlert ?? true,
+    autoDailyDebtorSms: business.smsSettings?.autoDailyDebtorSms ?? true,
+    dailyDebtorSmsTime: business.smsSettings?.dailyDebtorSmsTime ?? '09:00',
+    debtorSmsScope: business.smsSettings?.debtorSmsScope ?? 'all_unpaid',
+    dailyDebtorSmsTimezoneOffsetMinutes: business.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes ?? 0,
   });
 
   const [form, setForm] = useState<BusinessSmsSettings>(buildDefaults);
@@ -2191,9 +2197,13 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
         sendPaymentReceiptAlert: form.sendPaymentReceiptAlert,
         sendDebtorReminderAlert: form.sendDebtorReminderAlert,
         sendJobReadyAlert: form.sendJobReadyAlert,
-        autoDailyDebtorSms: form.autoDailyDebtorSms !== false,
-        dailyDebtorSmsTime: form.dailyDebtorSmsTime || '09:00',
       };
+      if (isCeo) {
+        payload.autoDailyDebtorSms = form.autoDailyDebtorSms !== false;
+        payload.dailyDebtorSmsTime = form.dailyDebtorSmsTime || '09:00';
+        payload.debtorSmsScope = form.debtorSmsScope || 'all_unpaid';
+        payload.dailyDebtorSmsTimezoneOffsetMinutes = form.dailyDebtorSmsTimezoneOffsetMinutes ?? 0;
+      }
       if (apiKeyInput.trim()) {
         payload.apiKey = apiKeyInput.trim();
       }
@@ -2386,14 +2396,21 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
       <div className="rounded-xl border border-border bg-muted/25 p-4 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div className="text-sm font-semibold text-foreground">Automatic Daily Debtor SMS</div>
+            <div className="flex items-center gap-2">
+              <div className="text-sm font-semibold text-foreground">Automatic Daily Debtor SMS</div>
+              {!isCeo && (
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  (Schedule managed by CEO)
+                </span>
+              )}
+            </div>
             <p className="text-xs text-muted-foreground">
-              Automatically sends one daily SMS reminder with a direct online payment link to every customer with an unpaid invoice balance.
+              Automatically sends one daily SMS reminder with a direct online payment link to customers with unpaid balances at the time set by the CEO.
             </p>
           </div>
           <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
             <input
-              disabled={readOnly}
+              disabled={scheduleReadOnly}
               type="checkbox"
               checked={form.autoDailyDebtorSms !== false && form.sendDebtorReminderAlert}
               onChange={(e) =>
@@ -2409,29 +2426,67 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
           </label>
         </div>
 
-        <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="grid gap-3 sm:grid-cols-3">
           <label className="block space-y-1 text-xs font-medium">
-            <span>Daily send time (GMT)</span>
+            <span>CEO send time</span>
             <input
-              disabled={readOnly || form.autoDailyDebtorSms === false || !form.sendDebtorReminderAlert}
+              disabled={scheduleReadOnly || form.autoDailyDebtorSms === false || !form.sendDebtorReminderAlert}
               type="time"
               value={form.dailyDebtorSmsTime || '09:00'}
               onChange={(e) => setForm({ ...form, dailyDebtorSmsTime: e.target.value || '09:00' })}
-              className="h-9 rounded-md border border-input bg-background px-3 text-xs tabular-nums disabled:opacity-50"
+              className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs tabular-nums disabled:opacity-50"
             />
           </label>
-          {business.smsSettings?.lastDailyDebtorSmsAt && (
-            <div className="text-[11px] text-muted-foreground">
-              Last daily run: <strong>{formatDateTime(business.smsSettings.lastDailyDebtorSmsAt)}</strong> ·{' '}
-              {business.smsSettings.lastDailyDebtorSmsSummary}
-            </div>
-          )}
+          <label className="block space-y-1 text-xs font-medium">
+            <span>Target debtors</span>
+            <select
+              disabled={scheduleReadOnly || form.autoDailyDebtorSms === false || !form.sendDebtorReminderAlert}
+              value={form.debtorSmsScope || 'all_unpaid'}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  debtorSmsScope: e.target.value === 'overdue_only' ? 'overdue_only' : 'all_unpaid',
+                })
+              }
+              className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs disabled:opacity-50"
+            >
+              <option value="all_unpaid">All unpaid balances</option>
+              <option value="overdue_only">Overdue invoices only</option>
+            </select>
+          </label>
+          <label className="block space-y-1 text-xs font-medium">
+            <span>Schedule timezone</span>
+            <select
+              disabled={scheduleReadOnly || form.autoDailyDebtorSms === false || !form.sendDebtorReminderAlert}
+              value={String(form.dailyDebtorSmsTimezoneOffsetMinutes ?? 0)}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  dailyDebtorSmsTimezoneOffsetMinutes: Number(e.target.value) || 0,
+                })
+              }
+              className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs disabled:opacity-50"
+            >
+              <option value="0">GMT / UTC+0 (Ghana)</option>
+              <option value="60">WAT / UTC+1 (West Africa)</option>
+              <option value="120">CAT / UTC+2</option>
+              <option value="180">EAT / UTC+3</option>
+              <option value="-300">EST / UTC-5</option>
+            </select>
+          </label>
         </div>
 
+        {business.smsSettings?.lastDailyDebtorSmsAt && (
+          <div className="text-[11px] text-muted-foreground">
+            Last daily run: <strong>{formatDateTime(business.smsSettings.lastDailyDebtorSmsAt)}</strong> ·{' '}
+            {business.smsSettings.lastDailyDebtorSmsSummary}
+          </div>
+        )}
+
         <div className="rounded-md border border-border bg-background/80 p-2.5 text-[11px] space-y-1">
-          <div className="font-semibold text-muted-foreground">Daily Debtor SMS Preview</div>
+          <div className="font-semibold text-muted-foreground">Daily Debtor SMS Preview (includes payment link)</div>
           <p className="font-mono text-foreground break-all">
-            Customer Name, friendly reminder from {business.name}: you have a balance of {business.currency} 250.00 on invoice INV-2026-001. Please pay here:{' '}
+            Customer Name, friendly reminder from {business.name}: your total debt is {business.currency} 250.00 for unpaid invoice INV-2026-001. View &amp; pay here:{' '}
             {(business.paymentSettings?.paymentLinkBaseUrl || window.location.origin).replace(/\/+$/, '')}/pay/INV-ID
           </p>
         </div>

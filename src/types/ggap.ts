@@ -72,9 +72,15 @@ export interface BusinessSmsSettings {
   sendJobReadyAlert: boolean;
   autoDailyDebtorSms?: boolean;
   dailyDebtorSmsTime?: string;
+  debtorSmsScope?: 'all_unpaid' | 'overdue_only';
+  dailyDebtorSmsTimezoneOffsetMinutes?: number;
   lastDailyDebtorSmsDate?: string;
+  lastDailyDebtorSmsTimeUsed?: string;
+  lastDailyDebtorSmsAttemptAt?: string;
   lastDailyDebtorSmsAt?: string;
   lastDailyDebtorSmsSummary?: string;
+  debtorSmsScheduleUpdatedAt?: string;
+  debtorSmsScheduleUpdatedBy?: string;
 }
 
 export interface BusinessPaymentSettings {
@@ -1328,6 +1334,7 @@ export interface GlobalSettings {
   ghanaPostGps: string;
   logoUrl?: string;
   logoUpdatedAt?: string;
+  publicAppOrigin?: string;
   website?: WebsiteContentConfig;
 }
 

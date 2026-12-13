@@ -568,6 +568,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body || {}),
     }),
+  updateDebtorSmsSchedule: (
+    id: string,
+    body: {
+      autoDailyDebtorSms: boolean;
+      dailyDebtorSmsTime: string;
+      debtorSmsScope?: 'all_unpaid' | 'overdue_only';
+      dailyDebtorSmsTimezoneOffsetMinutes?: number;
+      paymentLinkBaseUrl?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      gatewayReady: boolean;
+      business: Business;
+    }>(`/api/workspace/businesses/${encodeURIComponent(id)}/debtor-sms-schedule`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   testBusinessPayment: (
     id: string,
     body: {

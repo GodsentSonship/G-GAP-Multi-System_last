@@ -7543,9 +7543,12 @@ export function PaymentsPage() {
 
 export function DebtorsPage() {
   const { workspace, user, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
-  const canBulkSms = user?.role === 'ceo' || user?.role === 'business_manager';
+  const isCeo = user?.role === 'ceo';
+  const canBulkSms = isCeo || user?.role === 'business_manager';
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [sendingBulk, setSendingBulk] = useState(false);
+  const [savingAutoSms, setSavingAutoSms] = useState(false);
+  const [showSmsPreview, setShowSmsPreview] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
   const [bucket, setBucket] = useState<'all' | 'current' | '31_60' | '61_90' | '90_plus'>('all');
@@ -7557,6 +7560,35 @@ export function DebtorsPage() {
   );
   const payOrigin =
     activeBusiness?.paymentSettings?.paymentLinkBaseUrl?.replace(/\/+$/, '') || window.location.origin;
+
+  const [autoSmsEnabled, setAutoSmsEnabled] = useState<boolean>(
+    activeBusiness?.smsSettings?.autoDailyDebtorSms !== false &&
+      activeBusiness?.smsSettings?.sendDebtorReminderAlert !== false
+  );
+  const [autoSmsTime, setAutoSmsTime] = useState<string>(
+    activeBusiness?.smsSettings?.dailyDebtorSmsTime || '09:00'
+  );
+  const [autoSmsScope, setAutoSmsScope] = useState<'all_unpaid' | 'overdue_only'>(
+    activeBusiness?.smsSettings?.debtorSmsScope === 'overdue_only' ? 'overdue_only' : 'all_unpaid'
+  );
+  const [autoSmsOffset, setAutoSmsOffset] = useState<number>(
+    activeBusiness?.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes ?? 0
+  );
+
+  useEffect(() => {
+    const cfg = activeBusiness?.smsSettings;
+    setAutoSmsEnabled(cfg?.autoDailyDebtorSms !== false && cfg?.sendDebtorReminderAlert !== false);
+    setAutoSmsTime(cfg?.dailyDebtorSmsTime || '09:00');
+    setAutoSmsScope(cfg?.debtorSmsScope === 'overdue_only' ? 'overdue_only' : 'all_unpaid');
+    setAutoSmsOffset(cfg?.dailyDebtorSmsTimezoneOffsetMinutes ?? 0);
+  }, [
+    activeBusiness?.id,
+    activeBusiness?.smsSettings?.autoDailyDebtorSms,
+    activeBusiness?.smsSettings?.sendDebtorReminderAlert,
+    activeBusiness?.smsSettings?.dailyDebtorSmsTime,
+    activeBusiness?.smsSettings?.debtorSmsScope,
+    activeBusiness?.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes,
+  ]);
 
   // Single upload from old system state
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -7740,6 +7772,37 @@ export function DebtorsPage() {
     }
   }
 
+  async function saveCeoAutoSmsSchedule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeBusiness || !isCeo) return;
+    setSavingAutoSms(true);
+    try {
+      const res = await api.updateDebtorSmsSchedule(activeBusiness.id, {
+        autoDailyDebtorSms: autoSmsEnabled,
+        dailyDebtorSmsTime: autoSmsTime || '09:00',
+        debtorSmsScope: autoSmsScope,
+        dailyDebtorSmsTimezoneOffsetMinutes: autoSmsOffset,
+      });
+      await refreshWorkspace();
+      if (autoSmsEnabled && !res.gatewayReady) {
+        toast(
+          `Schedule saved for ${autoSmsTime}, but SMS Gateway API key is not active yet. Configure it in Businesses → SMS settings.`,
+          'info'
+        );
+      } else {
+        toast(
+          autoSmsEnabled
+            ? `Automatic debtor SMS scheduled daily at ${autoSmsTime}.`
+            : 'Automatic debtor SMS paused.'
+        );
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSavingAutoSms(false);
+    }
+  }
+
   function openSingleUpload() {
     const today = new Date().toISOString().slice(0, 10);
     setSingleForm({
@@ -7913,12 +7976,21 @@ export function DebtorsPage() {
   }, [singleForm.totalAmount, singleForm.paidAmount]);
 
   const smsCfg = activeBusiness?.smsSettings;
-  const autoSmsActive = Boolean(
-    smsCfg?.enabled &&
-      smsCfg?.hasApiKey &&
-      smsCfg?.sendDebtorReminderAlert &&
-      smsCfg?.autoDailyDebtorSms !== false
+  const smsGatewayReady = Boolean(smsCfg?.enabled && smsCfg?.hasApiKey);
+  const autoSmsConfigured = Boolean(
+    smsCfg?.sendDebtorReminderAlert !== false && smsCfg?.autoDailyDebtorSms !== false
   );
+  const autoSmsActive = smsGatewayReady && autoSmsConfigured;
+  const savedTime = smsCfg?.dailyDebtorSmsTime || '09:00';
+  const savedOffset = smsCfg?.dailyDebtorSmsTimezoneOffsetMinutes ?? 0;
+  const savedTzLabel =
+    savedOffset === 0
+      ? 'GMT'
+      : `UTC${savedOffset > 0 ? '+' : ''}${(savedOffset / 60).toFixed(savedOffset % 60 === 0 ? 0 : 1)}`;
+  const browserOffsetMinutes = -new Date().getTimezoneOffset();
+  const samplePreviewMsg = groupedDebtors[0]
+    ? buildConsolidatedReminderMsg(groupedDebtors[0])
+    : `Ama Mensah, friendly reminder from ${activeBusiness?.name || 'our office'}: your total debt is ${formatMoney(350, currency)} for unpaid invoice INV-2026-001. View & pay here: ${payOrigin}/pay/INV-ID`;
 
   return (
     <div className="space-y-5">
@@ -7983,25 +8055,180 @@ export function DebtorsPage() {
         </div>
       </div>
 
-      {/* Automatic daily SMS status bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-4 py-2.5 text-xs">
-        <div className="flex items-center gap-2">
-          <MessageSquare className={`size-4 shrink-0 ${autoSmsActive ? 'text-emerald-700' : 'text-muted-foreground'}`} />
-          <span>
-            <strong className="text-foreground">
-              Automatic daily SMS reminders: {autoSmsActive ? `Active (${smsCfg?.dailyDebtorSmsTime || '09:00'} GMT)` : 'Not active yet'}
-            </strong>
-            <span className="ml-1.5 text-muted-foreground">
-              {autoSmsActive
-                ? 'Each debtor receives one daily SMS combining all their unpaid invoices and a direct payment link.'
-                : 'Activate SMS gateway and debtor reminders in Business → SMS settings to auto-send daily payment links.'}
-            </span>
-          </span>
+      {/* CEO Automatic Daily Debtor SMS Scheduler */}
+      <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Clock className={`size-4 mt-0.5 shrink-0 ${autoSmsActive ? 'text-emerald-700' : 'text-primary'}`} />
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <strong className="text-foreground text-sm">
+                  Automatic Debtor SMS Schedule
+                </strong>
+                <span
+                  className={`text-xs font-semibold ${
+                    autoSmsActive
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : autoSmsConfigured && !smsGatewayReady
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-muted-foreground'
+                  }`}
+                >
+                  {autoSmsActive
+                    ? `Active · Daily at ${savedTime} ${savedTzLabel}`
+                    : autoSmsConfigured && !smsGatewayReady
+                      ? `Scheduled ${savedTime} ${savedTzLabel} · SMS Gateway needs activation`
+                      : 'Paused'}
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Sends one consolidated SMS with total debt, invoice numbers, and direct payment link ({payOrigin}/pay/...) at the time set by the CEO.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowSmsPreview((v) => !v)}
+              className="text-xs font-medium text-primary hover:underline cursor-pointer"
+            >
+              {showSmsPreview ? 'Hide SMS preview' : 'Preview SMS & link'}
+            </button>
+            {smsCfg?.lastDailyDebtorSmsSummary && (
+              <span className="text-[11px] text-muted-foreground tabular-nums">
+                Last run ({smsCfg.lastDailyDebtorSmsDate || formatDate(smsCfg.lastDailyDebtorSmsAt || '')}):{' '}
+                {smsCfg.lastDailyDebtorSmsSummary}
+              </span>
+            )}
+          </div>
         </div>
-        {smsCfg?.lastDailyDebtorSmsSummary && (
-          <span className="text-[11px] text-muted-foreground whitespace-nowrap">
-            Last run ({smsCfg.lastDailyDebtorSmsDate}): {smsCfg.lastDailyDebtorSmsSummary}
-          </span>
+
+        {!smsGatewayReady && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="size-4 shrink-0" />
+              <span>
+                SMS Gateway API Key or Sender ID is not active for {activeBusiness?.name}. Automated SMS cannot deliver until configured.
+              </span>
+            </div>
+            {isCeo && (
+              <button
+                type="button"
+                onClick={() => navigate('/businesses')}
+                className="font-semibold underline hover:opacity-80 cursor-pointer whitespace-nowrap"
+              >
+                Configure in Business → SMS Settings
+              </button>
+            )}
+          </div>
+        )}
+
+        {isCeo ? (
+          <form
+            onSubmit={saveCeoAutoSmsSchedule}
+            className="flex flex-wrap items-end gap-3 border-t border-border pt-3"
+          >
+            <label className="inline-flex h-9 items-center gap-2 rounded-md border border-border bg-muted/30 px-3 text-xs font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoSmsEnabled}
+                onChange={(e) => setAutoSmsEnabled(e.target.checked)}
+                className="size-4 accent-primary"
+              />
+              <span>Auto-send daily SMS</span>
+            </label>
+
+            <label className="block space-y-1 text-[11px] font-medium text-muted-foreground">
+              <span>CEO Send Time</span>
+              <input
+                type="time"
+                disabled={!autoSmsEnabled}
+                value={autoSmsTime}
+                onChange={(e) => setAutoSmsTime(e.target.value || '09:00')}
+                className="block h-9 rounded-md border border-input bg-background px-2.5 text-xs text-foreground tabular-nums disabled:opacity-50"
+              />
+            </label>
+
+            <label className="block space-y-1 text-[11px] font-medium text-muted-foreground">
+              <span>Recipients</span>
+              <select
+                disabled={!autoSmsEnabled}
+                value={autoSmsScope}
+                onChange={(e) =>
+                  setAutoSmsScope(e.target.value === 'overdue_only' ? 'overdue_only' : 'all_unpaid')
+                }
+                className="block h-9 rounded-md border border-input bg-background px-2.5 text-xs text-foreground disabled:opacity-50"
+              >
+                <option value="all_unpaid">All unpaid debtors</option>
+                <option value="overdue_only">Overdue invoices only</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1 text-[11px] font-medium text-muted-foreground">
+              <span>Timezone</span>
+              <select
+                disabled={!autoSmsEnabled}
+                value={String(autoSmsOffset)}
+                onChange={(e) => setAutoSmsOffset(Number(e.target.value) || 0)}
+                className="block h-9 rounded-md border border-input bg-background px-2.5 text-xs text-foreground disabled:opacity-50"
+              >
+                <option value="0">GMT / UTC+0 (Ghana)</option>
+                {browserOffsetMinutes !== 0 && (
+                  <option value={String(browserOffsetMinutes)}>
+                    Browser Local (UTC{browserOffsetMinutes > 0 ? '+' : ''}
+                    {(browserOffsetMinutes / 60).toFixed(browserOffsetMinutes % 60 === 0 ? 0 : 1)})
+                  </option>
+                )}
+                <option value="60">WAT / UTC+1</option>
+                <option value="120">CAT / UTC+2</option>
+                <option value="180">EAT / UTC+3</option>
+                <option value="-300">EST / UTC-5</option>
+              </select>
+            </label>
+
+            <button
+              type="submit"
+              disabled={savingAutoSms}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              <CheckCircle2 className="size-3.5" />
+              {savingAutoSms ? 'Saving...' : 'Save CEO Schedule'}
+            </button>
+
+            {smsCfg?.debtorSmsScheduleUpdatedAt && (
+              <span className="ml-auto text-[11px] text-muted-foreground">
+                Set by {smsCfg.debtorSmsScheduleUpdatedBy || 'CEO'} · {formatDateTime(smsCfg.debtorSmsScheduleUpdatedAt)}
+              </span>
+            )}
+          </form>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5 text-xs text-muted-foreground">
+            <span>
+              Schedule configured by CEO:{' '}
+              <strong className="text-foreground">
+                {autoSmsConfigured
+                  ? `Daily at ${savedTime} ${savedTzLabel} (${savedOffset === 0 ? 'Ghana GMT' : savedTzLabel}) · ${
+                      (smsCfg?.debtorSmsScope || 'all_unpaid') === 'overdue_only'
+                        ? 'Overdue invoices only'
+                        : 'All unpaid debtors'
+                    }`
+                  : 'Paused'}
+              </strong>
+            </span>
+            <span>Only the CEO / Administrator can modify the automatic send time.</span>
+          </div>
+        )}
+
+        {showSmsPreview && (
+          <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-1">
+            <div className="font-semibold text-muted-foreground">
+              Sample Automated Debtor SMS (with live payment link)
+            </div>
+            <p className="font-mono text-[11px] text-foreground break-all leading-relaxed">
+              {samplePreviewMsg}
+            </p>
+          </div>
         )}
       </div>
 

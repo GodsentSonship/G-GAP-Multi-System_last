@@ -1010,10 +1010,91 @@ function computeServiceCharge(baseAmount: number, biz?: Business): { serviceChar
   return { serviceCharge, totalPayable };
 }
 
+let lastObservedPublicOrigin = '';
+
+function isNonLocalOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    return Boolean(
+      host &&
+        host !== 'localhost' &&
+        host !== '127.0.0.1' &&
+        host !== '::1' &&
+        host !== '0.0.0.0' &&
+        !host.endsWith('.local')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function captureRequestPublicOrigin(req: Request): void {
+  const host =
+    String(req.headers['x-forwarded-host'] || '')
+      .split(',')[0]
+      .trim() || String(req.headers.host || '').trim();
+  if (!host) return;
+  const proto = isHttpsRequest(req) ? 'https' : 'http';
+  const candidate = sanitizeHttpUrl(`${proto}://${host}`).replace(/\/+$/, '');
+  if (candidate && isNonLocalOrigin(candidate)) {
+    lastObservedPublicOrigin = candidate;
+  }
+}
+
+function getScheduleNow(offsetMinutes = 0, referenceDate = new Date()): {
+  today: string;
+  hhmm: string;
+  offsetMinutes: number;
+  nowIso: string;
+} {
+  const safeOffset = Number.isFinite(offsetMinutes)
+    ? Math.max(-720, Math.min(840, Math.trunc(offsetMinutes)))
+    : 0;
+  const shifted = new Date(referenceDate.getTime() + safeOffset * 60_000);
+  const today = shifted.toISOString().slice(0, 10);
+  const hhmm = `${String(shifted.getUTCHours()).padStart(2, '0')}:${String(
+    shifted.getUTCMinutes()
+  ).padStart(2, '0')}`;
+  return {
+    today,
+    hhmm,
+    offsetMinutes: safeOffset,
+    nowIso: referenceDate.toISOString(),
+  };
+}
+
 function getPaymentBaseUrl(biz?: Business, req?: Request): string {
   const configured = sanitizeHttpUrl(biz?.paymentSettings?.paymentLinkBaseUrl).replace(/\/+$/, '');
-  if (configured) return configured;
+  if (configured && isNonLocalOrigin(configured)) return configured;
+
   const appUrl = sanitizeHttpUrl(process.env.APP_URL).replace(/\/+$/, '');
+  if (appUrl && isNonLocalOrigin(appUrl)) return appUrl;
+
+  if (req) {
+    const proto = isHttpsRequest(req) ? 'https' : 'http';
+    const host =
+      String(req.headers['x-forwarded-host'] || '')
+        .split(',')[0]
+        .trim() || req.headers.host;
+    if (host) {
+      const reqOrigin = sanitizeHttpUrl(`${proto}://${host}`).replace(/\/+$/, '');
+      if (reqOrigin && isNonLocalOrigin(reqOrigin)) return reqOrigin;
+    }
+  }
+
+  if (lastObservedPublicOrigin && isNonLocalOrigin(lastObservedPublicOrigin)) {
+    return lastObservedPublicOrigin;
+  }
+
+  try {
+    const storedOrigin = sanitizeHttpUrl(getDb().settings?.publicAppOrigin).replace(/\/+$/, '');
+    if (storedOrigin && isNonLocalOrigin(storedOrigin)) return storedOrigin;
+  } catch {
+    // ignore if db not hydrated yet
+  }
+
+  if (configured) return configured;
   if (appUrl) return appUrl;
   if (req) {
     const proto = isHttpsRequest(req) ? 'https' : 'http';
@@ -1810,6 +1891,7 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use((req, res, next) => {
+    captureRequestPublicOrigin(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
@@ -5201,12 +5283,56 @@ async function startServer() {
       const resolvedKey = sms.clearApiKey
         ? ''
         : submittedKey || biz.smsSettings?.apiKey || '';
-      const rawDailyTime = String(sms.dailyDebtorSmsTime ?? biz.smsSettings?.dailyDebtorSmsTime ?? '09:00').trim();
-      const dailyDebtorSmsTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawDailyTime) ? rawDailyTime : '09:00';
+
+      const existingTime = biz.smsSettings?.dailyDebtorSmsTime || '09:00';
+      const rawDailyTime = String(sms.dailyDebtorSmsTime ?? existingTime).trim();
+      if (sms.dailyDebtorSmsTime !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(rawDailyTime)) {
+        res.status(400).json({ error: 'Daily debtor SMS time must be in HH:mm 24-hour format.' });
+        return;
+      }
+      const dailyDebtorSmsTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawDailyTime)
+        ? rawDailyTime
+        : existingTime;
+
+      const existingAuto = biz.smsSettings?.autoDailyDebtorSms !== false;
       const autoDailyDebtorSms =
-        sms.autoDailyDebtorSms !== undefined
-          ? Boolean(sms.autoDailyDebtorSms)
-          : biz.smsSettings?.autoDailyDebtorSms !== false;
+        sms.autoDailyDebtorSms !== undefined ? Boolean(sms.autoDailyDebtorSms) : existingAuto;
+
+      const existingScope: 'all_unpaid' | 'overdue_only' =
+        biz.smsSettings?.debtorSmsScope === 'overdue_only' ? 'overdue_only' : 'all_unpaid';
+      const debtorSmsScope: 'all_unpaid' | 'overdue_only' =
+        sms.debtorSmsScope === 'overdue_only'
+          ? 'overdue_only'
+          : sms.debtorSmsScope === 'all_unpaid'
+            ? 'all_unpaid'
+            : existingScope;
+
+      const existingOffset = Number.isFinite(Number(biz.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes))
+        ? Math.trunc(Number(biz.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes))
+        : 0;
+      const dailyDebtorSmsTimezoneOffsetMinutes =
+        sms.dailyDebtorSmsTimezoneOffsetMinutes !== undefined &&
+        Number.isFinite(Number(sms.dailyDebtorSmsTimezoneOffsetMinutes))
+          ? Math.max(-720, Math.min(840, Math.trunc(Number(sms.dailyDebtorSmsTimezoneOffsetMinutes))))
+          : existingOffset;
+
+      const scheduleChanged =
+        dailyDebtorSmsTime !== existingTime ||
+        autoDailyDebtorSms !== existingAuto ||
+        debtorSmsScope !== existingScope ||
+        dailyDebtorSmsTimezoneOffsetMinutes !== existingOffset;
+
+      if (scheduleChanged && user.role !== 'ceo') {
+        res.status(403).json({
+          error: 'Only the CEO / Administrator can set or change the automatic debtor SMS schedule.',
+        });
+        return;
+      }
+
+      if (lastObservedPublicOrigin && db.settings && db.settings.publicAppOrigin !== lastObservedPublicOrigin) {
+        db.settings.publicAppOrigin = lastObservedPublicOrigin;
+      }
+
       biz.smsSettings = {
         enabled: Boolean(sms.enabled),
         provider,
@@ -5221,9 +5347,23 @@ async function startServer() {
         sendJobReadyAlert: Boolean(sms.sendJobReadyAlert),
         autoDailyDebtorSms,
         dailyDebtorSmsTime,
-        lastDailyDebtorSmsDate: biz.smsSettings?.lastDailyDebtorSmsDate,
+        debtorSmsScope,
+        dailyDebtorSmsTimezoneOffsetMinutes,
+        lastDailyDebtorSmsDate: scheduleChanged ? undefined : biz.smsSettings?.lastDailyDebtorSmsDate,
+        lastDailyDebtorSmsTimeUsed: scheduleChanged
+          ? undefined
+          : biz.smsSettings?.lastDailyDebtorSmsTimeUsed,
+        lastDailyDebtorSmsAttemptAt: scheduleChanged
+          ? undefined
+          : biz.smsSettings?.lastDailyDebtorSmsAttemptAt,
         lastDailyDebtorSmsAt: biz.smsSettings?.lastDailyDebtorSmsAt,
         lastDailyDebtorSmsSummary: biz.smsSettings?.lastDailyDebtorSmsSummary,
+        debtorSmsScheduleUpdatedAt: scheduleChanged
+          ? new Date().toISOString()
+          : biz.smsSettings?.debtorSmsScheduleUpdatedAt,
+        debtorSmsScheduleUpdatedBy: scheduleChanged
+          ? user.fullName
+          : biz.smsSettings?.debtorSmsScheduleUpdatedBy,
       };
     }
     if (body.paymentSettings && typeof body.paymentSettings === 'object') {
@@ -5585,6 +5725,136 @@ async function startServer() {
     res.json(result);
   });
 
+  app.patch('/api/workspace/businesses/:id/debtor-sms-schedule', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (user.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Only the CEO / Administrator can set the automatic debtor SMS schedule.',
+      });
+      return;
+    }
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawTime = String(body.dailyDebtorSmsTime ?? biz.smsSettings?.dailyDebtorSmsTime ?? '09:00').trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(rawTime)) {
+      res.status(400).json({ error: 'Enter a valid 24-hour send time (HH:mm).' });
+      return;
+    }
+
+    const autoDailyDebtorSms =
+      body.autoDailyDebtorSms !== undefined
+        ? Boolean(body.autoDailyDebtorSms)
+        : biz.smsSettings?.autoDailyDebtorSms !== false;
+    const debtorSmsScope: 'all_unpaid' | 'overdue_only' =
+      body.debtorSmsScope === 'overdue_only' ? 'overdue_only' : 'all_unpaid';
+    const offsetRaw =
+      body.dailyDebtorSmsTimezoneOffsetMinutes !== undefined
+        ? Number(body.dailyDebtorSmsTimezoneOffsetMinutes)
+        : Number(biz.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes ?? 0);
+    const dailyDebtorSmsTimezoneOffsetMinutes = Number.isFinite(offsetRaw)
+      ? Math.max(-720, Math.min(840, Math.trunc(offsetRaw)))
+      : 0;
+
+    if (body.paymentLinkBaseUrl !== undefined) {
+      const cleanBase = sanitizeHttpUrl(body.paymentLinkBaseUrl).replace(/\/+$/, '');
+      if (String(body.paymentLinkBaseUrl).trim() && !cleanBase) {
+        res.status(400).json({ error: 'Payment link URL must start with http:// or https://.' });
+        return;
+      }
+      if (!biz.paymentSettings) {
+        biz.paymentSettings = {
+          acceptCash: true,
+          acceptMomo: true,
+          acceptBankTransfer: true,
+          acceptCard: false,
+          momoMerchantNetwork: 'MTN MoMo',
+          momoMerchantNumber: biz.phone || '',
+          momoAccountName: biz.name,
+          bankName: '',
+          bankAccountNumber: '',
+          bankBranch: '',
+          paystackEnabled: false,
+          paystackPublicKey: '',
+          invoicePaymentInstructions: '',
+          qrAutoReceipt: true,
+        };
+      }
+      biz.paymentSettings.paymentLinkBaseUrl = cleanBase || undefined;
+    }
+
+    if (lastObservedPublicOrigin && db.settings) {
+      db.settings.publicAppOrigin = lastObservedPublicOrigin;
+    }
+
+    const prev = biz.smsSettings || {
+      enabled: false,
+      provider: 'arkesel' as const,
+      senderId: 'GGAP',
+      apiKey: '',
+      apiKeyHint: '',
+      sendInvoiceAlert: true,
+      sendPaymentReceiptAlert: true,
+      sendDebtorReminderAlert: true,
+      sendJobReadyAlert: true,
+    };
+
+    const scheduleChanged =
+      prev.dailyDebtorSmsTime !== rawTime ||
+      (prev.autoDailyDebtorSms !== false) !== autoDailyDebtorSms ||
+      (prev.debtorSmsScope || 'all_unpaid') !== debtorSmsScope ||
+      (prev.dailyDebtorSmsTimezoneOffsetMinutes ?? 0) !== dailyDebtorSmsTimezoneOffsetMinutes;
+
+    biz.smsSettings = {
+      ...prev,
+      enabled: autoDailyDebtorSms && prev.apiKey ? true : prev.enabled,
+      sendDebtorReminderAlert: autoDailyDebtorSms ? true : prev.sendDebtorReminderAlert,
+      autoDailyDebtorSms,
+      dailyDebtorSmsTime: rawTime,
+      debtorSmsScope,
+      dailyDebtorSmsTimezoneOffsetMinutes,
+      lastDailyDebtorSmsDate: scheduleChanged ? undefined : prev.lastDailyDebtorSmsDate,
+      lastDailyDebtorSmsTimeUsed: scheduleChanged ? undefined : prev.lastDailyDebtorSmsTimeUsed,
+      lastDailyDebtorSmsAttemptAt: scheduleChanged ? undefined : prev.lastDailyDebtorSmsAttemptAt,
+      debtorSmsScheduleUpdatedAt: new Date().toISOString(),
+      debtorSmsScheduleUpdatedBy: user.fullName,
+    };
+
+    const scopeLabel = debtorSmsScope === 'overdue_only' ? 'overdue invoices only' : 'all unpaid invoices';
+    const tzLabel =
+      dailyDebtorSmsTimezoneOffsetMinutes === 0
+        ? 'GMT'
+        : `UTC${dailyDebtorSmsTimezoneOffsetMinutes > 0 ? '+' : ''}${(
+            dailyDebtorSmsTimezoneOffsetMinutes / 60
+          ).toFixed(dailyDebtorSmsTimezoneOffsetMinutes % 60 === 0 ? 0 : 1)}`;
+
+    appendAudit(
+      db,
+      user,
+      'updated automatic debtor SMS schedule',
+      biz.name,
+      autoDailyDebtorSms
+        ? `Enabled daily at ${rawTime} (${tzLabel}) · ${scopeLabel}`
+        : 'Paused automatic daily debtor SMS'
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', { reason: 'debtor_sms_schedule_updated' });
+
+    const gatewayReady = Boolean(biz.smsSettings.enabled && biz.smsSettings.apiKey);
+    res.json({
+      ok: true,
+      gatewayReady,
+      business: sanitizeBusinessForClient(biz),
+    });
+  });
+
   app.post('/api/workspace/businesses/:id/send-daily-debtor-sms', requireAuth, async (req: AuthedRequest, res) => {
     const db = getDb();
     const user = req.authUser!;
@@ -5604,6 +5874,9 @@ async function startServer() {
         error: `SMS Center is not activated for ${biz.name}. Open Business → SMS settings to enter Sender ID and API key.`,
       });
       return;
+    }
+    if (lastObservedPublicOrigin && db.settings) {
+      db.settings.publicAppOrigin = lastObservedPublicOrigin;
     }
     const force = Boolean(req.body?.force);
     const stats = await dispatchDailyDebtorSmsForBusiness(db, biz, { force, req });
@@ -15918,13 +16191,13 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`G'GAP Multi-System running on http://0.0.0.0:${PORT}`);
-    // Automatic daily debtor SMS reminder scheduler (checks every 15 minutes + 20s after boot)
+    // Automatic daily debtor SMS reminder scheduler (checks every 60s + 15s after boot)
     setTimeout(() => {
       void runAutomaticDailyDebtorSmsScheduler();
-    }, 20_000);
+    }, 15_000);
     setInterval(() => {
       void runAutomaticDailyDebtorSmsScheduler();
-    }, 15 * 60 * 1000);
+    }, 60 * 1000);
   });
 }
 
@@ -15933,7 +16206,7 @@ let dailyDebtorSmsRunning = false;
 async function dispatchDailyDebtorSmsForBusiness(
   db: DatabaseState,
   biz: Business,
-  options?: { force?: boolean; req?: Request }
+  options?: { force?: boolean; req?: Request; scheduledTime?: string }
 ): Promise<{
   date: string;
   sent: number;
@@ -15944,9 +16217,13 @@ async function dispatchDailyDebtorSmsForBusiness(
   summary: string;
 }> {
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+  const offsetMinutes = Number.isFinite(Number(biz.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes))
+    ? Math.trunc(Number(biz.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes))
+    : 0;
+  const { today } = getScheduleNow(offsetMinutes, now);
   const force = Boolean(options?.force);
   const baseUrl = getPaymentBaseUrl(biz, options?.req);
+  const scope = biz.smsSettings?.debtorSmsScope === 'overdue_only' ? 'overdue_only' : 'all_unpaid';
 
   const unpaidInvoices = (db.invoices || []).filter(
     (inv) =>
@@ -15959,6 +16236,7 @@ async function dispatchDailyDebtorSmsForBusiness(
   let failed = 0;
   let skippedAlreadySent = 0;
   let skippedNoPhone = 0;
+  let eligibleUnpaidCount = 0;
 
   // Group unpaid invoices per customer so each debtor gets one consolidated SMS
   const byCustomer = new Map<string, typeof unpaidInvoices>();
@@ -15969,16 +16247,38 @@ async function dispatchDailyDebtorSmsForBusiness(
     byCustomer.set(key, list);
   }
 
+  let totalEligibleDebtors = 0;
+
   for (const custInvs of byCustomer.values()) {
+    if (scope === 'overdue_only') {
+      const hasOverdue = custInvs.some((inv) => {
+        const due = String(inv.dueDate || '').slice(0, 10);
+        return Boolean(due && due < today);
+      });
+      if (!hasOverdue) continue;
+    }
+
+    totalEligibleDebtors += 1;
+    eligibleUnpaidCount += custInvs.length;
+
     const unsent = force ? custInvs : custInvs.filter((inv) => inv.lastDebtorSmsDate !== today);
     if (unsent.length === 0) {
       skippedAlreadySent += 1;
       continue;
     }
     const primaryInv = custInvs[0];
-    const cust = (db.customers || []).find(
-      (c) => c.id === primaryInv.customerId && c.businessId === biz.id
-    );
+    const primaryNameNorm = String(primaryInv.customerName || '').trim().toLowerCase();
+    const cust =
+      (db.customers || []).find(
+        (c) => c.id === primaryInv.customerId && c.businessId === biz.id
+      ) ||
+      (primaryNameNorm
+        ? (db.customers || []).find(
+            (c) =>
+              c.businessId === biz.id &&
+              String(c.name || '').trim().toLowerCase() === primaryNameNorm
+          )
+        : undefined);
     const phone = String(cust?.phone || '').trim();
     if (!phone) {
       skippedNoPhone += 1;
@@ -16024,16 +16324,25 @@ async function dispatchDailyDebtorSmsForBusiness(
     }
   }
 
-  const totalDebtors = byCustomer.size;
+  const allFailedThisRun = failed > 0 && sent === 0;
   const summary =
-    totalDebtors === 0
-      ? 'No unpaid debtors today'
-      : `Sent ${sent}/${totalDebtors} debtor(s) · Skipped ${skippedAlreadySent} already sent${skippedNoPhone > 0 ? ` · ${skippedNoPhone} no phone` : ''}${failed > 0 ? ` · ${failed} failed` : ''}`;
+    totalEligibleDebtors === 0
+      ? scope === 'overdue_only'
+        ? 'No overdue debtors today'
+        : 'No unpaid debtors today'
+      : `Sent ${sent}/${totalEligibleDebtors} debtor(s) · Skipped ${skippedAlreadySent} already sent${skippedNoPhone > 0 ? ` · ${skippedNoPhone} no phone` : ''}${failed > 0 ? ` · ${failed} failed` : ''}`;
 
   if (biz.smsSettings) {
-    biz.smsSettings.lastDailyDebtorSmsDate = today;
     biz.smsSettings.lastDailyDebtorSmsAt = now.toISOString();
     biz.smsSettings.lastDailyDebtorSmsSummary = summary;
+    if (allFailedThisRun) {
+      biz.smsSettings.lastDailyDebtorSmsAttemptAt = now.toISOString();
+    } else {
+      biz.smsSettings.lastDailyDebtorSmsDate = today;
+      biz.smsSettings.lastDailyDebtorSmsTimeUsed =
+        options?.scheduledTime || biz.smsSettings.dailyDebtorSmsTime || '09:00';
+      biz.smsSettings.lastDailyDebtorSmsAttemptAt = undefined;
+    }
   }
 
   return {
@@ -16042,7 +16351,7 @@ async function dispatchDailyDebtorSmsForBusiness(
     failed,
     skippedAlreadySent,
     skippedNoPhone,
-    totalUnpaid: unpaidInvoices.length,
+    totalUnpaid: eligibleUnpaidCount,
     summary,
   };
 }
@@ -16053,10 +16362,8 @@ async function runAutomaticDailyDebtorSmsScheduler() {
   try {
     const db = getDb();
     const now = new Date();
-    const today = now.toISOString().slice(0, 10);
-    // Ghana operates on GMT (UTC+0) year-round
-    const currentHHMM = `${String(now.getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}`;
     let changed = false;
+    const updatedBizIds: string[] = [];
 
     for (const biz of db.businesses || []) {
       if (biz.status !== 'active') continue;
@@ -16064,16 +16371,38 @@ async function runAutomaticDailyDebtorSmsScheduler() {
       if (!sms || !sms.enabled || !sms.apiKey) continue;
       if (!sms.sendDebtorReminderAlert) continue;
       if (sms.autoDailyDebtorSms === false) continue;
-      if (sms.lastDailyDebtorSmsDate === today) continue;
+
+      const offsetMinutes = Number.isFinite(Number(sms.dailyDebtorSmsTimezoneOffsetMinutes))
+        ? Math.trunc(Number(sms.dailyDebtorSmsTimezoneOffsetMinutes))
+        : 0;
+      const { today, hhmm: currentHHMM } = getScheduleNow(offsetMinutes, now);
 
       const scheduledTime =
         sms.dailyDebtorSmsTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(sms.dailyDebtorSmsTime)
           ? sms.dailyDebtorSmsTime
           : '09:00';
+
       if (currentHHMM < scheduledTime) continue;
 
-      const stats = await dispatchDailyDebtorSmsForBusiness(db, biz, { force: false });
+      // Skip if already completed for this date + scheduled time
+      if (sms.lastDailyDebtorSmsDate === today && sms.lastDailyDebtorSmsTimeUsed === scheduledTime) {
+        continue;
+      }
+
+      // If previous attempt failed completely, enforce 15-minute retry cooldown
+      if (sms.lastDailyDebtorSmsAttemptAt) {
+        const lastAttemptMs = new Date(sms.lastDailyDebtorSmsAttemptAt).getTime();
+        if (Number.isFinite(lastAttemptMs) && now.getTime() - lastAttemptMs < 15 * 60 * 1000) {
+          continue;
+        }
+      }
+
+      const stats = await dispatchDailyDebtorSmsForBusiness(db, biz, {
+        force: false,
+        scheduledTime,
+      });
       changed = true;
+      updatedBizIds.push(biz.id);
       if (stats.sent > 0 || stats.failed > 0) {
         if (!Array.isArray(db.auditLogs)) db.auditLogs = [];
         db.auditLogs.unshift({
@@ -16082,18 +16411,21 @@ async function runAutomaticDailyDebtorSmsScheduler() {
           userName: 'Automated SMS Scheduler',
           action: 'sent automatic daily debtor SMS',
           entity: biz.name,
-          detail: stats.summary,
+          detail: `${stats.summary} (${scheduledTime})`,
           createdAt: now.toISOString(),
         });
         if (db.auditLogs.length > 80) {
           db.auditLogs.length = 80;
         }
-        console.log(`[DailyDebtorSMS] ${biz.name}: ${stats.summary}`);
+        console.log(`[DailyDebtorSMS] ${biz.name} @ ${scheduledTime}: ${stats.summary}`);
       }
     }
 
     if (changed) {
       saveDb(db);
+      for (const bizId of updatedBizIds) {
+        broadcastWorkspaceEvent(db, bizId, 'workspace:updated', { reason: 'auto_daily_debtor_sms' });
+      }
     }
   } catch (err) {
     console.error('[DailyDebtorSMS] Scheduler error:', err);
