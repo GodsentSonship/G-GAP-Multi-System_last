@@ -60,6 +60,11 @@ import {
   type ParsedLegacyDebtorRow,
 } from '../lib/debtorsImport';
 import {
+  downloadCustomersTemplateXlsx,
+  parseCustomersSpreadsheetFile,
+  type ParsedLegacyCustomerRow,
+} from '../lib/customersImport';
+import {
   downloadCounterQrPosterPdf,
   downloadFinancialReportPdf,
   downloadOfficialReceiptPdf,
@@ -102,6 +107,28 @@ export function CustomersPage() {
   const [blacklistReason, setBlacklistReason] = useState('');
   const [blacklistAlertMatch, setBlacklistAlertMatch] = useState<BlacklistMatch | null>(null);
   const [busy, setBusy] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importTab, setImportTab] = useState<'file' | 'manual'>('file');
+  const [importFileName, setImportFileName] = useState('');
+  const [importRows, setImportRows] = useState<ParsedLegacyCustomerRow[]>([]);
+  const [importErrors, setImportErrors] = useState<string[]>([]);
+  const [importMode, setImportMode] = useState<'skip' | 'update'>('skip');
+  const [importAccountingMode, setImportAccountingMode] = useState<'opening_balance' | 'revenue'>(
+    'opening_balance'
+  );
+  const [importSourceSystem, setImportSourceSystem] = useState('Old System');
+  const [importBusy, setImportBusy] = useState(false);
+  const [manualImportRows, setManualImportRows] = useState<
+    Array<{
+      customerName: string;
+      customerType: string;
+      phone: string;
+      email: string;
+      address: string;
+      previousBalance: string;
+      invoiceNumber: string;
+    }>
+  >([]);
 
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
@@ -133,7 +160,9 @@ export function CustomersPage() {
       .filter((c) => {
         if (typeFilter === 'all') return true;
         if (typeFilter === 'blacklisted') return Boolean(c.isBlacklisted);
-        return c.partyType === typeFilter;
+        const displayType =
+          c.customerType && c.customerType !== 'Standard' ? c.customerType : c.partyType;
+        return displayType === typeFilter || c.partyType === typeFilter;
       })
       .filter(
         (c) =>
@@ -261,6 +290,134 @@ export function CustomersPage() {
     }
   }
 
+  function createBlankManualCustomerRow() {
+    return {
+      customerName: '',
+      customerType: 'individual',
+      phone: '',
+      email: '',
+      address: '',
+      previousBalance: '',
+      invoiceNumber: '',
+    };
+  }
+
+  function openCustomerListImport() {
+    setImportTab('file');
+    setImportFileName('');
+    setImportRows([]);
+    setImportErrors([]);
+    setImportMode('skip');
+    setImportAccountingMode('opening_balance');
+    setImportSourceSystem('Old System');
+    setManualImportRows([
+      createBlankManualCustomerRow(),
+      createBlankManualCustomerRow(),
+      createBlankManualCustomerRow(),
+    ]);
+    setImportOpen(true);
+  }
+
+  async function handleImportCustomerFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportFileName(file.name);
+    try {
+      const parsed = await parseCustomersSpreadsheetFile(file, importSourceSystem);
+      setImportRows(parsed.rows);
+      setImportErrors(parsed.errors);
+      if (parsed.rows.length === 0 && parsed.errors.length === 0) {
+        toast('No customer rows found in that file.', 'error');
+      }
+    } catch (err) {
+      setImportRows([]);
+      setImportErrors([(err as Error).message]);
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  const validManualRows = useMemo(
+    () =>
+      manualImportRows
+        .map((r, i) => ({
+          rowNumber: i + 1,
+          customerName: r.customerName.trim(),
+          customerType: r.customerType || 'individual',
+          partyType: (r.customerType === 'individual' ? 'individual' : 'organization') as
+            | 'individual'
+            | 'organization',
+          phone: r.phone.trim(),
+          email: r.email.trim(),
+          address: r.address.trim(),
+          previousBalance: Math.max(
+            0,
+            Math.round((Number(r.previousBalance || 0) || 0) * 100) / 100
+          ),
+          invoiceNumber: r.invoiceNumber.trim(),
+        }))
+        .filter((r) => r.customerName.length > 0),
+    [manualImportRows]
+  );
+
+  const activeImportList = importTab === 'file' ? importRows : validManualRows;
+  const activeImportBalanceTotal = useMemo(
+    () =>
+      Math.round(
+        activeImportList.reduce((s, r) => s + Number(r.previousBalance || 0), 0) * 100
+      ) / 100,
+    [activeImportList]
+  );
+  const activeImportWithBalanceCount = useMemo(
+    () => activeImportList.filter((r) => Number(r.previousBalance || 0) > 0).length,
+    [activeImportList]
+  );
+
+  async function submitCustomerListImport() {
+    if (!bizId || activeImportList.length === 0) return;
+    setImportBusy(true);
+    try {
+      const res = await api.bulkImportCustomers({
+        businessId: bizId,
+        mode: importMode,
+        accountingMode: importAccountingMode,
+        defaultSourceSystem: importSourceSystem.trim() || 'Old System',
+        rows: activeImportList.map((r) => ({
+          customerName: r.customerName,
+          customerType: r.customerType,
+          partyType: r.partyType,
+          contactPerson: 'contactPerson' in r ? r.contactPerson : '',
+          phone: r.phone,
+          email: r.email,
+          address: r.address,
+          previousBalance: r.previousBalance,
+          invoiceNumber: r.invoiceNumber,
+          issueDate: 'issueDate' in r ? r.issueDate : undefined,
+          dueDate: 'dueDate' in r ? r.dueDate : undefined,
+          debtLimit: 'debtLimit' in r ? r.debtLimit : undefined,
+          sourceSystem: 'sourceSystem' in r ? r.sourceSystem : importSourceSystem.trim() || 'Old System',
+          description: 'description' in r ? r.description : undefined,
+          notes: 'notes' in r ? r.notes : undefined,
+        })),
+      });
+      await refreshWorkspace();
+      setImportOpen(false);
+      const totalImported = res.customersCreated + res.customersUpdated;
+      const msg = `Imported ${res.customersCreated} new & updated ${res.customersUpdated} customer(s) (${res.balancesAddedCount} with previous balances totaling ${formatMoney(res.totalBalanceAdded, currency)}).`;
+      if (res.errors.length > 0) {
+        toast(`${msg} ${res.errors.length} row(s) had warnings.`, 'info');
+      } else if (totalImported === 0 && res.skipped > 0) {
+        toast(`Skipped ${res.skipped} existing customer(s). Switch duplicate action to Update if you want to add previous balances to existing customers.`, 'info');
+      } else {
+        toast(msg);
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -286,6 +443,16 @@ export function CustomersPage() {
             >
               <Ban className="size-3.5" />
               Blacklisted ({blacklistedCount})
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={openCustomerListImport}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-sm font-medium text-foreground hover:bg-secondary cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Upload className="size-4" />
+              Import Old Customer List
             </button>
           )}
           <button
@@ -480,7 +647,9 @@ export function CustomersPage() {
                         <div className="text-xs text-muted-foreground mt-0.5">{c.address}</div>
                       )}
                     </td>
-                    <td className="px-4 py-3 capitalize text-muted-foreground">{c.partyType}</td>
+                    <td className="px-4 py-3 capitalize text-muted-foreground">
+                      {c.customerType && c.customerType !== 'Standard' ? c.customerType : c.partyType}
+                    </td>
                     <td className="px-4 py-3 text-xs space-y-0.5">
                       <div className="font-mono">
                         {c.phone || '—'}
@@ -709,6 +878,394 @@ export function CustomersPage() {
         onConfirm={() => void confirmDelete()}
         onCancel={() => setDeleteTarget(null)}
       />
+
+      {/* CEO Old System Customer List + Previous Balances Import Modal */}
+      {importOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => !importBusy && setImportOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold">Import Customer List from Old System</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Upload customers along with any previous unpaid balances from your previous system. Previous balances automatically appear in Customers, Debtors, Statements, and Debtor Payment Links.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !importBusy && setImportOpen(false)}
+                className="rounded p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            {/* Mode Switch */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+              <div className="inline-flex rounded-lg bg-muted p-1 text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => setImportTab('file')}
+                  className={`rounded-md px-3 py-1.5 cursor-pointer transition ${
+                    importTab === 'file'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Upload Excel / CSV File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportTab('manual')}
+                  className={`rounded-md px-3 py-1.5 cursor-pointer transition ${
+                    importTab === 'manual'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Enter List Directly
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => downloadCustomersTemplateXlsx(currency)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-secondary cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="size-3.5 text-primary" />
+                Download Customer Template (.xlsx)
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">If Customer Already Exists</span>
+                <select
+                  value={importMode}
+                  onChange={(e) => setImportMode(e.target.value as 'skip' | 'update')}
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                >
+                  <option value="skip">Skip existing customers (no duplicates)</option>
+                  <option value="update">Update contact &amp; add previous balance</option>
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">Balance Accounting Treatment</span>
+                <select
+                  value={importAccountingMode}
+                  onChange={(e) =>
+                    setImportAccountingMode(e.target.value as 'opening_balance' | 'revenue')
+                  }
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                >
+                  <option value="opening_balance">Opening Balance (Equity — keeps current P&amp;L clean)</option>
+                  <option value="revenue">Count in Sales Revenue (4000)</option>
+                </select>
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">Source System Label</span>
+                <input
+                  value={importSourceSystem}
+                  onChange={(e) => setImportSourceSystem(e.target.value)}
+                  placeholder="e.g. Old System, Tally, Excel Ledger"
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                />
+              </label>
+            </div>
+
+            {importTab === 'file' ? (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-border bg-muted/20 p-4 space-y-2">
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-medium text-foreground">
+                      Select Excel (.xlsx) or CSV spreadsheet
+                    </span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.csv"
+                      onChange={(e) => void handleImportCustomerFile(e)}
+                      className="block w-full rounded-md border border-input bg-background px-3 py-1.5 text-xs file:mr-3 file:rounded file:border-0 file:bg-primary/10 file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-primary"
+                    />
+                  </label>
+                  <p className="text-[11px] text-muted-foreground">
+                    Columns supported: <strong>Customer Name</strong>, Customer Type, Phone, Email, Address, <strong>Previous Balance</strong> (0 if paid up), Old Invoice / Ref #, Debt Limit, Notes.
+                  </p>
+                  {importFileName && (
+                    <div className="text-[11px] font-medium text-foreground">
+                      Loaded file: {importFileName}
+                    </div>
+                  )}
+                </div>
+
+                {importErrors.length > 0 && (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-1">
+                    <div className="font-semibold text-amber-800 dark:text-amber-300">
+                      {importErrors.length} row issue{importErrors.length === 1 ? '' : 's'} detected:
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5 text-amber-800/90 dark:text-amber-200 max-h-28 overflow-y-auto">
+                      {importErrors.slice(0, 12).map((err, i) => (
+                        <li key={i}>{err}</li>
+                      ))}
+                      {importErrors.length > 12 && <li>...and {importErrors.length - 12} more</li>}
+                    </ul>
+                  </div>
+                )}
+
+                {importRows.length > 0 && (
+                  <div className="rounded-lg border border-border overflow-x-auto max-h-72 overflow-y-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-muted/50 text-muted-foreground sticky top-0">
+                        <tr>
+                          <th className="px-3 py-2 text-left font-medium">Customer</th>
+                          <th className="px-3 py-2 text-left font-medium">Type</th>
+                          <th className="px-3 py-2 text-left font-medium">Phone / Email</th>
+                          <th className="px-3 py-2 text-left font-medium">Old Ref #</th>
+                          <th className="px-3 py-2 text-right font-medium">Previous Balance</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {importRows.slice(0, 80).map((r) => (
+                          <tr key={r.rowNumber}>
+                            <td className="px-3 py-2 font-medium">
+                              <div>{r.customerName}</div>
+                              {r.address && (
+                                <div className="text-[11px] font-normal text-muted-foreground">
+                                  {r.address}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 capitalize text-muted-foreground">
+                              {r.customerType}
+                            </td>
+                            <td className="px-3 py-2 text-muted-foreground">
+                              <div className="font-mono">{r.phone || '—'}</div>
+                              {r.email && <div className="text-[11px]">{r.email}</div>}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-muted-foreground">
+                              {r.invoiceNumber || (r.previousBalance > 0 ? 'Auto OLD-#' : '—')}
+                            </td>
+                            <td
+                              className={`px-3 py-2 text-right font-semibold tabular-nums ${
+                                r.previousBalance > 0 ? 'text-destructive' : 'text-muted-foreground'
+                              }`}
+                            >
+                              {formatMoney(r.previousBalance, currency)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {importRows.length > 80 && (
+                      <div className="border-t border-border bg-muted/30 px-3 py-1.5 text-[11px] text-muted-foreground">
+                        Showing first 80 of {importRows.length} rows. All {importRows.length} rows will be imported.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-border overflow-x-auto max-h-80 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-muted/50 text-muted-foreground sticky top-0">
+                      <tr>
+                        <th className="px-2.5 py-2 text-left font-medium">Customer Name *</th>
+                        <th className="px-2.5 py-2 text-left font-medium">Type</th>
+                        <th className="px-2.5 py-2 text-left font-medium">Phone</th>
+                        <th className="px-2.5 py-2 text-left font-medium">Address</th>
+                        <th className="px-2.5 py-2 text-left font-medium">Old Ref #</th>
+                        <th className="px-2.5 py-2 text-right font-medium">Previous Balance ({currency})</th>
+                        <th className="px-2 py-2" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {manualImportRows.map((row, idx) => (
+                        <tr key={idx}>
+                          <td className="p-1.5">
+                            <input
+                              value={row.customerName}
+                              onChange={(e) =>
+                                setManualImportRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, customerName: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="Customer / company name"
+                              className="h-8 w-full min-w-[160px] rounded border border-input bg-background px-2 text-xs"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <select
+                              value={row.customerType}
+                              onChange={(e) =>
+                                setManualImportRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, customerType: e.target.value } : item
+                                  )
+                                )
+                              }
+                              className="h-8 rounded border border-input bg-background px-2 text-xs"
+                            >
+                              <option value="individual">Individual</option>
+                              <option value="business">Business</option>
+                              <option value="church">Church</option>
+                              <option value="school">School</option>
+                              <option value="ngo">NGO</option>
+                              <option value="government">Government</option>
+                            </select>
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              value={row.phone}
+                              onChange={(e) =>
+                                setManualImportRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, phone: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="024 000 0000"
+                              className="h-8 w-full min-w-[115px] rounded border border-input bg-background px-2 text-xs"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              value={row.address}
+                              onChange={(e) =>
+                                setManualImportRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, address: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="Town / address"
+                              className="h-8 w-full min-w-[120px] rounded border border-input bg-background px-2 text-xs"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              value={row.invoiceNumber}
+                              onChange={(e) =>
+                                setManualImportRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, invoiceNumber: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="Optional"
+                              className="h-8 w-24 rounded border border-input bg-background px-2 text-xs font-mono"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={row.previousBalance}
+                              onChange={(e) =>
+                                setManualImportRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, previousBalance: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="0.00"
+                              className="h-8 w-28 rounded border border-input bg-background px-2 text-right text-xs tabular-nums"
+                            />
+                          </td>
+                          <td className="p-1.5 text-right">
+                            {manualImportRows.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setManualImportRows((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="rounded p-1 text-muted-foreground hover:text-destructive cursor-pointer"
+                                aria-label="Remove row"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setManualImportRows((prev) => [...prev, createBlankManualCustomerRow()])
+                    }
+                    className="inline-flex h-8 items-center gap-1 rounded border border-border px-2.5 text-xs font-medium hover:bg-secondary cursor-pointer"
+                  >
+                    <Plus className="size-3.5" />
+                    Add Row
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setManualImportRows((prev) => [
+                        ...prev,
+                        createBlankManualCustomerRow(),
+                        createBlankManualCustomerRow(),
+                        createBlankManualCustomerRow(),
+                        createBlankManualCustomerRow(),
+                        createBlankManualCustomerRow(),
+                      ])
+                    }
+                    className="inline-flex h-8 items-center gap-1 rounded border border-border px-2.5 text-xs font-medium hover:bg-secondary cursor-pointer"
+                  >
+                    + Add 5 Rows
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+              <div className="text-xs text-muted-foreground tabular-nums">
+                Ready: <strong className="text-foreground">{activeImportList.length}</strong> customer(s)
+                {' · '}
+                <strong className="text-foreground">{activeImportWithBalanceCount}</strong> with previous balance
+                {' · '}
+                Total previous balances:{' '}
+                <strong className="text-destructive">{formatMoney(activeImportBalanceTotal, currency)}</strong>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={importBusy}
+                  onClick={() => setImportOpen(false)}
+                  className="h-9 rounded-md border border-border px-4 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={importBusy || activeImportList.length === 0}
+                  onClick={() => void submitCustomerListImport()}
+                  className="h-9 rounded-md bg-primary px-5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  {importBusy
+                    ? 'Importing Customers...'
+                    : `Import ${activeImportList.length} Customer${activeImportList.length === 1 ? '' : 's'}`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

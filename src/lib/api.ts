@@ -666,6 +666,24 @@ export const api = {
         body: JSON.stringify(body),
       }
     ),
+  bulkImportCustomers: (body: {
+    businessId: string;
+    mode?: 'skip' | 'update';
+    accountingMode?: 'opening_balance' | 'revenue';
+    defaultSourceSystem?: string;
+    rows: Array<Record<string, unknown>>;
+  }) =>
+    request<{
+      customersCreated: number;
+      customersUpdated: number;
+      skipped: number;
+      balancesAddedCount: number;
+      totalBalanceAdded: number;
+      errors: string[];
+    }>('/api/workspace/customers/import-bulk', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   createSupplier: (body: Record<string, unknown>) =>
     request<Supplier>('/api/workspace/suppliers', {
       method: 'POST',
