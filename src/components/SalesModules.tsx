@@ -6720,6 +6720,13 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   const [voiding, setVoiding] = useState(false);
   const [issuingDraft, setIssuingDraft] = useState(false);
   const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
+  const [lastPaymentLinks, setLastPaymentLinks] = useState<{
+    receiptNumber: string;
+    amount: number;
+    receiptUrl: string;
+    reviewUrl: string;
+    smsSent: boolean;
+  } | null>(null);
 
   if (!inv) {
     return (
@@ -6774,10 +6781,24 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
         moneyAccountId: accountId,
         reference,
       });
+      const recordedAmt = Number(res.payment?.amount || payAmount || balance);
       setPayAmount('');
       setReference('');
+      const fallbackReviewUrl = `${payOrigin}/review/${res.invoice?.reviewToken || reviewToken}`;
+      const fallbackReceiptUrl = `${payOrigin}/receipt/${res.payment.id}`;
+      setLastPaymentLinks({
+        receiptNumber: res.payment.receiptNumber,
+        amount: recordedAmt,
+        receiptUrl: res.receiptUrl || fallbackReceiptUrl,
+        reviewUrl: res.reviewUrl || fallbackReviewUrl,
+        smsSent: Boolean(res.smsSent),
+      });
       await refreshWorkspace();
-      toast(`Receipt ${res.payment.receiptNumber} recorded!`);
+      toast(
+        res.smsSent
+          ? `Receipt ${res.payment.receiptNumber} recorded! SMS sent with receipt & review link.`
+          : `Receipt ${res.payment.receiptNumber} recorded! Review link is ready to share.`
+      );
     } catch (err) {
       toast((err as Error).message, 'error');
     }
@@ -7096,6 +7117,67 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
           </div>
         </div>
       </div>
+
+      {lastPaymentLinks && (
+        <div className="no-print rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-3 text-sm">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                Payment Recorded — {lastPaymentLinks.receiptNumber} ({formatMoney(lastPaymentLinks.amount, currency)})
+              </div>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {lastPaymentLinks.smsSent
+                  ? 'Customer was automatically sent an SMS with both their official receipt and Service Review link.'
+                  : 'Share the Service Review link below so the customer can rate service rendered.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLastPaymentLinks(null)}
+              className="text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(lastPaymentLinks.reviewUrl);
+                toast('Service review link copied!');
+              }}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-primary px-3 font-medium text-primary-foreground cursor-pointer"
+            >
+              <Copy className="size-3.5" />
+              Copy Service Review Link
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate(`/review/${inv.reviewToken || reviewToken}`)}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-border bg-card px-3 font-medium cursor-pointer"
+            >
+              <Star className="size-3.5 text-amber-500" />
+              Open Review Form
+            </button>
+            {(() => {
+              const postPayWa = whatsappUrl(
+                cust?.phone,
+                `Thank you ${inv.customerName} for paying ${formatMoney(lastPaymentLinks.amount, currency)} on ${inv.invoiceNumber} at ${activeBusiness?.name}. Official Receipt: ${lastPaymentLinks.receiptUrl} · Please rate our service: ${lastPaymentLinks.reviewUrl}`
+              );
+              return postPayWa ? (
+                <a
+                  href={postPayWa}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-emerald-600 px-3 font-medium text-white hover:bg-emerald-700"
+                >
+                  Send Review Link on WhatsApp
+                </a>
+              ) : null;
+            })()}
+          </div>
+        </div>
+      )}
 
       {inv.status !== 'draft' && balance > 0 && (
         <form onSubmit={recordPay} className="no-print rounded-xl border border-border bg-card p-5 space-y-4">

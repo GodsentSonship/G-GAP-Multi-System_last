@@ -410,6 +410,7 @@ export const api = {
       businessName: string;
       invoiceNumber: string;
       customerName: string;
+      paid?: boolean;
       submitted: boolean;
       review: ServiceReview | null;
     }>(`/api/public/review/${encodeURIComponent(token)}`),
@@ -447,6 +448,7 @@ export const api = {
     if (!data.user) setStoredToken(null);
     return data;
   },
+  getSseTicket: () => request<{ ticket: string; expiresInSeconds: number }>('/api/auth/sse-ticket'),
   login: async (email: string, password: string) => {
     const data = await request<{ user: SafeUser; token?: string }>('/api/auth/login', {
       method: 'POST',
@@ -497,16 +499,25 @@ export const api = {
   },
 
   getWorkspace: () => request<WorkspaceData>('/api/workspace'),
-  updateProfile: (body: Record<string, unknown>) =>
-    request<{ user: SafeUser }>('/api/workspace/profile', {
+  updateProfile: async (body: Record<string, unknown>) => {
+    const data = await request<{ user: SafeUser; token?: string }>('/api/workspace/profile', {
       method: 'PATCH',
       body: JSON.stringify(body),
-    }),
-  completeOnboarding: (body: Record<string, unknown>) =>
-    request<{ user: SafeUser; employee: Employee | null }>('/api/workspace/onboarding', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    });
+    if (data.token) setStoredToken(data.token);
+    return data;
+  },
+  completeOnboarding: async (body: Record<string, unknown>) => {
+    const data = await request<{ user: SafeUser; employee: Employee | null; token?: string }>(
+      '/api/workspace/onboarding',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    );
+    if (data.token) setStoredToken(data.token);
+    return data;
+  },
   createBusiness: (body: Record<string, unknown>) =>
     request<Business>('/api/workspace/businesses', {
       method: 'POST',

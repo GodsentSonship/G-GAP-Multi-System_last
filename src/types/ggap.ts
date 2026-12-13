@@ -48,6 +48,7 @@ export interface UserAccount {
   district: string;
   ghanaPostGps: string;
   avatarUrl?: string;
+  tokenVersion?: number;
   createdAt: string;
 }
 

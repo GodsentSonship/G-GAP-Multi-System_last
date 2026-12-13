@@ -221,9 +221,63 @@ function verifyResetOtpHash(emailLower: string, code: string, entry: ResetCodeEn
   return crypto.timingSafeEqual(expected, actual);
 }
 
-function signToken(userId: string): string {
+function generateReviewToken(): string {
+  return `rev-${crypto.randomBytes(8).toString('hex')}`;
+}
+
+function ensureInvoiceReviewToken(inv: Invoice): string {
+  if (!inv.reviewToken) {
+    inv.reviewToken = generateReviewToken();
+  }
+  return inv.reviewToken;
+}
+
+const loginFailureTracker = new Map<string, { failures: number; lockedUntil: number; lastFailedAt: number }>();
+const LOGIN_LOCK_THRESHOLD = 6;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+
+function checkAccountLoginThrottle(emailLower: string): { blocked: boolean; retryAfterSeconds: number } {
+  const rec = loginFailureTracker.get(emailLower);
+  if (!rec) return { blocked: false, retryAfterSeconds: 0 };
+  const now = Date.now();
+  if (rec.lockedUntil > now) {
+    return { blocked: true, retryAfterSeconds: Math.max(1, Math.ceil((rec.lockedUntil - now) / 1000)) };
+  }
+  if (now - rec.lastFailedAt > LOGIN_LOCK_MS) {
+    loginFailureTracker.delete(emailLower);
+  }
+  return { blocked: false, retryAfterSeconds: 0 };
+}
+
+function recordAccountLoginFailure(emailLower: string): void {
+  const now = Date.now();
+  if (loginFailureTracker.size > 2000) {
+    for (const [k, v] of loginFailureTracker) {
+      if (now - v.lastFailedAt > LOGIN_LOCK_MS && v.lockedUntil <= now) {
+        loginFailureTracker.delete(k);
+      }
+    }
+  }
+  const prev = loginFailureTracker.get(emailLower);
+  const nextFailures =
+    prev && now - prev.lastFailedAt <= LOGIN_LOCK_MS ? prev.failures + 1 : 1;
+  const lockedUntil = nextFailures >= LOGIN_LOCK_THRESHOLD ? now + LOGIN_LOCK_MS : 0;
+  loginFailureTracker.set(emailLower, {
+    failures: nextFailures,
+    lockedUntil,
+    lastFailedAt: now,
+  });
+}
+
+function clearAccountLoginFailures(emailLower: string): void {
+  loginFailureTracker.delete(emailLower);
+}
+
+function signToken(userId: string, tokenVersion = 1): string {
   const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
-  const payload = Buffer.from(JSON.stringify({ uid: userId, exp })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ uid: userId, tv: Number(tokenVersion || 1), exp })
+  ).toString('base64url');
   const sig = crypto
     .createHmac('sha256', SESSION_SECRET)
     .update(payload)
@@ -231,7 +285,7 @@ function signToken(userId: string): string {
   return `${payload}.${sig}`;
 }
 
-function verifyToken(token: string | undefined): string | null {
+function verifyToken(token: string | undefined): { uid: string; tv: number } | null {
   if (!token || !token.includes('.')) return null;
   const [payload, sig] = token.split('.');
   if (!payload || !sig) return null;
@@ -243,11 +297,52 @@ function verifyToken(token: string | undefined): string | null {
   if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      uid: string;
-      exp: number;
+      uid?: string;
+      tv?: number;
+      exp?: number;
+      purpose?: string;
     };
-    if (!parsed.uid || parsed.exp < Date.now()) return null;
-    return parsed.uid;
+    if (parsed.purpose) return null;
+    if (!parsed.uid || !parsed.exp || parsed.exp < Date.now()) return null;
+    return { uid: parsed.uid, tv: Number(parsed.tv || 1) };
+  } catch {
+    return null;
+  }
+}
+
+function signSseTicket(userId: string, tokenVersion = 1): string {
+  const exp = Date.now() + 60 * 1000;
+  const payload = Buffer.from(
+    JSON.stringify({ uid: userId, tv: Number(tokenVersion || 1), exp, purpose: 'sse' })
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySseTicket(ticket: string | undefined): { uid: string; tv: number } | null {
+  if (!ticket || !ticket.includes('.')) return null;
+  const [payload, sig] = ticket.split('.');
+  if (!payload || !sig) return null;
+  const expected = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  if (sig.length !== expected.length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      uid?: string;
+      tv?: number;
+      exp?: number;
+      purpose?: string;
+    };
+    if (parsed.purpose !== 'sse' || !parsed.uid || !parsed.exp || parsed.exp < Date.now()) {
+      return null;
+    }
+    return { uid: parsed.uid, tv: Number(parsed.tv || 1) };
   } catch {
     return null;
   }
@@ -275,8 +370,8 @@ function isHttpsRequest(req: Request): boolean {
   return Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
 }
 
-function setSessionCookie(req: Request, res: Response, userId: string): string {
-  const token = signToken(userId);
+function setSessionCookie(req: Request, res: Response, userId: string, tokenVersion = 1): string {
+  const token = signToken(userId, tokenVersion);
   const secure = isHttpsRequest(req);
   res.cookie(COOKIE_NAME, token, {
     httpOnly: true,
@@ -289,26 +384,35 @@ function setSessionCookie(req: Request, res: Response, userId: string): string {
   return token;
 }
 
-function getRequestToken(req: Request, allowQueryToken = false): string | undefined {
+function getRequestToken(req: Request): string | undefined {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const bearer = authHeader.slice(7).trim();
     if (bearer) return bearer;
   }
-  if (allowQueryToken) {
-    const queryToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
-    if (queryToken) return queryToken;
-  }
   const cookies = parseCookies(req.headers.cookie);
   return cookies[COOKIE_NAME];
 }
 
-function getCurrentUser(req: Request, allowQueryToken = false): UserAccount | null {
-  const token = getRequestToken(req, allowQueryToken);
-  const uid = verifyToken(token);
-  if (!uid) return null;
+function getCurrentUser(req: Request, allowSseTicket = false): UserAccount | null {
   const db = getDb();
-  return db.users.find((u) => u.id === uid && u.active) || null;
+  if (allowSseTicket && typeof req.query?.ticket === 'string' && req.query.ticket.trim()) {
+    const verifiedTicket = verifySseTicket(req.query.ticket.trim());
+    if (verifiedTicket) {
+      const user = db.users.find((u) => u.id === verifiedTicket.uid && u.active) || null;
+      if (user && Number(user.tokenVersion || 1) === verifiedTicket.tv) {
+        return user;
+      }
+      return null;
+    }
+  }
+  const token = getRequestToken(req);
+  const verified = verifyToken(token);
+  if (!verified) return null;
+  const user = db.users.find((u) => u.id === verified.uid && u.active) || null;
+  if (!user) return null;
+  if (Number(user.tokenVersion || 1) !== verified.tv) return null;
+  return user;
 }
 
 interface AuthedRequest extends Request {
@@ -368,20 +472,30 @@ function getAllowedHostSet(req: Request): Set<string> {
     const clean = String(h || '').split(',')[0].trim().toLowerCase();
     if (clean) hosts.add(clean);
   };
-  addHost(typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined);
+  addHost(req.hostname);
   addHost(req.headers.host);
+  if (process.env.APP_URL) {
+    try {
+      addHost(new URL(process.env.APP_URL).host);
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
   return hosts;
 }
 
 function verifyMutationOrigin(req: Request): boolean {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
-  if (req.headers.authorization?.startsWith('Bearer ')) return true;
+  if (req.headers.authorization?.startsWith('Bearer ') && verifyToken(req.headers.authorization.slice(7).trim())) {
+    return true;
+  }
   const origin = req.headers.origin || req.headers.referer;
   const allowedHosts = getAllowedHostSet(req);
   if (origin) {
     if (allowedHosts.size === 0) return false;
     try {
-      return allowedHosts.has(new URL(origin).host.toLowerCase());
+      const parsed = new URL(origin);
+      return allowedHosts.has(parsed.host.toLowerCase()) || allowedHosts.has(parsed.hostname.toLowerCase());
     } catch {
       return false;
     }
@@ -443,6 +557,12 @@ const publicSubmitRateLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
   max: 30,
   message: 'Too many requests from this network. Please wait a few minutes and try again.',
+});
+
+const publicReadRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 120,
+  message: 'Too many lookup requests. Please wait a moment before trying again.',
 });
 
 const clockTimerRateLimiter = createRateLimiter({
@@ -974,6 +1094,67 @@ function sanitizeBusinessForClient(biz: Business): Business {
     };
   }
   return cloned;
+}
+
+function sanitizeBusinessForPublic(biz: Business): Partial<Business> {
+  const ps = biz.paymentSettings;
+  return {
+    id: biz.id,
+    name: biz.name,
+    tradingName: biz.tradingName,
+    logoUrl: biz.logoUrl,
+    industry: biz.industry,
+    phone: biz.phone,
+    email: biz.email,
+    address: biz.address,
+    region: biz.region,
+    district: biz.district,
+    ghanaPostGps: biz.ghanaPostGps,
+    website: biz.website,
+    currency: biz.currency || 'GHS',
+    slogan: biz.slogan,
+    missionStatement: biz.missionStatement,
+    visionStatement: biz.visionStatement,
+    description: biz.description,
+    status: biz.status,
+    paymentSettings: {
+      acceptCash: ps ? Boolean(ps.acceptCash) : true,
+      acceptMomo: ps ? Boolean(ps.acceptMomo) : true,
+      acceptBankTransfer: ps ? Boolean(ps.acceptBankTransfer) : true,
+      acceptCard: ps ? Boolean(ps.acceptCard) : false,
+      momoMerchantNetwork: ps?.momoMerchantNetwork || 'MTN MoMo',
+      momoMerchantNumber: ps?.momoMerchantNumber || biz.phone || '',
+      momoAccountName: ps?.momoAccountName || biz.name,
+      bankName: ps?.bankName || '',
+      bankAccountNumber: ps?.bankAccountNumber || '',
+      bankBranch: ps?.bankBranch || '',
+      paystackEnabled: Boolean(ps?.paystackEnabled),
+      paystackPublicKey: ps?.paystackPublicKey || '',
+      paymentLinkBaseUrl: ps?.paymentLinkBaseUrl || '',
+      serviceChargePercent: Number(ps?.serviceChargePercent || 0),
+      serviceChargeFixed: Number(ps?.serviceChargeFixed || 0),
+      acceptPaymentLinks: ps?.acceptPaymentLinks !== false,
+      invoicePaymentInstructions: ps?.invoicePaymentInstructions || '',
+      qrAutoReceipt: ps?.qrAutoReceipt !== false,
+      counterQrToken: ps?.counterQrToken || biz.id,
+    },
+  };
+}
+
+function sanitizePublicPayment(p: DatabaseState['payments'][number]) {
+  return {
+    id: p.id,
+    businessId: p.businessId,
+    invoiceId: p.invoiceId,
+    invoiceNumber: p.invoiceNumber,
+    customerName: p.customerName,
+    receiptNumber: p.receiptNumber,
+    paymentDate: p.paymentDate,
+    amount: p.amount,
+    method: p.method,
+    reference: p.reference,
+    createdAt: p.createdAt,
+  };
 }
 
 interface SseClient {
@@ -1896,9 +2077,15 @@ async function startServer() {
   app.use((req, res, next) => {
     captureRequestPublicOrigin(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.paystack.co; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://api.paystack.co https://*.supabase.co; frame-src 'self' https://checkout.paystack.com; object-src 'none'; base-uri 'self'"
+    );
     if (isHttpsRequest(req)) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
@@ -2240,7 +2427,7 @@ async function startServer() {
         ...db.settings,
         website: mergeWebsiteContent(db.settings?.website),
       },
-      businesses: activeBusinesses.map(sanitizeBusinessForClient),
+      businesses: activeBusinesses.map(sanitizeBusinessForPublic),
       branches: db.branches.filter((b) => b.status === 'active'),
       boardMembers: db.boardMembers,
       vacancies: db.vacancies.filter(
@@ -2530,7 +2717,7 @@ async function startServer() {
     }
   }
 
-  app.post('/api/public/apprenticeship/:id/voucher/initialize', async (req, res) => {
+  app.post('/api/public/apprenticeship/:id/voucher/initialize', publicSubmitRateLimiter, async (req, res) => {
     const db = getDb();
     const prog = db.apprenticeshipProgrammes.find(
       (p) => p.id === req.params.id && p.published && p.status !== 'closed'
@@ -2644,7 +2831,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/public/apprenticeship/:id/voucher/verify', async (req, res) => {
+  app.post('/api/public/apprenticeship/:id/voucher/verify', publicSubmitRateLimiter, async (req, res) => {
     const db = getDb();
     if (!db.apprenticeshipVouchers) db.apprenticeshipVouchers = [];
     const prog = db.apprenticeshipProgrammes.find((p) => p.id === req.params.id);
@@ -2682,10 +2869,12 @@ async function startServer() {
       return;
     }
 
-    // Prevent cross-programme replay of a reference already used on another programme
-    const usedElsewhere = db.apprenticeshipVouchers.find((v) => v.paymentReference === reference);
+    // Prevent cross-programme replay of a reference already used on another programme or invoice
+    const usedElsewhere =
+      db.apprenticeshipVouchers.find((v) => v.paymentReference === reference) ||
+      db.payments.find((p) => p.reference === reference);
     if (usedElsewhere) {
-      res.status(409).json({ error: 'This payment reference has already been redeemed for another programme.' });
+      res.status(409).json({ error: 'This payment reference has already been redeemed.' });
       return;
     }
 
@@ -2715,6 +2904,7 @@ async function startServer() {
           metadata?: {
             kind?: string;
             programmeId?: string;
+            businessId?: string;
             buyerName?: string;
             buyerPhone?: string;
             buyerEmail?: string;
@@ -2728,7 +2918,17 @@ async function startServer() {
         });
         return;
       }
+      const expectedCurrency = String(biz.currency || 'GHS').trim().toUpperCase();
+      const verifiedCurrency = String(json.data.currency || expectedCurrency).trim().toUpperCase();
+      if (verifiedCurrency !== expectedCurrency) {
+        res.status(400).json({ error: 'Verified payment currency does not match business currency.' });
+        return;
+      }
       const meta = json.data.metadata || {};
+      if (meta.businessId && meta.businessId !== biz.id) {
+        res.status(403).json({ error: 'This payment reference does not belong to this business.' });
+        return;
+      }
       if (meta.programmeId && meta.programmeId !== prog.id) {
         res.status(403).json({ error: 'This payment reference does not belong to this training programme.' });
         return;
@@ -2953,7 +3153,7 @@ async function startServer() {
     res.json(found);
   });
 
-  app.get('/api/public/apprenticeship/application/:token', (req, res) => {
+  app.get('/api/public/apprenticeship/application/:token', publicReadRateLimiter, (req, res) => {
     const db = getDb();
     const token = req.params.token.trim().toUpperCase();
     const found = db.apprenticeshipApplications.find(
@@ -2968,7 +3168,7 @@ async function startServer() {
     res.json({
       application: found,
       programme,
-      business: biz ? sanitizeBusinessForClient(biz) : undefined,
+      business: biz ? sanitizeBusinessForPublic(biz) : undefined,
       settings: db.settings,
     });
   });
@@ -2999,7 +3199,7 @@ async function startServer() {
   ) {
     const biz = db.businesses.find((b) => b.id === inv.businessId);
     const baseUrl = getPaymentBaseUrl(biz, opts.req);
-    if (!inv.reviewToken) inv.reviewToken = `rev-${inv.invoiceNumber.toLowerCase()}`;
+    const revToken = ensureInvoiceReviewToken(inv);
     const existing = db.payments.find(
       (p) => p.invoiceId === inv.id && opts.reference && p.reference === opts.reference
     );
@@ -3008,7 +3208,7 @@ async function startServer() {
         payment: existing,
         receiptUrl: `${baseUrl}/receipt/${existing.id}`,
         receiptDownloadUrl: `${baseUrl}/receipt/${existing.id}?download=1`,
-        reviewUrl: `${baseUrl}/review/${inv.reviewToken}`,
+        reviewUrl: `${baseUrl}/review/${revToken}`,
         smsSent: false,
       };
     }
@@ -3057,7 +3257,7 @@ async function startServer() {
 
     const receiptUrl = `${baseUrl}/receipt/${payment.id}`;
     const receiptDownloadUrl = `${baseUrl}/receipt/${payment.id}?download=1`;
-    const reviewUrl = `${baseUrl}/review/${inv.reviewToken}`;
+    const reviewUrl = `${baseUrl}/review/${revToken}`;
     const smsReady = Boolean(
       !opts.suppressSms &&
         biz?.smsSettings?.enabled &&
@@ -3069,7 +3269,7 @@ async function startServer() {
       const remaining = Math.max(0, inv.total - inv.paidAmount);
       const statusText = inv.status === 'paid' ? 'Paid in full' : `Balance: ${biz.currency} ${remaining.toFixed(2)}`;
       const custName = String(cust.name || inv.customerName || 'Customer').trim();
-      const smsBody = `${custName}, thank you for paying ${biz.currency} ${settledAmount.toFixed(2)} for ${inv.invoiceNumber} at ${biz.name}. ${statusText}. Receipt: ${receiptDownloadUrl}`;
+      const smsBody = `${custName}, thank you for paying ${biz.currency} ${settledAmount.toFixed(2)} for ${inv.invoiceNumber} at ${biz.name}. ${statusText}. Receipt: ${receiptDownloadUrl} · Rate our service: ${reviewUrl}`;
       void sendSmsViaGateway(biz, cust.phone, smsBody);
     }
     if (cust?.email) {
@@ -3196,7 +3396,7 @@ async function startServer() {
     );
     if (existingBatch.length > 0) {
       const first = existingBatch[0];
-      const revTok = primaryInv.reviewToken || `rev-${primaryInv.invoiceNumber.toLowerCase()}`;
+      const revTok = ensureInvoiceReviewToken(primaryInv);
       return {
         payment: first,
         settledInvoices: existingBatch.map((p) => {
@@ -3292,7 +3492,7 @@ async function startServer() {
             ? 'All invoices paid in full'
             : `Remaining debt: ${biz.currency} ${totalCustomerDebt.toFixed(2)}`;
         const custName = String(cust.name || primaryInv.customerName || 'Customer').trim();
-        const smsBody = `${custName}, thank you for paying ${biz.currency} ${totalPaidNow.toFixed(2)} toward ${invList} at ${biz.name}. ${statusText}. Receipt: ${primarySettled.receiptDownloadUrl}`;
+        const smsBody = `${custName}, thank you for paying ${biz.currency} ${totalPaidNow.toFixed(2)} toward ${invList} at ${biz.name}. ${statusText}. Receipt: ${primarySettled.receiptDownloadUrl} · Rate our service: ${primarySettled.reviewUrl}`;
         void sendSmsViaGateway(biz, cust.phone, smsBody);
       }
     }
@@ -3303,7 +3503,7 @@ async function startServer() {
     };
   }
 
-  app.get('/api/public/invoice/:id', (req, res) => {
+  app.get('/api/public/invoice/:id', publicReadRateLimiter, (req, res) => {
     const db = getDb();
     const inv = db.invoices.find(
       (i) => i.id === req.params.id || i.invoiceNumber.toLowerCase() === req.params.id.toLowerCase()
@@ -3313,13 +3513,15 @@ async function startServer() {
       return;
     }
     const biz = db.businesses.find((b) => b.id === inv.businessId);
-    const payments = db.payments.filter((p) => p.invoiceId === inv.id);
+    const payments = db.payments
+      .filter((p) => p.invoiceId === inv.id)
+      .map(sanitizePublicPayment);
     const acceptPaymentLinks = biz?.paymentSettings?.acceptPaymentLinks !== false;
     const paystackReady = isPaystackReady(biz);
     const { totalCustomerDebt, unpaidInvoices } = getPublicCustomerDebtSummary(db, inv);
     res.json({
       invoice: inv,
-      business: biz ? sanitizeBusinessForClient(biz) : undefined,
+      business: biz ? sanitizeBusinessForPublic(biz) : undefined,
       payments,
       acceptPaymentLinks,
       paystackReady,
@@ -3328,13 +3530,13 @@ async function startServer() {
     });
   });
 
-  app.post('/api/public/invoice/:id/pay', (_req, res) => {
+  app.post('/api/public/invoice/:id/pay', publicSubmitRateLimiter, (_req, res) => {
     res.status(400).json({
       error: 'Direct checkout is disabled. Online checkout payments must be completed exclusively via Paystack.',
     });
   });
 
-  app.post('/api/public/invoice/:id/paystack/initialize', async (req, res) => {
+  app.post('/api/public/invoice/:id/paystack/initialize', publicSubmitRateLimiter, async (req, res) => {
     const db = getDb();
     const lookupId = String(req.params.id || '').trim();
     const inv = db.invoices.find(
@@ -3446,7 +3648,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/public/invoice/:id/paystack/verify', async (req, res) => {
+  app.get('/api/public/invoice/:id/paystack/verify', publicSubmitRateLimiter, async (req, res) => {
     const db = getDb();
     const lookupId = String(req.params.id || '').trim();
     const inv = db.invoices.find(
@@ -3459,12 +3661,22 @@ async function startServer() {
     const biz = db.businesses.find((b) => b.id === inv.businessId);
     const secret = getPaystackSecret(biz);
     const reference = String(req.query.reference || '').trim();
-    if (!reference) {
-      res.status(400).json({ error: 'Payment reference is required.' });
+    if (!reference || reference.length > 160) {
+      res.status(400).json({ error: 'Valid payment reference is required.' });
       return;
     }
     if (!secret) {
       res.status(400).json({ error: 'Paystack secret key is not configured.' });
+      return;
+    }
+    const usedElsewhere = db.payments.find(
+      (p) =>
+        (p.reference === reference || p.reference.startsWith(`${reference}:`)) &&
+        (p.businessId !== inv.businessId ||
+          (p.invoiceId !== inv.id && p.customerId !== inv.customerId))
+    );
+    if (usedElsewhere || db.apprenticeshipVouchers?.some((v) => v.paymentReference === reference)) {
+      res.status(409).json({ error: 'This payment reference has already been redeemed on another record.' });
       return;
     }
       const existingBatch = db.payments.filter(
@@ -3475,7 +3687,7 @@ async function startServer() {
       if (existingBatch.length > 0) {
         const existing = existingBatch[0];
         const baseUrl = getPaymentBaseUrl(biz, req);
-        const revTok = inv.reviewToken || `rev-${inv.invoiceNumber.toLowerCase()}`;
+        const revTok = ensureInvoiceReviewToken(inv);
         res.json({
           payment: existing,
           invoice: inv,
@@ -3513,8 +3725,11 @@ async function startServer() {
           data?: {
             status?: string;
             amount?: number;
+            currency?: string;
             channel?: string;
             metadata?: {
+              businessId?: string;
+              invoiceId?: string;
               baseAmount?: number;
               serviceCharge?: number;
               payAllUnpaid?: boolean;
@@ -3528,10 +3743,33 @@ async function startServer() {
           });
           return;
         }
+        const expectedCurrency = String(biz?.currency || 'GHS').trim().toUpperCase();
+        const verifiedCurrency = String(json.data.currency || expectedCurrency).trim().toUpperCase();
+        if (verifiedCurrency !== expectedCurrency) {
+          res.status(400).json({ error: 'Verified payment currency does not match invoice currency.' });
+          return;
+        }
         const meta = json.data.metadata || {};
-        const metaBase = Number(meta.baseAmount || 0);
-        const paidGhs = Number(json.data.amount || 0) / 100;
-        const serviceCharge = Number(meta.serviceCharge || 0);
+        if (meta.businessId && meta.businessId !== inv.businessId) {
+          res.status(403).json({ error: 'Payment reference belongs to a different business.' });
+          return;
+        }
+        if (meta.invoiceId && meta.invoiceId !== inv.id) {
+          res.status(403).json({ error: 'Payment reference was initiated for a different invoice.' });
+          return;
+        }
+        const paidGhs = Math.max(0, Math.round((Number(json.data.amount || 0) / 100) * 100) / 100);
+        if (paidGhs <= 0) {
+          res.status(400).json({ error: 'Verified payment amount is invalid.' });
+          return;
+        }
+        const serviceCharge = Math.max(0, Number(meta.serviceCharge || 0));
+        const maxNetPaid = Math.max(0, Math.round((paidGhs - serviceCharge) * 100) / 100);
+        const metaBase = Math.max(0, Number(meta.baseAmount || 0));
+        if (metaBase > 0 && paidGhs + 0.02 < metaBase + serviceCharge) {
+          res.status(400).json({ error: 'Verified payment amount is lower than expected checkout total.' });
+          return;
+        }
         const isMulti =
           Boolean(meta.payAllUnpaid) ||
           (Array.isArray(meta.targetInvoiceIds) && meta.targetInvoiceIds.length > 1) ||
@@ -3539,8 +3777,8 @@ async function startServer() {
 
         if (isMulti) {
           const { totalCustomerDebt } = getPublicCustomerDebtSummary(db, inv);
-          const baseAmount =
-            metaBase > 0 ? Math.min(totalCustomerDebt, metaBase) : Math.min(totalCustomerDebt, paidGhs);
+          const candidateBase = metaBase > 0 ? Math.min(metaBase, maxNetPaid) : maxNetPaid;
+          const baseAmount = Math.min(totalCustomerDebt, candidateBase);
           const settled = applyPublicMultiInvoiceSettlement(db, inv, {
             baseAmount,
             serviceCharge,
@@ -3563,7 +3801,8 @@ async function startServer() {
           });
         } else {
           const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
-          const baseAmount = metaBase > 0 ? Math.min(balance, metaBase) : Math.min(balance, paidGhs);
+          const candidateBase = metaBase > 0 ? Math.min(metaBase, maxNetPaid) : maxNetPaid;
+          const baseAmount = Math.min(balance, candidateBase);
           const settled = applyPublicInvoiceSettlement(db, inv, {
             baseAmount,
             serviceCharge,
@@ -3600,6 +3839,7 @@ async function startServer() {
       data?: {
         reference?: string;
         amount?: number;
+        currency?: string;
         channel?: string;
         status?: string;
         metadata?: {
@@ -3626,7 +3866,7 @@ async function startServer() {
     const biz =
       db.businesses.find((b) => b.id === (meta?.businessId || inv?.businessId)) || undefined;
     const secret = getPaystackSecret(biz);
-    if (!secret) {
+    if (!secret || !biz) {
       res.status(400).json({ error: 'Paystack webhook secret is not configured for matching business.' });
       return;
     }
@@ -3639,44 +3879,55 @@ async function startServer() {
       return;
     }
 
-    if (payload.event === 'charge.success' && inv && payload.data?.reference) {
-      const isMulti =
-        Boolean(meta?.payAllUnpaid) ||
-        (Array.isArray(meta?.targetInvoiceIds) && meta.targetInvoiceIds.length > 1) ||
-        Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100) <= 0.01;
-      const metaBase = Number(meta?.baseAmount || 0);
-      const paidGhs = Number(payload.data.amount || 0) / 100;
-      const serviceCharge = Number(meta?.serviceCharge || 0);
+    if (payload.event === 'charge.success' && inv && inv.businessId === biz.id && payload.data?.reference) {
+      const ref = String(payload.data.reference).trim();
+      const expectedCurrency = String(biz.currency || 'GHS').trim().toUpperCase();
+      const paidCurrency = String(payload.data.currency || expectedCurrency).trim().toUpperCase();
+      const paidGhs = Math.max(0, Math.round((Number(payload.data.amount || 0) / 100) * 100) / 100);
+      const serviceCharge = Math.max(0, Number(meta?.serviceCharge || 0));
+      const maxNetPaid = Math.max(0, Math.round((paidGhs - serviceCharge) * 100) / 100);
+      const metaBase = Math.max(0, Number(meta?.baseAmount || 0));
+      const usedElsewhere = db.payments.some(
+        (p) =>
+          (p.reference === ref || p.reference.startsWith(`${ref}:`)) &&
+          (p.businessId !== biz.id || (p.invoiceId !== inv.id && p.customerId !== inv.customerId))
+      );
+      if (paidCurrency === expectedCurrency && maxNetPaid > 0 && !usedElsewhere) {
+        const isMulti =
+          Boolean(meta?.payAllUnpaid) ||
+          (Array.isArray(meta?.targetInvoiceIds) && meta.targetInvoiceIds.length > 1) ||
+          Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100) <= 0.01;
+        const candidateBase = metaBase > 0 ? Math.min(metaBase, maxNetPaid) : maxNetPaid;
 
-      if (isMulti) {
-        const { totalCustomerDebt } = getPublicCustomerDebtSummary(db, inv);
-        if (totalCustomerDebt > 0) {
-          const baseAmount =
-            metaBase > 0 ? Math.min(totalCustomerDebt, metaBase) : Math.min(totalCustomerDebt, paidGhs);
-          applyPublicMultiInvoiceSettlement(db, inv, {
-            baseAmount,
-            serviceCharge,
-            method: payload.data.channel === 'card' ? 'card' : 'mobile_money',
-            reference: payload.data.reference,
-            notes: `Paystack webhook (${payload.data.channel || 'momo'})`,
-            source: 'paystack_webhook',
-            targetInvoiceIds: Array.isArray(meta?.targetInvoiceIds) ? meta.targetInvoiceIds : undefined,
-            req,
-          });
-        }
-      } else {
-        const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
-        if (balance > 0) {
-          const baseAmount = metaBase > 0 ? Math.min(balance, metaBase) : Math.min(balance, paidGhs);
-          applyPublicInvoiceSettlement(db, inv, {
-            baseAmount,
-            serviceCharge,
-            method: payload.data.channel === 'card' ? 'card' : 'mobile_money',
-            reference: payload.data.reference,
-            notes: `Paystack webhook (${payload.data.channel || 'momo'})`,
-            source: 'paystack_webhook',
-            req,
-          });
+        if (isMulti) {
+          const { totalCustomerDebt } = getPublicCustomerDebtSummary(db, inv);
+          if (totalCustomerDebt > 0) {
+            const baseAmount = Math.min(totalCustomerDebt, candidateBase);
+            applyPublicMultiInvoiceSettlement(db, inv, {
+              baseAmount,
+              serviceCharge,
+              method: payload.data.channel === 'card' ? 'card' : 'mobile_money',
+              reference: ref,
+              notes: `Paystack webhook (${payload.data.channel || 'momo'})`,
+              source: 'paystack_webhook',
+              targetInvoiceIds: Array.isArray(meta?.targetInvoiceIds) ? meta.targetInvoiceIds : undefined,
+              req,
+            });
+          }
+        } else {
+          const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
+          if (balance > 0) {
+            const baseAmount = Math.min(balance, candidateBase);
+            applyPublicInvoiceSettlement(db, inv, {
+              baseAmount,
+              serviceCharge,
+              method: payload.data.channel === 'card' ? 'card' : 'mobile_money',
+              reference: ref,
+              notes: `Paystack webhook (${payload.data.channel || 'momo'})`,
+              source: 'paystack_webhook',
+              req,
+            });
+          }
         }
       }
     }
@@ -3684,7 +3935,7 @@ async function startServer() {
     res.json({ received: true });
   });
 
-  app.get('/api/public/qr-pay/:token', (req, res) => {
+  app.get('/api/public/qr-pay/:token', publicReadRateLimiter, (req, res) => {
     const db = getDb();
     const token = req.params.token.trim().toLowerCase();
     const inv = db.invoices.find(
@@ -3696,7 +3947,7 @@ async function startServer() {
       res.json({
         mode: 'invoice' as const,
         invoice: inv,
-        business: biz ? sanitizeBusinessForClient(biz) : undefined,
+        business: biz ? sanitizeBusinessForPublic(biz) : undefined,
         customerPhone: cust?.phone || '',
         payable: inv.total - inv.paidAmount > 0,
         acceptPaymentLinks: biz?.paymentSettings?.acceptPaymentLinks !== false,
@@ -3748,7 +3999,7 @@ async function startServer() {
     const exactCust = exactInv ? db.customers.find((c) => c.id === exactInv.customerId) : undefined;
     res.json({
       mode: 'counter' as const,
-      business: sanitizeBusinessForClient(counterBiz),
+      business: sanitizeBusinessForPublic(counterBiz),
       invoice: exactInv,
       customerPhone: exactCust?.phone || '',
       openInvoices,
@@ -3758,13 +4009,13 @@ async function startServer() {
     });
   });
 
-  app.post('/api/public/qr-pay/:token/pay', (_req, res) => {
+  app.post('/api/public/qr-pay/:token/pay', publicSubmitRateLimiter, (_req, res) => {
     res.status(400).json({
       error: 'Direct MoMo (*170#) and manual QR checkout are disabled. Please complete payment exclusively via Paystack.',
     });
   });
 
-  app.get('/api/public/receipt/:id', (req, res) => {
+  app.get('/api/public/receipt/:id', publicReadRateLimiter, (req, res) => {
     const db = getDb();
     const payment = db.payments.find(
       (p) => p.id === req.params.id || p.receiptNumber.toLowerCase() === req.params.id.toLowerCase() || p.invoiceId === req.params.id
@@ -3775,15 +4026,26 @@ async function startServer() {
     }
     const inv = db.invoices.find((i) => i.id === payment.invoiceId);
     const biz = db.businesses.find((b) => b.id === payment.businessId);
-    res.json({ payment, invoice: inv, business: biz ? sanitizeBusinessForClient(biz) : undefined });
+    res.json({
+      payment: sanitizePublicPayment(payment),
+      invoice: inv,
+      business: biz ? sanitizeBusinessForPublic(biz) : undefined,
+    });
   });
 
-  app.get('/api/public/review/:token', (req, res) => {
+  app.get('/api/public/review/:token', publicReadRateLimiter, (req, res) => {
     const db = getDb();
     const token = req.params.token.trim().toLowerCase();
-    const inv = db.invoices.find(
-      (i) => (i.reviewToken || '').toLowerCase() === token || i.id.toLowerCase() === token || i.invoiceNumber.toLowerCase() === token
-    );
+    const inv = db.invoices.find((i) => {
+      if (i.reviewToken) {
+        return i.reviewToken.toLowerCase() === token;
+      }
+      return (
+        i.id.toLowerCase() === token ||
+        i.invoiceNumber.toLowerCase() === token ||
+        `rev-${i.invoiceNumber.toLowerCase()}` === token
+      );
+    });
     if (!inv) {
       res.status(404).json({ error: 'Review link not found.' });
       return;
@@ -3794,31 +4056,78 @@ async function startServer() {
       businessName: biz?.name || "G'GAP Group",
       invoiceNumber: inv.invoiceNumber,
       customerName: inv.customerName,
+      paid: Number(inv.paidAmount || 0) > 0,
       submitted: Boolean(existing),
-      review: existing || null,
+      review: existing
+        ? {
+            serviceRating: existing.serviceRating,
+            qualityRating: existing.qualityRating,
+            timelinessRating: existing.timelinessRating,
+            comments: existing.comments,
+            submittedAt: existing.submittedAt,
+          }
+        : null,
     });
   });
 
-  app.post('/api/public/review/:token', (req, res) => {
+  app.post('/api/public/review/:token', publicSubmitRateLimiter, (req, res) => {
     const db = getDb();
     const token = req.params.token.trim().toLowerCase();
-    const inv = db.invoices.find(
-      (i) => (i.reviewToken || '').toLowerCase() === token || i.id.toLowerCase() === token || i.invoiceNumber.toLowerCase() === token
-    );
+    const inv = db.invoices.find((i) => {
+      if (i.reviewToken) {
+        return i.reviewToken.toLowerCase() === token;
+      }
+      return (
+        i.id.toLowerCase() === token ||
+        i.invoiceNumber.toLowerCase() === token ||
+        `rev-${i.invoiceNumber.toLowerCase()}` === token
+      );
+    });
     if (!inv) {
       res.status(404).json({ error: 'Review link not found.' });
       return;
     }
+    if (Number(inv.paidAmount || 0) <= 0) {
+      res.status(403).json({
+        error: 'Service reviews are enabled only after a payment is recorded for this invoice.',
+      });
+      return;
+    }
+    if (db.serviceReviews.some((r) => r.invoiceId === inv.id)) {
+      res.status(409).json({
+        error: 'A service review has already been submitted for this invoice. Thank you!',
+      });
+      return;
+    }
+    const clampStar = (val: unknown, label: string): number | null => {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return null;
+      const rounded = Math.round(n);
+      if (rounded < 1 || rounded > 5) return null;
+      return rounded;
+    };
+    const serviceRating = clampStar(req.body?.serviceRating ?? 5, 'Customer service');
+    const qualityRating = clampStar(req.body?.qualityRating ?? 5, 'Service quality');
+    const timelinessRating = clampStar(req.body?.timelinessRating ?? 5, 'Timeliness');
+    if (serviceRating === null || qualityRating === null || timelinessRating === null) {
+      res.status(400).json({ error: 'Ratings must be valid numbers between 1 and 5.' });
+      return;
+    }
+    const cleanComments = String(req.body?.comments || '')
+      .replace(/[<>]/g, '')
+      .replace(/[\u0000-\u001F\u007F]/g, ' ')
+      .trim()
+      .slice(0, 1000);
     const rev = {
-      id: `rev-${Date.now()}`,
+      id: `rev-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
       businessId: inv.businessId,
       invoiceId: inv.id,
       invoiceNumber: inv.invoiceNumber,
       customerName: inv.customerName,
-      serviceRating: Math.min(5, Math.max(1, Number(req.body.serviceRating || 5))),
-      qualityRating: Math.min(5, Math.max(1, Number(req.body.qualityRating || 5))),
-      timelinessRating: Math.min(5, Math.max(1, Number(req.body.timelinessRating || 5))),
-      comments: String(req.body.comments || '').trim(),
+      serviceRating,
+      qualityRating,
+      timelinessRating,
+      comments: cleanComments,
       submittedAt: new Date().toISOString(),
     };
     db.serviceReviews.unshift(rev);
@@ -3827,31 +4136,42 @@ async function startServer() {
     res.status(201).json(rev);
   });
 
-  app.get('/api/public/offer/:token', (req, res) => {
+  app.get('/api/public/offer/:token', publicReadRateLimiter, (req, res) => {
     const db = getDb();
-    const letter = db.hrLetters.find((l) => l.token === req.params.token || l.id === req.params.token);
+    const tok = String(req.params.token || '').trim();
+    const letter = db.hrLetters.find((l) => (l.token ? l.token === tok : l.id === tok));
     if (!letter) {
       res.status(404).json({ error: 'Offer or appointment letter not found.' });
       return;
     }
     const biz = db.businesses.find((b) => b.id === letter.businessId);
-    res.json({ letter, business: biz ? sanitizeBusinessForClient(biz) : undefined });
+    res.json({ letter, business: biz ? sanitizeBusinessForPublic(biz) : undefined });
   });
 
-  app.post('/api/public/offer/:token/respond', (req, res) => {
+  app.post('/api/public/offer/:token/respond', publicSubmitRateLimiter, (req, res) => {
     const db = getDb();
-    const letter = db.hrLetters.find((l) => l.token === req.params.token || l.id === req.params.token);
+    const tok = String(req.params.token || '').trim();
+    const letter = db.hrLetters.find((l) => (l.token ? l.token === tok : l.id === tok));
     if (!letter) {
       res.status(404).json({ error: 'Offer or appointment letter not found.' });
       return;
     }
-    letter.status = req.body.decision === 'declined' ? 'declined' : 'accepted';
+    if (letter.status === 'accepted' || letter.status === 'declined') {
+      res.status(409).json({ error: 'A response has already been recorded for this letter.' });
+      return;
+    }
+    const rawDecision = String(req.body?.decision || '').trim().toLowerCase();
+    if (rawDecision !== 'accepted' && rawDecision !== 'declined') {
+      res.status(400).json({ error: 'Decision must be either accepted or declined.' });
+      return;
+    }
+    letter.status = rawDecision;
     letter.respondedAt = new Date().toISOString();
     saveDb(db);
     res.json(letter);
   });
 
-  app.get('/api/public/quotation/:id', (req, res) => {
+  app.get('/api/public/quotation/:id', publicReadRateLimiter, (req, res) => {
     const db = getDb();
     const qt = db.quotations.find((q) => q.id === req.params.id);
     if (!qt) {
@@ -3859,7 +4179,7 @@ async function startServer() {
       return;
     }
     const biz = db.businesses.find((b) => b.id === qt.businessId);
-    res.json({ quotation: qt, business: biz ? sanitizeBusinessForClient(biz) : undefined });
+    res.json({ quotation: qt, business: biz ? sanitizeBusinessForPublic(biz) : undefined });
   });
 
   app.post('/api/public/quotation/:id/respond', publicSubmitRateLimiter, (req, res) => {
@@ -3912,10 +4232,10 @@ async function startServer() {
       reason: `quotation_${decision}`,
       quotationId: qt.id,
     });
-    res.json({ quotation: qt, business: biz ? sanitizeBusinessForClient(biz) : undefined });
+    res.json({ quotation: qt, business: biz ? sanitizeBusinessForPublic(biz) : undefined });
   });
 
-  app.get('/api/public/price-samples/:id', (req, res) => {
+  app.get('/api/public/price-samples/:id', publicReadRateLimiter, (req, res) => {
     const db = getDb();
     const ps = (db.priceSamples || []).find((p) => p.id === req.params.id);
     if (!ps) {
@@ -3970,21 +4290,38 @@ async function startServer() {
 
   app.get('/api/auth/me', (req, res) => {
     const user = getCurrentUser(req);
-    const token = user ? getRequestToken(req) || signToken(user.id) : null;
+    const token = user
+      ? getRequestToken(req) || signToken(user.id, Number(user.tokenVersion || 1))
+      : null;
     res.json({ user: user ? sanitizeUser(user) : null, token });
+  });
+
+  app.get('/api/auth/sse-ticket', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const ticket = signSseTicket(user.id, Number(user.tokenVersion || 1));
+    res.json({ ticket, expiresInSeconds: 60 });
   });
 
   app.post('/api/auth/login', authRateLimiter, (req, res) => {
     const { email, password } = req.body as { email?: string; password?: string };
-    if (!email?.trim() || !password) {
+    const emailLower = String(email || '').trim().toLowerCase();
+    if (!emailLower || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
     }
+    const throttle = checkAccountLoginThrottle(emailLower);
+    if (throttle.blocked) {
+      res.setHeader('Retry-After', String(throttle.retryAfterSeconds));
+      res.status(429).json({
+        error: `Too many failed sign-in attempts for this account. Please wait ${Math.ceil(throttle.retryAfterSeconds / 60)} minute(s) before trying again.`,
+        retryAfterSeconds: throttle.retryAfterSeconds,
+      });
+      return;
+    }
     const db = getDb();
-    const user = db.users.find(
-      (u) => u.email.toLowerCase() === email.trim().toLowerCase()
-    );
+    const user = db.users.find((u) => u.email.toLowerCase() === emailLower);
     if (!user || !verifyPassword(password, user.passwordHash)) {
+      recordAccountLoginFailure(emailLower);
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
@@ -3995,7 +4332,8 @@ async function startServer() {
       });
       return;
     }
-    const token = setSessionCookie(req, res, user.id);
+    clearAccountLoginFailures(emailLower);
+    const token = setSessionCookie(req, res, user.id, Number(user.tokenVersion || 1));
     res.json({ user: sanitizeUser(user), token });
   });
 
@@ -4067,7 +4405,7 @@ async function startServer() {
       }),
     }).then(() => saveDb(db));
     saveDb(db);
-    const token = setSessionCookie(req, res, newUser.id);
+    const token = setSessionCookie(req, res, newUser.id, Number(newUser.tokenVersion || 1));
     res.status(201).json({ user: sanitizeUser(newUser), token });
   });
 
@@ -4082,10 +4420,20 @@ async function startServer() {
       res.status(400).json({ error: 'Please provide a valid Google email address.' });
       return;
     }
+    const throttle = checkAccountLoginThrottle(targetEmail);
+    if (throttle.blocked) {
+      res.setHeader('Retry-After', String(throttle.retryAfterSeconds));
+      res.status(429).json({
+        error: `Too many failed sign-in attempts for this account. Please wait ${Math.ceil(throttle.retryAfterSeconds / 60)} minute(s) before trying again.`,
+        retryAfterSeconds: throttle.retryAfterSeconds,
+      });
+      return;
+    }
     const db = getDb();
     let user = db.users.find((u) => u.email.toLowerCase() === targetEmail);
     if (user) {
       if (!password || !verifyPassword(password, user.passwordHash)) {
+        recordAccountLoginFailure(targetEmail);
         res.status(401).json({
           error: 'Password verification is required to sign into an existing account.',
         });
@@ -4097,6 +4445,7 @@ async function startServer() {
         });
         return;
       }
+      clearAccountLoginFailures(targetEmail);
     } else {
       if (db.users.length > 0) {
         res.status(403).json({
@@ -4132,12 +4481,13 @@ async function startServer() {
         region: 'Central',
         district: '',
         ghanaPostGps: '',
+        tokenVersion: 1,
         createdAt: new Date().toISOString(),
       };
       db.users.push(user);
       saveDb(db);
     }
-    const token = setSessionCookie(req, res, user.id);
+    const token = setSessionCookie(req, res, user.id, Number(user.tokenVersion || 1));
     res.json({ user: sanitizeUser(user), token });
   });
 
@@ -4412,6 +4762,8 @@ async function startServer() {
     }
 
     user.passwordHash = hashPassword(newPassword);
+    user.tokenVersion = Number(user.tokenVersion || 1) + 1;
+    clearAccountLoginFailures(emailLower);
     appendAudit(db, user, 'reset password via SMS', user.email, 'Self-service recovery');
     saveDb(db);
     resetCodes.delete(emailLower);
@@ -4419,6 +4771,15 @@ async function startServer() {
   });
 
   app.post('/api/auth/logout', (req, res) => {
+    const activeUser = getCurrentUser(req);
+    if (activeUser) {
+      const db = getDb();
+      const stored = db.users.find((u) => u.id === activeUser.id);
+      if (stored) {
+        stored.tokenVersion = Number(stored.tokenVersion || 1) + 1;
+        saveDb(db);
+      }
+    }
     const secure = isHttpsRequest(req);
     res.clearCookie(COOKIE_NAME, {
       path: '/',
@@ -4876,8 +5237,11 @@ async function startServer() {
         user.avatarUrl = cleanedAvatar;
       }
     }
+    let refreshedToken: string | undefined;
     if (body.newPassword && body.newPassword.length >= 8) {
       user.passwordHash = hashPassword(body.newPassword);
+      user.tokenVersion = Number(user.tokenVersion || 1) + 1;
+      refreshedToken = setSessionCookie(req, res, user.id, user.tokenVersion);
     }
     user.needsOnboarding = false;
     syncUserFieldsToLinkedEmployees(db, user);
@@ -4894,7 +5258,7 @@ async function startServer() {
     }
     appendAudit(db, user, 'updated profile', user.fullName, 'Saved profile & payout settings');
     saveDb(db);
-    res.json({ user: sanitizeUser(user) });
+    res.json({ user: sanitizeUser(user), ...(refreshedToken ? { token: refreshedToken } : {}) });
   });
 
   app.post('/api/workspace/onboarding', requireAuth, (req: AuthedRequest, res) => {
@@ -4950,12 +5314,15 @@ async function startServer() {
     }
 
     const newPassword = String(b.newPassword || '').trim();
+    let refreshedToken: string | undefined;
     if (newPassword) {
       if (newPassword.length < 8) {
         res.status(400).json({ error: 'New password must be at least 8 characters.' });
         return;
       }
       user.passwordHash = hashPassword(newPassword);
+      user.tokenVersion = Number(user.tokenVersion || 1) + 1;
+      refreshedToken = setSessionCookie(req, res, user.id, user.tokenVersion);
     }
 
     const region = str('region', 80) || user.region || 'Central';
@@ -5077,7 +5444,7 @@ async function startServer() {
       emp ? `Updated employee file (${emp.staffNumber})` : 'Completed onboarding profile'
     );
     saveDb(db);
-    res.json({ user: sanitizeUser(user), employee: emp });
+    res.json({ user: sanitizeUser(user), employee: emp, ...(refreshedToken ? { token: refreshedToken } : {}) });
   });
 
   // Businesses
@@ -6878,7 +7245,7 @@ async function startServer() {
         paidAmount: 0,
         status: 'sent' as const,
         qrToken: `qr-${invoiceNumber.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${invId.slice(-4)}`,
-        reviewToken: `rev-${invoiceNumber.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${invId.slice(-4)}`,
+        reviewToken: generateReviewToken(),
         isOpeningBalance,
         sourceSystem,
         notes: notesText || `Imported with customer list from ${sourceSystem} on ${todayStr}.`,
@@ -8297,7 +8664,7 @@ async function startServer() {
       paidAmount: 0,
       status: 'sent' as const,
       qrToken: `qr-${invNum.toLowerCase()}`,
-      reviewToken: `rev-${invNum.toLowerCase()}`,
+      reviewToken: generateReviewToken(),
       notes: qt.notes ? `${qt.notes} (Converted from ${qt.quoteNumber})` : `Converted from ${qt.quoteNumber}`,
       createdAt: new Date().toISOString(),
     };
@@ -8432,7 +8799,7 @@ async function startServer() {
       paidAmount: initPayAmt,
       status: invStatus,
       qrToken: `qr-${invNum.toLowerCase()}`,
-      reviewToken: `rev-${invNum.toLowerCase()}`,
+      reviewToken: generateReviewToken(),
       notes: String(req.body.notes || ''),
       createdAt: new Date().toISOString(),
     };
@@ -8512,20 +8879,21 @@ async function startServer() {
           : prevNums.join(', ');
       const baseUrl = getPaymentBaseUrl(biz, req);
       const payUrl = `${baseUrl}/pay/${encodeURIComponent(inv.id)}`;
+      const reviewUrl = `${baseUrl}/review/${ensureInvoiceReviewToken(inv)}`;
       const custName = String(cust.name || inv.customerName || 'Customer').trim();
       let smsMsg: string;
       if (prevDebt > 0.01 && balNow > 0.01) {
-        smsMsg = `${custName}, your new invoice (${inv.invoiceNumber}) at ${biz.name} is ${biz.currency} ${total.toFixed(2)} (balance: ${biz.currency} ${balNow.toFixed(2)}). You also have an unpaid previous debt of ${biz.currency} ${prevDebt.toFixed(2)} (${prevList}). Total debt now: ${biz.currency} ${totalDebt.toFixed(2)}. Kindly pay both your old and new balances. Pay here: ${payUrl}`;
+        smsMsg = `${custName}, your new invoice (${inv.invoiceNumber}) at ${biz.name} is ${biz.currency} ${total.toFixed(2)} (balance: ${biz.currency} ${balNow.toFixed(2)}). You also have an unpaid previous debt of ${biz.currency} ${prevDebt.toFixed(2)} (${prevList}). Total debt now: ${biz.currency} ${totalDebt.toFixed(2)}. Kindly pay both your old and new balances. Pay here: ${payUrl}${initPayAmt > 0 ? ` · Rate our service: ${reviewUrl}` : ''}`;
       } else if (prevDebt > 0.01) {
         const oldestUnpaid = otherUnpaid[otherUnpaid.length - 1];
         const oldPayUrl = oldestUnpaid
           ? ` Pay here: ${baseUrl}/pay/${encodeURIComponent(oldestUnpaid.id)}`
           : '';
-        smsMsg = `${custName}, thank you! Your new invoice (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is paid in full. Reminder: you still have an unpaid previous debt of ${biz.currency} ${prevDebt.toFixed(2)} (${prevList}). Kindly pay your old balance.${oldPayUrl}`;
+        smsMsg = `${custName}, thank you! Your new invoice (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is paid in full. Reminder: you still have an unpaid previous debt of ${biz.currency} ${prevDebt.toFixed(2)} (${prevList}). Kindly pay your old balance.${oldPayUrl}${initPayAmt > 0 ? ` · Rate our service: ${reviewUrl}` : ''}`;
       } else if (balNow > 0.01) {
-        smsMsg = `${custName}, your order (${inv.invoiceNumber}) at ${biz.name} has been created. Total: ${biz.currency} ${total.toFixed(2)}, Balance: ${biz.currency} ${balNow.toFixed(2)}. Pay here: ${payUrl}`;
+        smsMsg = `${custName}, your order (${inv.invoiceNumber}) at ${biz.name} has been created. Total: ${biz.currency} ${total.toFixed(2)}, Balance: ${biz.currency} ${balNow.toFixed(2)}. Pay here: ${payUrl}${initPayAmt > 0 ? ` · Rate our service: ${reviewUrl}` : ''}`;
       } else {
-        smsMsg = `${custName}, thank you! Your order (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is confirmed and paid in full.`;
+        smsMsg = `${custName}, thank you! Your order (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is confirmed and paid in full. Rate our service: ${reviewUrl}`;
       }
       void sendSmsViaGateway(biz, cust.phone, smsMsg);
     }
@@ -8670,7 +9038,7 @@ async function startServer() {
       paidAmount: 0,
       status: 'sent' as const,
       qrToken: `qr-${invNum.toLowerCase()}`,
-      reviewToken: `rev-${invNum.toLowerCase()}`,
+      reviewToken: generateReviewToken(),
       notes: ir.notes || 'Converted from customer invoice request.',
       createdAt: new Date().toISOString(),
     };
@@ -8762,11 +9130,11 @@ async function startServer() {
       `${inv.customerName} on ${inv.invoiceNumber}`
     );
     const bizForSms = db.businesses.find((b) => b.id === inv.businessId);
-    if (!inv.reviewToken) inv.reviewToken = `rev-${inv.invoiceNumber.toLowerCase()}`;
+    const revToken = ensureInvoiceReviewToken(inv);
     const baseUrl = getPaymentBaseUrl(bizForSms, req);
     const receiptUrl = `${baseUrl}/receipt/${payment.id}`;
     const receiptDownloadUrl = `${baseUrl}/receipt/${payment.id}?download=1`;
-    const reviewUrl = `${baseUrl}/review/${inv.reviewToken}`;
+    const reviewUrl = `${baseUrl}/review/${revToken}`;
     const smsSent = Boolean(
       bizForSms?.smsSettings?.enabled &&
         bizForSms.smsSettings.sendPaymentReceiptAlert !== false &&
@@ -8777,7 +9145,7 @@ async function startServer() {
       const rem = Math.max(0, inv.total - inv.paidAmount);
       const statusText = inv.status === 'paid' ? 'Paid in full' : `Balance: ${bizForSms.currency} ${rem.toFixed(2)}`;
       const custName = String(cust.name || inv.customerName || 'Customer').trim();
-      const smsBody = `${custName}, thank you for paying ${bizForSms.currency} ${amount.toFixed(2)} for ${inv.invoiceNumber} at ${bizForSms.name}. ${statusText}. Receipt: ${receiptDownloadUrl}`;
+      const smsBody = `${custName}, thank you for paying ${bizForSms.currency} ${amount.toFixed(2)} for ${inv.invoiceNumber} at ${bizForSms.name}. ${statusText}. Receipt: ${receiptDownloadUrl} · Rate our service: ${reviewUrl}`;
       void sendSmsViaGateway(bizForSms, cust.phone, smsBody);
     }
     if (cust?.email) {
@@ -9014,7 +9382,7 @@ async function startServer() {
       paidAmount,
       status: invStatus,
       qrToken: `qr-${invoiceNumber.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${invId.slice(-4)}`,
-      reviewToken: `rev-${invoiceNumber.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${invId.slice(-4)}`,
+      reviewToken: generateReviewToken(),
       isOpeningBalance,
       sourceSystem,
       notes: notesText || `Imported from ${sourceSystem} on ${todayStr}.`,
@@ -9267,7 +9635,7 @@ async function startServer() {
         paidAmount,
         status: (paidAmount > 0 ? 'partial' : 'sent') as 'partial' | 'sent',
         qrToken: `qr-${invoiceNumber.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${invId.slice(-4)}`,
-        reviewToken: `rev-${invoiceNumber.toLowerCase().replace(/[^a-z0-9-]/g, '-')}-${invId.slice(-4)}`,
+        reviewToken: generateReviewToken(),
         isOpeningBalance,
         sourceSystem,
         notes: notesText || `Imported from ${sourceSystem} on ${todayStr}.`,
@@ -11922,15 +12290,24 @@ async function startServer() {
       }
     }
     const validRoles = new Set(Object.keys(getDefaultRolePermissions()));
+    let shouldRevokeSessions = false;
     if (req.body.role !== undefined) {
       const nextRole = String(req.body.role || '').trim();
       if (!validRoles.has(nextRole)) {
         res.status(400).json({ error: 'Invalid role code.' });
         return;
       }
+      if (target.role !== nextRole) shouldRevokeSessions = true;
       target.role = nextRole as UserRoleCode;
     }
-    if (req.body.active !== undefined) target.active = Boolean(req.body.active);
+    if (req.body.active !== undefined) {
+      const nextActive = Boolean(req.body.active);
+      if (target.active !== nextActive) shouldRevokeSessions = true;
+      target.active = nextActive;
+    }
+    if (shouldRevokeSessions) {
+      target.tokenVersion = Number(target.tokenVersion || 1) + 1;
+    }
     if (req.body.businessId !== undefined) {
       const nextBizId = req.body.businessId ? String(req.body.businessId).trim() : null;
       if (nextBizId && !db.businesses.some((b) => b.id === nextBizId)) {
@@ -12007,6 +12384,8 @@ async function startServer() {
     }
     const temporaryPassword = `GGAP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
     target.passwordHash = hashPassword(temporaryPassword);
+    target.tokenVersion = Number(target.tokenVersion || 1) + 1;
+    clearAccountLoginFailures(target.email.trim().toLowerCase());
     appendAudit(db, req.authUser!, 'issued temporary password', target.fullName, target.email);
     const resetOrg = db.settings.groupName || "G'GAP Group";
     const loginUrl = `${getPaymentBaseUrl(undefined, req)}/auth`;
@@ -16382,6 +16761,20 @@ async function startServer() {
       saveDb(db);
     }
     res.json({ results });
+  });
+
+  app.use('/api', (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const syntaxErr = err as { status?: number; type?: string };
+    if (syntaxErr?.type === 'entity.parse.failed' || syntaxErr?.status === 400) {
+      res.status(400).json({ error: 'Invalid JSON request payload.' });
+      return;
+    }
+    console.error('[API Error]', (err as Error)?.message || err);
+    res.status(500).json({ error: 'An unexpected server error occurred. Please try again.' });
   });
 
   // ── Vite Middleware (Dev) or Static Dist (Prod) ─────────────────────────

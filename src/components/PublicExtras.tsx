@@ -1314,6 +1314,7 @@ export function PublicReviewPage({ token }: { token: string }) {
     businessName: string;
     invoiceNumber: string;
     customerName: string;
+    paid?: boolean;
     submitted: boolean;
   } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1394,6 +1395,15 @@ export function PublicReviewPage({ token }: { token: string }) {
                     Your feedback helps our Ekumfi Essarkyir team maintain high standards.
                   </p>
                 </div>
+              ) : info.paid === false ? (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-5 text-center space-y-2">
+                  <div className="font-semibold text-amber-900 dark:text-amber-200">
+                    Review opens right after payment
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Service ratings become available as soon as a payment has been recorded on this invoice.
+                  </p>
+                </div>
               ) : (
                 <form onSubmit={submit} className="space-y-5">
                   {[
@@ -1426,6 +1436,7 @@ export function PublicReviewPage({ token }: { token: string }) {
                   <span className="font-medium">Comments (optional)</span>
                   <textarea
                     rows={3}
+                    maxLength={1000}
                     placeholder="Share what stood out or what we can improve…"
                     value={comments}
                     onChange={(e) => setComments(e.target.value)}

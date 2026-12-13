@@ -172,11 +172,15 @@ export function BlacklistedCustomerModal({
       await refreshWorkspace();
       if (res.blacklistCleared) {
         setClearedMessage(
-          `Full unpaid balance settled (${res.payment.receiptNumber}). Customer has been cleared from the unpaid-job blacklist so you can now proceed.`
+          `Full unpaid balance settled (${res.payment.receiptNumber}). Customer has been cleared from the unpaid-job blacklist so you can now proceed.${res.reviewUrl ? ` Service review link: ${res.reviewUrl}` : ''}`
         );
-        toast('Unpaid balance cleared and customer unblacklisted!');
+        toast('Unpaid balance cleared, customer unblacklisted & review link ready!');
       } else {
-        toast(`Payment ${res.payment.receiptNumber} recorded (${formatMoney(amt, currency)}).`);
+        toast(
+          res.smsSent
+            ? `Payment ${res.payment.receiptNumber} recorded (${formatMoney(amt, currency)}) · Receipt & review SMS sent.`
+            : `Payment ${res.payment.receiptNumber} recorded (${formatMoney(amt, currency)}).`
+        );
       }
       setReference('');
     } catch (err) {

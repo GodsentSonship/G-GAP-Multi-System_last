@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, getStoredToken, type PublicSiteData, type SafeUser, type WorkspaceData } from '../lib/api';
+import { api, type PublicSiteData, type SafeUser, type WorkspaceData } from '../lib/api';
 import type { Business } from '../types/ggap';
 
 export interface ToastItem {
@@ -187,56 +187,69 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!user) return;
-    const token = getStoredToken();
-    const url = token
-      ? `/api/workspace/events?token=${encodeURIComponent(token)}`
-      : '/api/workspace/events';
-    const source = new EventSource(url, { withCredentials: true });
-    source.addEventListener('payment:recorded', (ev) => {
+    let active = true;
+    let source: EventSource | null = null;
+
+    (async () => {
+      let url = '/api/workspace/events';
       try {
-        const data = JSON.parse((ev as MessageEvent).data) as {
-          receiptNumber?: string;
-          invoiceNumber?: string;
-          invoiceStatus?: string;
-          amount?: number;
-          source?: string;
-        };
-        void refreshWorkspace({ silent: true });
-        if (data.source && data.source !== 'desk') {
-          toast(
-            `Online payment confirmed: ${data.receiptNumber || 'Receipt'} for ${data.invoiceNumber || 'invoice'} (${String(data.invoiceStatus || 'paid').toUpperCase()})`
-          );
+        const res = await api.getSseTicket();
+        if (res?.ticket) {
+          url = `/api/workspace/events?ticket=${encodeURIComponent(res.ticket)}`;
         }
       } catch {
-        void refreshWorkspace({ silent: true });
+        // Fallback to cookie-based auth when cross-site cookies are supported
       }
-    });
-    source.addEventListener('quotation:responded', (ev) => {
-      try {
-        const data = JSON.parse((ev as MessageEvent).data) as {
-          quoteNumber?: string;
-          customerName?: string;
-          decision?: 'accepted' | 'declined';
-          total?: number;
-          currency?: string;
-        };
-        void refreshWorkspace({ silent: true });
-        if (data.decision === 'accepted') {
-          toast(
-            `${data.customerName || 'Customer'} accepted quotation ${data.quoteNumber || ''} (${data.currency || 'GHS'} ${Number(data.total || 0).toFixed(2)}). Convert it to an invoice now.`
-          );
-        } else if (data.decision === 'declined') {
-          toast(`${data.customerName || 'Customer'} declined quotation ${data.quoteNumber || ''}.`, 'error');
+      if (!active) return;
+      source = new EventSource(url, { withCredentials: true });
+      source.addEventListener('payment:recorded', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            receiptNumber?: string;
+            invoiceNumber?: string;
+            invoiceStatus?: string;
+            amount?: number;
+            source?: string;
+          };
+          void refreshWorkspace({ silent: true });
+          if (data.source && data.source !== 'desk') {
+            toast(
+              `Online payment confirmed: ${data.receiptNumber || 'Receipt'} for ${data.invoiceNumber || 'invoice'} (${String(data.invoiceStatus || 'paid').toUpperCase()})`
+            );
+          }
+        } catch {
+          void refreshWorkspace({ silent: true });
         }
-      } catch {
+      });
+      source.addEventListener('quotation:responded', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data) as {
+            quoteNumber?: string;
+            customerName?: string;
+            decision?: 'accepted' | 'declined';
+            total?: number;
+            currency?: string;
+          };
+          void refreshWorkspace({ silent: true });
+          if (data.decision === 'accepted') {
+            toast(
+              `${data.customerName || 'Customer'} accepted quotation ${data.quoteNumber || ''} (${data.currency || 'GHS'} ${Number(data.total || 0).toFixed(2)}). Convert it to an invoice now.`
+            );
+          } else if (data.decision === 'declined') {
+            toast(`${data.customerName || 'Customer'} declined quotation ${data.quoteNumber || ''}.`, 'error');
+          }
+        } catch {
+          void refreshWorkspace({ silent: true });
+        }
+      });
+      source.addEventListener('workspace:updated', () => {
         void refreshWorkspace({ silent: true });
-      }
-    });
-    source.addEventListener('workspace:updated', () => {
-      void refreshWorkspace({ silent: true });
-    });
+      });
+    })();
+
     return () => {
-      source.close();
+      active = false;
+      source?.close();
     };
   }, [user?.id, refreshWorkspace, toast]);
 
