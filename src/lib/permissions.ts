@@ -45,7 +45,7 @@ export const PERMISSION_SECTIONS: PermissionSectionDef[] = [
       { key: '/sales/payments', label: 'Payments', description: 'Record customer receipts and payments', parentKey: 'sales' },
       { key: '/sales/debtors', label: 'Debtors', description: 'Track overdue balances and receivables', parentKey: 'sales' },
       { key: '/sales/statements', label: 'Statements', description: 'Generate customer account statements', parentKey: 'sales' },
-      { key: '/sales/messages', label: 'Customer Messages', description: 'Public website inquiries and replies', parentKey: 'settings' },
+      { key: '/sales/messages', label: 'Message Center', description: 'Customer inquiries and CEO bulk SMS broadcasts', parentKey: 'settings' },
     ],
   },
   {

@@ -33,6 +33,8 @@ import type {
   AuditLogEntry,
   BlacklistReasonType,
   BoardMember,
+  BulkSmsAudienceGroup,
+  BulkSmsCampaign,
   Business,
   Customer,
   DailyClosingBankReconciliation,
@@ -507,7 +509,8 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/email-logs') ||
     p.startsWith('/api/workspace/board-members') ||
     p === '/api/workspace/customers/import-bulk' ||
-    /^\/api\/workspace\/customers\/[^/]+\/blacklist$/.test(p)
+    /^\/api\/workspace\/customers\/[^/]+\/blacklist$/.test(p) ||
+    /^\/api\/workspace\/businesses\/[^/]+\/send-bulk-sms$/.test(p)
   ) {
     return 'ceo_only';
   }
@@ -4759,6 +4762,7 @@ async function startServer() {
       auditLogs: isAdmin
         ? db.auditLogs
         : db.auditLogs.filter((l) => l.userId === user.id || isGlobal),
+      bulkSmsCampaigns: isAdmin ? db.bulkSmsCampaigns || [] : [],
       emailNotifications: (isAdmin
         ? (db.emailNotifications || []).slice(0, 150)
         : byBiz(db.emailNotifications || []).slice(0, 50)
@@ -5723,6 +5727,238 @@ async function startServer() {
       return;
     }
     res.json(result);
+  });
+
+  app.post('/api/workspace/businesses/:id/send-bulk-sms', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (user.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Only the CEO / Administrator can send bulk SMS broadcasts from Message Center.',
+      });
+      return;
+    }
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    if (!biz.smsSettings?.enabled || !biz.smsSettings?.apiKey) {
+      res.status(400).json({
+        error: `SMS Center is not activated for ${biz.name}. Open Businesses → SMS settings to enter Sender ID and API key.`,
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawAudiences = Array.isArray(body.audiences) ? body.audiences : [];
+    const allowedGroups = new Set<BulkSmsAudienceGroup>(['customers', 'suppliers', 'employees']);
+    const audiences = Array.from(
+      new Set(
+        rawAudiences
+          .map((g) => String(g || '').trim().toLowerCase() as BulkSmsAudienceGroup)
+          .filter((g) => allowedGroups.has(g))
+      )
+    );
+    if (audiences.length === 0) {
+      res.status(400).json({
+        error: 'Select at least one recipient group: Customers, Suppliers, or Employees.',
+      });
+      return;
+    }
+
+    const messageTemplate = String(body.message || '').trim();
+    if (!messageTemplate) {
+      res.status(400).json({ error: 'Enter a message to send.' });
+      return;
+    }
+    if (messageTemplate.length > 800) {
+      res.status(400).json({ error: 'Bulk SMS message cannot exceed 800 characters.' });
+      return;
+    }
+
+    const scope: 'active_business' | 'all_businesses' =
+      body.scope === 'all_businesses' ? 'all_businesses' : 'active_business';
+    const includeBlacklistedCustomers = Boolean(body.includeBlacklistedCustomers);
+    const employeeStatuses = body.employeeStatuses === 'all' ? 'all' : 'active_only';
+    const selectedKeySet = Array.isArray(body.recipientKeys) && body.recipientKeys.length > 0
+      ? new Set(body.recipientKeys.map((k) => String(k || '').trim()).filter(Boolean))
+      : null;
+
+    const allowedBizIds = new Set(
+      scope === 'all_businesses'
+        ? (db.businesses || []).filter((b) => b.status === 'active').map((b) => b.id)
+        : [bizId]
+    );
+
+    interface BulkTarget {
+      key: string;
+      group: BulkSmsAudienceGroup;
+      name: string;
+      rawPhone: string;
+      normPhone: string;
+    }
+
+    const candidates: BulkTarget[] = [];
+
+    if (audiences.includes('customers')) {
+      for (const c of db.customers || []) {
+        if (!allowedBizIds.has(c.businessId)) continue;
+        if (!includeBlacklistedCustomers && c.isBlacklisted) continue;
+        const key = `customers:${c.id}`;
+        if (selectedKeySet && !selectedKeySet.has(key)) continue;
+        candidates.push({
+          key,
+          group: 'customers',
+          name: String(c.name || 'Customer').trim(),
+          rawPhone: String(c.phone || '').trim(),
+          normPhone: normalizeGhanaPhone(String(c.phone || '')),
+        });
+      }
+    }
+
+    if (audiences.includes('suppliers')) {
+      for (const s of db.suppliers || []) {
+        if (!allowedBizIds.has(s.businessId)) continue;
+        const key = `suppliers:${s.id}`;
+        if (selectedKeySet && !selectedKeySet.has(key)) continue;
+        const rawPhone = String(s.phone || s.momoNumber || '').trim();
+        candidates.push({
+          key,
+          group: 'suppliers',
+          name: String(s.name || s.contactPerson || 'Supplier').trim(),
+          rawPhone,
+          normPhone: normalizeGhanaPhone(rawPhone),
+        });
+      }
+    }
+
+    if (audiences.includes('employees')) {
+      for (const e of db.employees || []) {
+        if (!allowedBizIds.has(e.businessId)) continue;
+        if (employeeStatuses === 'active_only' && e.status !== 'active') continue;
+        const key = `employees:${e.id}`;
+        if (selectedKeySet && !selectedKeySet.has(key)) continue;
+        const rawPhone = String(e.phone || e.momoNumber || '').trim();
+        candidates.push({
+          key,
+          group: 'employees',
+          name: String(e.fullName || 'Team Member').trim(),
+          rawPhone,
+          normPhone: normalizeGhanaPhone(rawPhone),
+        });
+      }
+    }
+
+    let skippedNoPhone = 0;
+    let skippedDuplicate = 0;
+    const seenPhones = new Set<string>();
+    const targets: BulkTarget[] = [];
+
+    for (const item of candidates) {
+      if (!item.normPhone || item.normPhone.length < 9) {
+        skippedNoPhone += 1;
+        continue;
+      }
+      if (seenPhones.has(item.normPhone)) {
+        skippedDuplicate += 1;
+        continue;
+      }
+      seenPhones.add(item.normPhone);
+      targets.push(item);
+    }
+
+    if (targets.length === 0) {
+      res.status(400).json({
+        error:
+          skippedNoPhone > 0
+            ? `No recipients with valid phone numbers found in the selected group(s) (${skippedNoPhone} missing or invalid phone numbers).`
+            : 'No matching recipients found for the selected groups.',
+      });
+      return;
+    }
+
+    if (targets.length > 1000) {
+      res.status(400).json({
+        error: `Too many recipients in one broadcast (${targets.length}). Maximum 1,000 recipients per batch.`,
+      });
+      return;
+    }
+
+    let sentCount = 0;
+    let failedCount = 0;
+    const errorSet = new Set<string>();
+
+    const formatPersonalizedMessage = (targetName: string): string => {
+      const cleanName = targetName || 'Valued Partner';
+      const firstName = cleanName.split(/\s+/)[0] || cleanName;
+      return messageTemplate
+        .replace(/\{name\}/gi, cleanName)
+        .replace(/\{firstName\}/gi, firstName);
+    };
+
+    const CHUNK_SIZE = 8;
+    for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
+      const chunk = targets.slice(i, i + CHUNK_SIZE);
+      const results = await Promise.all(
+        chunk.map((t) => sendSmsViaGateway(biz, t.normPhone, formatPersonalizedMessage(t.name)))
+      );
+      for (const r of results) {
+        if (r.ok) {
+          sentCount += 1;
+        } else {
+          failedCount += 1;
+          if (errorSet.size < 5 && r.detail) {
+            errorSet.add(r.detail);
+          }
+        }
+      }
+    }
+
+    const campaign: BulkSmsCampaign = {
+      id: `bsms-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId: biz.id,
+      scope,
+      audiences,
+      message: messageTemplate,
+      senderId: String(biz.smsSettings.senderId || 'GGAP').slice(0, 11),
+      provider: String(biz.smsSettings.provider || 'arkesel'),
+      totalTargets: targets.length,
+      sentCount,
+      failedCount,
+      skippedNoPhone,
+      skippedDuplicate,
+      sentBy: user.fullName,
+      sentById: user.id,
+      createdAt: new Date().toISOString(),
+      ...(errorSet.size > 0 ? { sampleErrors: Array.from(errorSet) } : {}),
+    };
+
+    if (!Array.isArray(db.bulkSmsCampaigns)) db.bulkSmsCampaigns = [];
+    db.bulkSmsCampaigns.unshift(campaign);
+    if (db.bulkSmsCampaigns.length > 80) {
+      db.bulkSmsCampaigns.length = 80;
+    }
+
+    const audienceSummary = audiences.join(', ');
+    const detail = `Sent ${sentCount}/${targets.length} SMS to ${audienceSummary}${skippedNoPhone > 0 ? ` · ${skippedNoPhone} missing phone` : ''}${skippedDuplicate > 0 ? ` · ${skippedDuplicate} duplicate` : ''}${failedCount > 0 ? ` · ${failedCount} failed` : ''}`;
+    appendAudit(db, user, 'sent bulk SMS broadcast', `${biz.name} (${scope})`, detail);
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', { reason: 'bulk_sms_sent' });
+
+    if (sentCount === 0 && failedCount > 0) {
+      res.status(422).json({
+        ok: false,
+        campaign,
+        detail,
+        error: Array.from(errorSet)[0] || `SMS gateway failed for all ${failedCount} recipient(s).`,
+      });
+      return;
+    }
+
+    res.json({ ok: true, campaign, detail });
   });
 
   app.patch('/api/workspace/businesses/:id/debtor-sms-schedule', requireAuth, (req: AuthedRequest, res) => {

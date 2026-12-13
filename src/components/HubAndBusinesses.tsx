@@ -2138,7 +2138,7 @@ function ProductionCostTab({ business, readOnly }: { business: Business; readOnl
 }
 
 function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: boolean }) {
-  const { user, refreshWorkspace, toast } = useApp();
+  const { user, navigate, refreshWorkspace, toast } = useApp();
   const isCeo = user?.role === 'ceo';
   const scheduleReadOnly = readOnly || !isCeo;
   const buildDefaults = (): BusinessSmsSettings => ({
@@ -2259,10 +2259,22 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
             </p>
           </div>
         </div>
-        <StatusLabel
-          status={isActivated ? 'active' : form.enabled ? 'pending' : 'inactive'}
-          label={isActivated ? 'SMS Active' : form.enabled ? 'Needs API Key' : 'Disabled'}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          {isCeo && (
+            <button
+              type="button"
+              onClick={() => navigate('/sales/messages')}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium hover:bg-secondary cursor-pointer"
+            >
+              <Send className="size-3.5" />
+              Open Bulk Message Center
+            </button>
+          )}
+          <StatusLabel
+            status={isActivated ? 'active' : form.enabled ? 'pending' : 'inactive'}
+            label={isActivated ? 'SMS Active' : form.enabled ? 'Needs API Key' : 'Disabled'}
+          />
+        </div>
       </div>
 
       <label className="flex items-center justify-between rounded-lg border border-border bg-muted/30 p-3.5 cursor-pointer">

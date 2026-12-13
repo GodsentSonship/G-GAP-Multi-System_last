@@ -22,6 +22,7 @@ import type {
   AuditLogEntry,
   BoardMember,
   Branch,
+  BulkSmsCampaign,
   Business,
   BusinessLoan,
   CatalogItem,
@@ -127,6 +128,7 @@ export interface DatabaseState {
   businessLoans: BusinessLoan[];
   assets?: FixedAsset[];
   auditLogs: AuditLogEntry[];
+  bulkSmsCampaigns?: BulkSmsCampaign[];
   emailNotifications?: EmailNotificationLog[];
   rolePermissions: RolePermissionConfig;
 }

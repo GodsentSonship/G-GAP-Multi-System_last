@@ -265,6 +265,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             ...(activeBusiness
               ? [{ to: `/businesses/${activeBusiness.id}/settings`, label: 'Business Settings', icon: Building2 }]
               : []),
+            { to: '/sales/messages', label: 'Message Center', icon: MessageSquare },
             { to: '/settings', label: 'Website & Settings', icon: Settings },
           ],
         },
@@ -283,7 +284,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             { to: '/sales/payments', label: 'Payments', icon: Receipt },
             { to: '/sales/debtors', label: 'Debtors', icon: HandCoins },
             { to: '/sales/statements', label: 'Statements', icon: NotebookPen },
-            { to: '/sales/messages', label: 'Customer Messages', icon: MessageSquare },
+            { to: '/sales/messages', label: 'Message Center', icon: MessageSquare },
           ],
         },
         {
@@ -1261,7 +1262,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                   className="glass-lime-accent flex h-10 w-full items-center justify-center gap-1.5 rounded-full text-[13px] font-bold shadow-[0_6px_18px_rgba(200,245,66,0.28)] transition-all cursor-pointer"
                 >
                   <Plus className="size-4 stroke-[2.5]" />
-                  {isAdmin ? 'Open messages' : 'View debtors'}
+                  {isAdmin ? 'Open Message Center' : 'View debtors'}
                 </button>
                 <p className="text-center text-[10.5px] text-white/45">
                   Synced with {activeBusiness?.name || "G'GAP Workspace"}

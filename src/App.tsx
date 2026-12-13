@@ -283,7 +283,7 @@ function AppRouter() {
     if (path === '/sales/payments') return <PaymentsPage />;
     if (path === '/sales/debtors') return <DebtorsPage />;
     if (path === '/sales/statements') return <StatementsPage />;
-    if (path === '/sales/messages') return <CustomerMessagesPage />;
+    if (path === '/sales/messages' || path === '/message-center') return <CustomerMessagesPage />;
 
     // Inventory & Operations
     if (path === '/industry/print-jobs') return <PrintJobsPage />;

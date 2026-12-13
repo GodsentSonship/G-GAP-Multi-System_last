@@ -10,6 +10,8 @@ import type {
   BlacklistReasonType,
   BoardMember,
   Branch,
+  BulkSmsAudienceGroup,
+  BulkSmsCampaign,
   Business,
   BusinessLoan,
   CatalogItem,
@@ -140,6 +142,7 @@ export interface WorkspaceData {
   businessLoans: BusinessLoan[];
   assets?: FixedAsset[];
   auditLogs: AuditLogEntry[];
+  bulkSmsCampaigns?: BulkSmsCampaign[];
   emailNotifications?: EmailNotificationLog[];
   emailProviderConfigured?: boolean;
   emailProviderName?: string;
@@ -551,6 +554,25 @@ export const api = {
       messageId?: string;
       detail: string;
     }>(`/api/workspace/businesses/${encodeURIComponent(id)}/send-sms`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  sendBulkSms: (
+    id: string,
+    body: {
+      audiences: BulkSmsAudienceGroup[];
+      scope?: 'active_business' | 'all_businesses';
+      includeBlacklistedCustomers?: boolean;
+      employeeStatuses?: 'active_only' | 'all';
+      recipientKeys?: string[];
+      message: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      campaign: BulkSmsCampaign;
+      detail: string;
+    }>(`/api/workspace/businesses/${encodeURIComponent(id)}/send-bulk-sms`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),

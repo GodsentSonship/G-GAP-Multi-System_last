@@ -1311,6 +1311,27 @@ export interface BusinessLoan {
   status: 'active' | 'settled';
 }
 
+export type BulkSmsAudienceGroup = 'customers' | 'suppliers' | 'employees';
+
+export interface BulkSmsCampaign {
+  id: string;
+  businessId: string;
+  scope: 'active_business' | 'all_businesses';
+  audiences: BulkSmsAudienceGroup[];
+  message: string;
+  senderId: string;
+  provider: string;
+  totalTargets: number;
+  sentCount: number;
+  failedCount: number;
+  skippedNoPhone: number;
+  skippedDuplicate: number;
+  sentBy: string;
+  sentById: string;
+  createdAt: string;
+  sampleErrors?: string[];
+}
+
 export interface AuditLogEntry {
   id: string;
   userId: string;

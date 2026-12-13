@@ -82,6 +82,7 @@ import {
 } from '../lib/format';
 import type {
   BlacklistReasonType,
+  BulkSmsAudienceGroup,
   CatalogCategory,
   CatalogItem,
   Customer,
@@ -9267,9 +9268,281 @@ export function StatementsPage() {
   );
 }
 
+function normalizeSmsPhoneKey(raw: string): string {
+  const cleaned = String(raw || '').replace(/[^\d+]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('+')) return cleaned.slice(1);
+  if (cleaned.startsWith('00')) return cleaned.slice(2);
+  if (cleaned.startsWith('0') && cleaned.length === 10) {
+    return `233${cleaned.slice(1)}`;
+  }
+  return cleaned;
+}
+
+const BULK_SMS_TEMPLATES: { label: string; text: string }[] = [
+  {
+    label: 'Announcement',
+    text: 'Hello {name}, important update from our team: please be informed that ... Thank you for your continued support.',
+  },
+  {
+    label: 'Appreciation',
+    text: 'Dear {name}, thank you for your valued partnership with us! We appreciate your business and look forward to serving you.',
+  },
+  {
+    label: 'Holiday / Hours',
+    text: 'Hello {name}, kindly note our upcoming office hours: we will be closed on [Date] and resume normal operations on [Date].',
+  },
+  {
+    label: 'Staff Notice',
+    text: 'Hello {name}, please be reminded of our mandatory team briefing scheduled for [Date] at [Time]. Attendance is required.',
+  },
+];
+
 export function CustomerMessagesPage() {
-  const { workspace, refreshWorkspace, toast } = useApp();
+  const { workspace, user, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const inquiries = workspace?.inquiries || [];
+  const newInquiryCount = inquiries.filter((i) => i.status === 'new').length;
+  const activeBusinesses = useMemo(
+    () => (workspace?.businesses || []).filter((b) => b.status === 'active'),
+    [workspace?.businesses]
+  );
+
+  const [tab, setTab] = useState<'broadcast' | 'inquiries'>(isCeo ? 'broadcast' : 'inquiries');
+  const [scope, setScope] = useState<'active_business' | 'all_businesses'>('active_business');
+  const [audiences, setAudiences] = useState<BulkSmsAudienceGroup[]>(['customers']);
+  const [includeBlacklistedCustomers, setIncludeBlacklistedCustomers] = useState(false);
+  const [activeEmployeesOnly, setActiveEmployeesOnly] = useState(true);
+  const [recipientSearch, setRecipientSearch] = useState('');
+  const [excludedKeys, setExcludedKeys] = useState<Record<string, boolean>>({});
+  const [message, setMessage] = useState('');
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [sendingBulk, setSendingBulk] = useState(false);
+
+  useEffect(() => {
+    if (!isCeo && tab === 'broadcast') {
+      setTab('inquiries');
+    }
+  }, [isCeo, tab]);
+
+  const targetBusiness = activeBusiness || activeBusinesses[0] || workspace?.businesses?.[0];
+  const smsCfg = targetBusiness?.smsSettings;
+  const smsReady = Boolean(smsCfg?.enabled && smsCfg?.hasApiKey);
+
+  const allowedBizIds = useMemo(() => {
+    if (scope === 'all_businesses') {
+      return new Set(activeBusinesses.map((b) => b.id));
+    }
+    return new Set(targetBusiness ? [targetBusiness.id] : []);
+  }, [scope, activeBusinesses, targetBusiness]);
+
+  const bizNameMap = useMemo(
+    () => new Map((workspace?.businesses || []).map((b) => [b.id, b.name])),
+    [workspace?.businesses]
+  );
+
+  const poolAnalysis = useMemo(() => {
+    type Candidate = {
+      key: string;
+      group: BulkSmsAudienceGroup;
+      name: string;
+      rawPhone: string;
+      normPhone: string;
+      businessName: string;
+      subtitle: string;
+    };
+
+    const groupStats: Record<BulkSmsAudienceGroup, { total: number; valid: number }> = {
+      customers: { total: 0, valid: 0 },
+      suppliers: { total: 0, valid: 0 },
+      employees: { total: 0, valid: 0 },
+    };
+
+    const candidates: Candidate[] = [];
+
+    for (const c of workspace?.customers || []) {
+      if (!allowedBizIds.has(c.businessId)) continue;
+      if (!includeBlacklistedCustomers && c.isBlacklisted) continue;
+      groupStats.customers.total += 1;
+      const normPhone = normalizeSmsPhoneKey(c.phone || '');
+      if (normPhone.length >= 9) groupStats.customers.valid += 1;
+      if (audiences.includes('customers')) {
+        candidates.push({
+          key: `customers:${c.id}`,
+          group: 'customers',
+          name: String(c.name || 'Customer').trim(),
+          rawPhone: String(c.phone || '').trim(),
+          normPhone,
+          businessName: bizNameMap.get(c.businessId) || '',
+          subtitle: c.isBlacklisted ? 'Customer · Blacklisted' : 'Customer',
+        });
+      }
+    }
+
+    for (const s of workspace?.suppliers || []) {
+      if (!allowedBizIds.has(s.businessId)) continue;
+      groupStats.suppliers.total += 1;
+      const rawPhone = String(s.phone || s.momoNumber || '').trim();
+      const normPhone = normalizeSmsPhoneKey(rawPhone);
+      if (normPhone.length >= 9) groupStats.suppliers.valid += 1;
+      if (audiences.includes('suppliers')) {
+        candidates.push({
+          key: `suppliers:${s.id}`,
+          group: 'suppliers',
+          name: String(s.name || s.contactPerson || 'Supplier').trim(),
+          rawPhone,
+          normPhone,
+          businessName: bizNameMap.get(s.businessId) || '',
+          subtitle: s.category ? `Supplier · ${s.category}` : 'Supplier',
+        });
+      }
+    }
+
+    for (const e of workspace?.employees || []) {
+      if (!allowedBizIds.has(e.businessId)) continue;
+      if (activeEmployeesOnly && e.status !== 'active') continue;
+      groupStats.employees.total += 1;
+      const rawPhone = String(e.phone || e.momoNumber || '').trim();
+      const normPhone = normalizeSmsPhoneKey(rawPhone);
+      if (normPhone.length >= 9) groupStats.employees.valid += 1;
+      if (audiences.includes('employees')) {
+        candidates.push({
+          key: `employees:${e.id}`,
+          group: 'employees',
+          name: String(e.fullName || 'Team Member').trim(),
+          rawPhone,
+          normPhone,
+          businessName: bizNameMap.get(e.businessId) || '',
+          subtitle: e.jobTitle ? `Employee · ${e.jobTitle}` : 'Employee',
+        });
+      }
+    }
+
+    const validRecipients: Candidate[] = [];
+    const seenPhones = new Set<string>();
+    let missingPhone = 0;
+    let duplicates = 0;
+
+    for (const item of candidates) {
+      if (!item.normPhone || item.normPhone.length < 9) {
+        missingPhone += 1;
+        continue;
+      }
+      if (seenPhones.has(item.normPhone)) {
+        duplicates += 1;
+        continue;
+      }
+      seenPhones.add(item.normPhone);
+      validRecipients.push(item);
+    }
+
+    const selectedRecipients = validRecipients.filter((r) => !excludedKeys[r.key]);
+    const selectedByGroup: Record<BulkSmsAudienceGroup, number> = {
+      customers: 0,
+      suppliers: 0,
+      employees: 0,
+    };
+    for (const r of selectedRecipients) {
+      selectedByGroup[r.group] += 1;
+    }
+
+    return {
+      groupStats,
+      validRecipients,
+      selectedRecipients,
+      selectedByGroup,
+      missingPhone,
+      duplicates,
+    };
+  }, [
+    workspace?.customers,
+    workspace?.suppliers,
+    workspace?.employees,
+    allowedBizIds,
+    audiences,
+    includeBlacklistedCustomers,
+    activeEmployeesOnly,
+    excludedKeys,
+    bizNameMap,
+  ]);
+
+  const filteredRecipients = useMemo(() => {
+    const q = recipientSearch.trim().toLowerCase();
+    if (!q) return poolAnalysis.validRecipients;
+    return poolAnalysis.validRecipients.filter((r) =>
+      `${r.name} ${r.rawPhone} ${r.subtitle} ${r.businessName}`.toLowerCase().includes(q)
+    );
+  }, [poolAnalysis.validRecipients, recipientSearch]);
+
+  function toggleAudience(group: BulkSmsAudienceGroup) {
+    setAudiences((prev) =>
+      prev.includes(group) ? prev.filter((g) => g !== group) : [...prev, group]
+    );
+  }
+
+  function selectAllAudiences() {
+    setAudiences(['customers', 'suppliers', 'employees']);
+  }
+
+  function toggleRecipient(key: string) {
+    setExcludedKeys((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  }
+
+  function setVisibleSelection(includeVisible: boolean) {
+    setExcludedKeys((prev) => {
+      const next = { ...prev };
+      for (const r of filteredRecipients) {
+        if (includeVisible) {
+          delete next[r.key];
+        } else {
+          next[r.key] = true;
+        }
+      }
+      return next;
+    });
+  }
+
+  const trimmedMessage = message.trim();
+  const smsSegments =
+    trimmedMessage.length === 0
+      ? 0
+      : trimmedMessage.length <= 160
+        ? 1
+        : Math.ceil(trimmedMessage.length / 153);
+  const previewSampleName = poolAnalysis.selectedRecipients[0]?.name || 'Kwame Boateng';
+  const previewRendered = trimmedMessage
+    .replace(/\{name\}/gi, previewSampleName)
+    .replace(/\{firstName\}/gi, previewSampleName.split(/\s+/)[0] || previewSampleName);
+
+  async function executeBulkSend() {
+    if (!targetBusiness || !isCeo) return;
+    setSendingBulk(true);
+    try {
+      const hasExclusions = poolAnalysis.validRecipients.some((r) => excludedKeys[r.key]);
+      const res = await api.sendBulkSms(targetBusiness.id, {
+        audiences,
+        scope,
+        includeBlacklistedCustomers,
+        employeeStatuses: activeEmployeesOnly ? 'active_only' : 'all',
+        recipientKeys: hasExclusions
+          ? poolAnalysis.selectedRecipients.map((r) => r.key)
+          : undefined,
+        message: trimmedMessage,
+      });
+      await refreshWorkspace();
+      setConfirmOpen(false);
+      setMessage('');
+      setExcludedKeys({});
+      toast(res.detail);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSendingBulk(false);
+    }
+  }
 
   async function markReplied(id: string) {
     try {
@@ -9281,15 +9554,478 @@ export function CustomerMessagesPage() {
     }
   }
 
+  const campaigns = workspace?.bulkSmsCampaigns || [];
+
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Customer Messages</h1>
-        <p className="text-sm text-muted-foreground">
-          Enquiries submitted from the public Contact page.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Message Center</h1>
+          <p className="text-sm text-muted-foreground">
+            {isCeo
+              ? 'Send bulk SMS broadcasts to Customers, Suppliers, and Employees, or review website customer enquiries.'
+              : 'Customer enquiries submitted from the public Contact page.'}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1 text-xs">
+          {isCeo && (
+            <button
+              type="button"
+              onClick={() => setTab('broadcast')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                tab === 'broadcast'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Send className="size-3.5" />
+              Bulk SMS Broadcast
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setTab('inquiries')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+              tab === 'inquiries'
+                ? 'bg-primary text-primary-foreground'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <MessageSquare className="size-3.5" />
+            Website Enquiries{newInquiryCount > 0 ? ` (${newInquiryCount} new)` : ''}
+          </button>
+        </div>
       </div>
-      {inquiries.length === 0 ? (
+
+      {tab === 'broadcast' && isCeo ? (
+        <div className="space-y-5">
+          {/* Gateway Readiness Banner */}
+          {!smsReady ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span>
+                  SMS Gateway is not active for <strong>{targetBusiness?.name || 'this business'}</strong>. Add your Sender ID and API Key in Business → SMS Settings before sending bulk SMS.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(
+                    targetBusiness ? `/businesses/${targetBusiness.id}/settings` : '/businesses'
+                  )
+                }
+                className="font-semibold underline hover:opacity-80 cursor-pointer whitespace-nowrap"
+              >
+                Open SMS Settings
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 text-xs">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="size-4 text-emerald-600 shrink-0" />
+                <span>
+                  SMS Gateway Active for <strong>{targetBusiness?.name}</strong> · Provider:{' '}
+                  <strong className="uppercase">{smsCfg?.provider}</strong> · Sender ID:{' '}
+                  <strong className="font-mono">{smsCfg?.senderId}</strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(
+                    targetBusiness ? `/businesses/${targetBusiness.id}/settings` : '/businesses'
+                  )
+                }
+                className="font-medium text-primary hover:underline cursor-pointer"
+              >
+                Change SMS Settings
+              </button>
+            </div>
+          )}
+
+          <div className="grid gap-5 lg:grid-cols-12">
+            {/* Left Column: Audience Selection & Composer */}
+            <div className="space-y-4 lg:col-span-7">
+              <div className="rounded-xl border border-border bg-card p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                  <div>
+                    <h2 className="text-sm font-semibold">1. Select Recipients</h2>
+                    <p className="text-xs text-muted-foreground">
+                      Choose one, two, or all three contact groups. Duplicate phone numbers are merged automatically.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 rounded-md border border-border bg-muted/40 p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScope('active_business');
+                        setExcludedKeys({});
+                      }}
+                      className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                        scope === 'active_business'
+                          ? 'bg-background text-foreground shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {targetBusiness?.name || 'Current Business'}
+                    </button>
+                    {activeBusinesses.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScope('all_businesses');
+                          setExcludedKeys({});
+                        }}
+                        className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                          scope === 'all_businesses'
+                            ? 'bg-background text-foreground shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        All Businesses ({activeBusinesses.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3 Group Selector Cards */}
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {(
+                    [
+                      {
+                        key: 'customers' as const,
+                        label: 'Customers',
+                        icon: Users,
+                        stats: poolAnalysis.groupStats.customers,
+                      },
+                      {
+                        key: 'suppliers' as const,
+                        label: 'Suppliers',
+                        icon: Truck,
+                        stats: poolAnalysis.groupStats.suppliers,
+                      },
+                      {
+                        key: 'employees' as const,
+                        label: 'Employees',
+                        icon: ShieldCheck,
+                        stats: poolAnalysis.groupStats.employees,
+                      },
+                    ] as const
+                  ).map((g) => {
+                    const checked = audiences.includes(g.key);
+                    const Icon = g.icon;
+                    return (
+                      <button
+                        key={g.key}
+                        type="button"
+                        onClick={() => toggleAudience(g.key)}
+                        className={`flex flex-col items-start gap-2 rounded-lg border p-3.5 text-left transition-colors cursor-pointer ${
+                          checked
+                            ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                            : 'border-border bg-background hover:bg-muted/30'
+                        }`}
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                            <Icon className={`size-4 ${checked ? 'text-primary' : 'text-muted-foreground'}`} />
+                            {g.label}
+                          </span>
+                          <input
+                            type="checkbox"
+                            readOnly
+                            checked={checked}
+                            className="size-4 accent-primary pointer-events-none"
+                          />
+                        </div>
+                        <div className="text-[11px] text-muted-foreground tabular-nums">
+                          <strong className="text-foreground">{g.stats.valid}</strong> with phone · {g.stats.total} total
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-1">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={activeEmployeesOnly}
+                        onChange={(e) => {
+                          setActiveEmployeesOnly(e.target.checked);
+                          setExcludedKeys({});
+                        }}
+                        className="size-3.5 accent-primary"
+                      />
+                      <span>Active employees only</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={includeBlacklistedCustomers}
+                        onChange={(e) => {
+                          setIncludeBlacklistedCustomers(e.target.checked);
+                          setExcludedKeys({});
+                        }}
+                        className="size-3.5 accent-primary"
+                      />
+                      <span>Include blacklisted customers</span>
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={selectAllAudiences}
+                      className="font-medium text-primary hover:underline cursor-pointer"
+                    >
+                      Select all 3 groups
+                    </button>
+                    {audiences.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setAudiences([])}
+                        className="font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Composer */}
+              <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold">2. Compose Bulk Message</h2>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {BULK_SMS_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.label}
+                        type="button"
+                        onClick={() => setMessage(tpl.text)}
+                        className="rounded border border-border bg-muted/40 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-secondary cursor-pointer"
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setMessage((m) => `${m}${m && !m.endsWith(' ') ? ' ' : ''}{name}`)}
+                      className="rounded border border-primary/40 bg-primary/5 px-2 py-1 text-[11px] font-semibold text-primary hover:bg-primary/10 cursor-pointer"
+                    >
+                      + Insert {'{name}'}
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={5}
+                  maxLength={800}
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  placeholder="Type your SMS broadcast here... Use {name} to personalize each message with the customer, supplier, or employee name."
+                  className="w-full rounded-lg border border-input bg-background p-3 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-primary/30"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+                  <span>
+                    {trimmedMessage.length}/800 characters · {smsSegments} SMS segment{smsSegments === 1 ? '' : 's'} per recipient
+                  </span>
+                  <span>
+                    Total SMS credits approx:{' '}
+                    <strong className="text-foreground">
+                      {poolAnalysis.selectedRecipients.length * Math.max(1, smsSegments)}
+                    </strong>
+                  </span>
+                </div>
+
+                {trimmedMessage && (
+                  <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-1">
+                    <div className="font-semibold text-muted-foreground">
+                      Message Preview (sample for {previewSampleName})
+                    </div>
+                    <p className="font-mono text-[11px] text-foreground whitespace-pre-wrap break-words">
+                      {previewRendered}
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+                  <div className="text-xs text-muted-foreground tabular-nums">
+                    Ready to send to{' '}
+                    <strong className="text-foreground">{poolAnalysis.selectedRecipients.length}</strong>{' '}
+                    recipient{poolAnalysis.selectedRecipients.length === 1 ? '' : 's'}
+                    {poolAnalysis.missingPhone > 0 && ` · ${poolAnalysis.missingPhone} missing phone`}
+                    {poolAnalysis.duplicates > 0 && ` · ${poolAnalysis.duplicates} duplicate merged`}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={
+                      sendingBulk ||
+                      !smsReady ||
+                      audiences.length === 0 ||
+                      poolAnalysis.selectedRecipients.length === 0 ||
+                      !trimmedMessage
+                    }
+                    onClick={() => setConfirmOpen(true)}
+                    className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Send className="size-3.5" />
+                    {sendingBulk
+                      ? 'Sending Bulk SMS...'
+                      : `Send Bulk SMS (${poolAnalysis.selectedRecipients.length})`}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Column: Recipient Verification List */}
+            <div className="rounded-xl border border-border bg-card p-4 flex flex-col gap-3 lg:col-span-5 max-h-[600px]">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold">Recipient List</h2>
+                  <p className="text-[11px] text-muted-foreground tabular-nums">
+                    {poolAnalysis.selectedRecipients.length} of {poolAnalysis.validRecipients.length} selected
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleSelection(true)}
+                    className="font-medium text-primary hover:underline cursor-pointer"
+                  >
+                    Select all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleSelection(false)}
+                    className="font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    Unselect all
+                  </button>
+                </div>
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  value={recipientSearch}
+                  onChange={(e) => setRecipientSearch(e.target.value)}
+                  placeholder="Filter recipients by name or phone..."
+                  className="h-9 w-full rounded-md border border-input bg-background pl-8 pr-3 text-xs"
+                />
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-border rounded-lg border border-border">
+                {filteredRecipients.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground">
+                    {audiences.length === 0
+                      ? 'Select Customers, Suppliers, or Employees to load recipients.'
+                      : 'No matching recipients with valid phone numbers.'}
+                  </div>
+                ) : (
+                  filteredRecipients.map((r) => {
+                    const checked = !excludedKeys[r.key];
+                    return (
+                      <label
+                        key={r.key}
+                        className="flex items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-muted/30 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleRecipient(r.key)}
+                            className="size-3.5 shrink-0 accent-primary"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-medium text-foreground truncate">{r.name}</div>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              {r.subtitle}
+                              {scope === 'all_businesses' && r.businessName ? ` · ${r.businessName}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {r.rawPhone}
+                        </span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Recent Bulk SMS Campaigns */}
+          <div className="rounded-xl border border-border bg-card overflow-hidden">
+            <div className="border-b border-border px-4 py-3 flex items-center justify-between">
+              <h2 className="text-sm font-semibold">Recent Bulk SMS Broadcasts</h2>
+              <span className="text-xs text-muted-foreground tabular-nums">{campaigns.length} sent</span>
+            </div>
+            {campaigns.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground">
+                No bulk SMS broadcasts sent yet. Sent campaigns appear here with delivery counts.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-border bg-muted/40 text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                      <th className="px-4 py-2.5">Date</th>
+                      <th className="px-4 py-2.5">Audiences</th>
+                      <th className="px-4 py-2.5">Sender ID</th>
+                      <th className="px-4 py-2.5">Message</th>
+                      <th className="px-4 py-2.5 text-right">Delivered</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {campaigns.slice(0, 20).map((c) => (
+                      <tr key={c.id} className="hover:bg-muted/20">
+                        <td className="px-4 py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
+                          {formatDateTime(c.createdAt)}
+                        </td>
+                        <td className="px-4 py-2.5 capitalize whitespace-nowrap">
+                          <span className="font-medium text-foreground">{c.audiences.join(', ')}</span>
+                          <span className="block text-[11px] text-muted-foreground">
+                            {c.scope === 'all_businesses' ? 'All businesses' : bizNameMap.get(c.businessId) || 'Business'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono whitespace-nowrap">{c.senderId}</td>
+                        <td className="px-4 py-2.5 max-w-md">
+                          <p className="line-clamp-2 text-muted-foreground">{c.message}</p>
+                        </td>
+                        <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">
+                          <span className="font-semibold text-foreground">
+                            {c.sentCount}/{c.totalTargets}
+                          </span>
+                          {c.failedCount > 0 && (
+                            <span className="block text-[11px] text-destructive">
+                              {c.failedCount} failed
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <ConfirmDialog
+            open={confirmOpen}
+            title={`Send Bulk SMS to ${poolAnalysis.selectedRecipients.length} recipient(s)?`}
+            message={`Sending via ${targetBusiness?.name} (${smsCfg?.senderId || 'GGAP'}): ${poolAnalysis.selectedByGroup.customers} customer(s), ${poolAnalysis.selectedByGroup.suppliers} supplier(s), and ${poolAnalysis.selectedByGroup.employees} employee(s). Duplicate phone numbers and contacts missing valid phones are excluded automatically.`}
+            confirmLabel="Send Bulk SMS Now"
+            busy={sendingBulk}
+            onConfirm={() => void executeBulkSend()}
+            onCancel={() => !sendingBulk && setConfirmOpen(false)}
+          />
+        </div>
+      ) : inquiries.length === 0 ? (
         <div className="rounded-xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">
           <MessageSquare className="mx-auto mb-2 size-8 opacity-40" />
           No public enquiries yet. Submissions from the Contact page appear here immediately.
