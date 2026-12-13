@@ -27,6 +27,7 @@ import type {
   PrintJobStatus,
   PurchaseOrder,
   StockItem,
+  Supplier,
   SupplierPayment,
 } from '../types/ggap';
 import { BlacklistInlineWarning, BlacklistedCustomerModal } from './BlacklistedCustomerAlert';
@@ -1403,11 +1404,35 @@ export function PurchaseOrdersPage() {
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const orders = (workspace?.purchaseOrders || []).filter((p) => p.businessId === bizId);
+  const suppliers = useMemo(
+    () =>
+      (workspace?.suppliers || [])
+        .filter((s) => s.businessId === bizId)
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [workspace?.suppliers, bizId]
+  );
+  const supplierCategories = useMemo(() => {
+    const defaults = ['Supplies', 'Paper & Ink', 'Printing Materials', 'Packaging', 'Hardware', 'Equipment', 'Other'];
+    const set = new Set(defaults);
+    suppliers.forEach((s) => {
+      if (s.category?.trim()) set.add(s.category.trim());
+    });
+    return Array.from(set).sort();
+  }, [suppliers]);
   const moneyAccounts = (workspace?.moneyAccounts || []).filter((m) => m.businessId === bizId);
 
+  const [selectedSupplierId, setSelectedSupplierId] = useState('');
+  const [saveToSupplierList, setSaveToSupplierList] = useState(true);
   const [form, setForm] = useState({
     supplierName: '',
     supplierPhone: '',
+    supplierContactPerson: '',
+    supplierCategory: 'Supplies',
+    supplierMomoNumber: '',
+    supplierMomoNetwork: 'MTN MoMo',
+    supplierEmail: '',
+    supplierAddress: '',
     itemsSummary: '',
     totalAmount: '',
     paymentMethod: 'cash' as 'cash' | 'mobile_money' | 'bank_transfer',
@@ -1416,32 +1441,105 @@ export function PurchaseOrdersPage() {
   const [deletePo, setDeletePo] = useState<PurchaseOrder | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const selectedSupplier: Supplier | undefined = useMemo(
+    () => (selectedSupplierId ? suppliers.find((s) => s.id === selectedSupplierId) : undefined),
+    [suppliers, selectedSupplierId]
+  );
+
+  const matchedSuppliers = useMemo(() => {
+    if (selectedSupplierId) return [];
+    const q = form.supplierName.trim().toLowerCase();
+    if (!q) return [];
+    return suppliers
+      .filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          (s.phone || '').toLowerCase().includes(q) ||
+          (s.contactPerson || '').toLowerCase().includes(q)
+      )
+      .slice(0, 5);
+  }, [suppliers, form.supplierName, selectedSupplierId]);
+
   const totalSpent = orders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+
+  function selectRegisteredSupplier(sup: Supplier) {
+    setSelectedSupplierId(sup.id);
+    setForm((prev) => ({
+      ...prev,
+      supplierName: sup.name,
+      supplierPhone: sup.phone || sup.momoNumber || '',
+      supplierContactPerson: sup.contactPerson || '',
+      supplierCategory: sup.category || 'Supplies',
+      supplierMomoNumber: sup.momoNumber || sup.phone || '',
+      supplierMomoNetwork: sup.momoNetwork || 'MTN MoMo',
+      supplierEmail: sup.email || '',
+      supplierAddress: sup.address || '',
+    }));
+  }
+
+  function clearSelectedSupplier() {
+    setSelectedSupplierId('');
+    setForm((prev) => ({
+      ...prev,
+      supplierName: '',
+      supplierPhone: '',
+      supplierContactPerson: '',
+      supplierCategory: 'Supplies',
+      supplierMomoNumber: '',
+      supplierMomoNetwork: 'MTN MoMo',
+      supplierEmail: '',
+      supplierAddress: '',
+    }));
+  }
 
   async function createPo(e: React.FormEvent) {
     e.preventDefault();
+    const cleanName = form.supplierName.trim();
+    if (!selectedSupplierId && !cleanName) {
+      toast('Select a supplier from the list or type a supplier name.', 'error');
+      return;
+    }
     setBusy(true);
     try {
-      await api.createPurchaseOrder({
+      const created = await api.createPurchaseOrder({
         businessId: bizId,
-        supplierName: form.supplierName,
-        supplierPhone: form.supplierPhone,
-        isUnknownSupplier: true,
+        supplierId: selectedSupplierId || undefined,
+        supplierName: cleanName,
+        supplierPhone: form.supplierPhone.trim(),
+        saveToSupplierList: !selectedSupplierId && saveToSupplierList,
+        supplierContactPerson: form.supplierContactPerson.trim(),
+        supplierCategory: form.supplierCategory.trim() || 'Supplies',
+        supplierMomoNumber: (form.supplierMomoNumber || form.supplierPhone).trim(),
+        supplierMomoNetwork: form.supplierMomoNetwork,
+        supplierEmail: form.supplierEmail.trim(),
+        supplierAddress: form.supplierAddress.trim(),
+        isUnknownSupplier: !selectedSupplierId && !saveToSupplierList,
         itemsSummary: form.itemsSummary,
         totalAmount: Number(form.totalAmount || 0),
         paymentMethod: form.paymentMethod,
         moneyAccountId: form.moneyAccountId || moneyAccounts[0]?.id || '',
       });
+      setSelectedSupplierId('');
       setForm({
         supplierName: '',
         supplierPhone: '',
+        supplierContactPerson: '',
+        supplierCategory: 'Supplies',
+        supplierMomoNumber: '',
+        supplierMomoNetwork: 'MTN MoMo',
+        supplierEmail: '',
+        supplierAddress: '',
         itemsSummary: '',
         totalAmount: '',
         paymentMethod: 'cash',
         moneyAccountId: '',
       });
       await refreshWorkspace();
-      toast('Walk-in purchase recorded and automatically logged as an Expense.');
+      if (!selectedSupplierId && saveToSupplierList && created.supplierId) {
+        toast(`Purchase order ${created.poNumber} recorded & "${created.supplierName}" added to Suppliers List.`);
+      } else {
+        toast(`Purchase order ${created.poNumber} recorded and automatically logged as an Expense.`);
+      }
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -1478,9 +1576,9 @@ export function PurchaseOrdersPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Purchase Orders (One-Off / Walk-In)</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Purchase Orders</h1>
           <p className="text-sm text-muted-foreground">
-            For purchases from unknown or one-off walk-in vendors. Every purchase is automatically recorded as an Expense and deducted from your selected account.
+            Select a supplier from your Suppliers List or type a new supplier&apos;s information straight in to save them and record the purchase. Every purchase auto-logs as an Expense.
           </p>
         </div>
         <button
@@ -1488,13 +1586,13 @@ export function PurchaseOrdersPage() {
           onClick={() => navigate('/sales/suppliers')}
           className="h-9 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
         >
-          Pay Registered Supplier →
+          Manage Suppliers ({suppliers.length}) →
         </button>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">
         <div className="rounded-xl border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">Walk-In Orders</div>
+          <div className="text-xs font-medium text-muted-foreground">Purchase Orders</div>
           <div className="mt-1 text-2xl font-semibold tabular-nums">{orders.length}</div>
         </div>
         <div className="rounded-xl border border-border bg-card p-4">
@@ -1509,21 +1607,199 @@ export function PurchaseOrdersPage() {
         </div>
       </div>
 
-      <form onSubmit={createPo} className="rounded-xl border border-border bg-card p-5 space-y-3">
-        <div className="text-sm font-semibold">Record one-off / unknown supplier purchase</div>
-        <div className="grid gap-3 sm:grid-cols-3">
+      <form onSubmit={createPo} className="rounded-xl border border-border bg-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-semibold">Create Purchase Order</div>
+          <span className="text-xs text-muted-foreground">
+            Pick an existing supplier or type a new supplier&apos;s details straight below
+          </span>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Select from Suppliers List ({suppliers.length})
+            </label>
+            <select
+              value={selectedSupplierId}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (!val) {
+                  clearSelectedSupplier();
+                } else {
+                  const found = suppliers.find((s) => s.id === val);
+                  if (found) selectRegisteredSupplier(found);
+                }
+              }}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="">-- Type / Add New Supplier Straight Below --</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                  {s.phone ? ` (${s.phone})` : ''}
+                  {s.category ? ` · ${s.category}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              {selectedSupplier ? 'Selected Supplier' : 'Or Type Supplier Name *'}
+            </label>
+            <div className="relative">
+              <input
+                required
+                placeholder="Type supplier or shop name *"
+                value={form.supplierName}
+                readOnly={Boolean(selectedSupplier)}
+                onChange={(e) => {
+                  if (selectedSupplierId) setSelectedSupplierId('');
+                  setForm({ ...form, supplierName: e.target.value });
+                }}
+                className={`h-10 w-full rounded-md border border-input px-3 text-sm ${
+                  selectedSupplier ? 'bg-muted/40 font-medium' : 'bg-background'
+                }`}
+              />
+              {matchedSuppliers.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-muted-foreground">Existing match:</span>
+                  {matchedSuppliers.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => selectRegisteredSupplier(m)}
+                      className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10 cursor-pointer"
+                    >
+                      <UserCheck className="size-3" />
+                      {m.name}
+                      {m.phone ? ` (${m.phone})` : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {selectedSupplier ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                <UserCheck className="size-3.5" />
+                From Suppliers List: {selectedSupplier.name}
+              </span>
+              {(selectedSupplier.phone || selectedSupplier.momoNumber) && (
+                <span className="font-mono text-muted-foreground">
+                  {selectedSupplier.phone || selectedSupplier.momoNumber}
+                </span>
+              )}
+              {selectedSupplier.contactPerson && (
+                <span className="text-muted-foreground">Contact: {selectedSupplier.contactPerson}</span>
+              )}
+              {selectedSupplier.category && (
+                <span className="text-muted-foreground">Category: {selectedSupplier.category}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={clearSelectedSupplier}
+              className="text-xs font-medium text-primary hover:underline cursor-pointer"
+            >
+              Switch / Enter New Supplier
+            </button>
+          </div>
+        ) : (
+          <div className="rounded-lg border border-border bg-muted/20 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={saveToSupplierList}
+                  onChange={(e) => setSaveToSupplierList(e.target.checked)}
+                  className="size-4 rounded border-input accent-primary"
+                />
+                <span>Add this supplier straight to Suppliers List when creating order</span>
+              </label>
+              <span className="text-[11px] text-muted-foreground">
+                {saveToSupplierList
+                  ? 'Supplier will be saved to your Suppliers List for future POs & payments'
+                  : 'One-off walk-in purchase (will not be added to Suppliers List)'}
+              </span>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <input
+                placeholder="Supplier phone (e.g. 024...)"
+                value={form.supplierPhone}
+                onChange={(e) => setForm({ ...form, supplierPhone: e.target.value })}
+                className="h-9 rounded-md border border-input bg-background px-3 text-sm font-mono"
+              />
+              {saveToSupplierList && (
+                <>
+                  <input
+                    placeholder="Contact person (optional)"
+                    value={form.supplierContactPerson}
+                    onChange={(e) => setForm({ ...form, supplierContactPerson: e.target.value })}
+                    className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                  />
+                  <div>
+                    <input
+                      list="po-supplier-categories"
+                      placeholder="Category (e.g. Paper & Ink)"
+                      value={form.supplierCategory}
+                      onChange={(e) => setForm({ ...form, supplierCategory: e.target.value })}
+                      className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                    />
+                    <datalist id="po-supplier-categories">
+                      {supplierCategories.map((cat) => (
+                        <option key={cat} value={cat} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <input
+                    placeholder="MoMo number (defaults to phone)"
+                    value={form.supplierMomoNumber}
+                    onChange={(e) => setForm({ ...form, supplierMomoNumber: e.target.value })}
+                    className="h-9 rounded-md border border-input bg-background px-3 text-sm font-mono"
+                  />
+                  <select
+                    value={form.supplierMomoNetwork}
+                    onChange={(e) => setForm({ ...form, supplierMomoNetwork: e.target.value })}
+                    className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    <option value="MTN MoMo">MTN MoMo</option>
+                    <option value="Telecel Cash">Telecel Cash</option>
+                    <option value="AT Money">AT Money</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                  </select>
+                  <input
+                    type="email"
+                    placeholder="Supplier email (optional)"
+                    value={form.supplierEmail}
+                    onChange={(e) => setForm({ ...form, supplierEmail: e.target.value })}
+                    className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                  />
+                  <input
+                    placeholder="Supplier address / location (optional)"
+                    value={form.supplierAddress}
+                    onChange={(e) => setForm({ ...form, supplierAddress: e.target.value })}
+                    className="h-9 rounded-md border border-input bg-background px-3 text-sm sm:col-span-3"
+                  />
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-4">
           <input
             required
-            placeholder="Walk-in vendor / shop name *"
-            value={form.supplierName}
-            onChange={(e) => setForm({ ...form, supplierName: e.target.value })}
-            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-          />
-          <input
-            placeholder="Vendor phone (optional)"
-            value={form.supplierPhone}
-            onChange={(e) => setForm({ ...form, supplierPhone: e.target.value })}
-            className="h-10 rounded-md border border-input bg-background px-3 text-sm font-mono"
+            placeholder="Items / materials bought *"
+            value={form.itemsSummary}
+            onChange={(e) => setForm({ ...form, itemsSummary: e.target.value })}
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
           />
           <input
             required
@@ -1534,13 +1810,6 @@ export function PurchaseOrdersPage() {
             value={form.totalAmount}
             onChange={(e) => setForm({ ...form, totalAmount: e.target.value })}
             className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
-          />
-          <input
-            required
-            placeholder="Items / materials bought *"
-            value={form.itemsSummary}
-            onChange={(e) => setForm({ ...form, itemsSummary: e.target.value })}
-            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
           />
           <select
             value={form.paymentMethod}
@@ -1556,28 +1825,35 @@ export function PurchaseOrdersPage() {
             <option value="mobile_money">Paid by Mobile Money</option>
             <option value="bank_transfer">Paid by Bank Transfer</option>
           </select>
-          <select
-            value={form.moneyAccountId || moneyAccounts[0]?.id || ''}
-            onChange={(e) => setForm({ ...form, moneyAccountId: e.target.value })}
-            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-          >
-            {moneyAccounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                Deduct: {a.name} ({formatMoney(a.balance, currency)})
-              </option>
-            ))}
-          </select>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <span className="text-xs text-muted-foreground">
-            Automatically creates a matching Expense entry and updates the chosen account balance.
-          </span>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              value={form.moneyAccountId || moneyAccounts[0]?.id || ''}
+              onChange={(e) => setForm({ ...form, moneyAccountId: e.target.value })}
+              className="h-9 rounded-md border border-input bg-background px-3 text-xs"
+            >
+              {moneyAccounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  Deduct: {a.name} ({formatMoney(a.balance, currency)})
+                </option>
+              ))}
+            </select>
+            <span className="text-xs text-muted-foreground">
+              Auto-creates a matching Expense entry and updates the chosen account balance.
+            </span>
+          </div>
           <button
             type="submit"
             disabled={busy}
             className="h-9 rounded-md bg-primary px-5 text-xs font-medium text-primary-foreground cursor-pointer"
           >
-            {busy ? 'Recording...' : 'Record PO & Log Expense'}
+            {busy
+              ? 'Recording...'
+              : !selectedSupplierId && saveToSupplierList
+                ? 'Save Supplier & Record PO'
+                : 'Record PO & Log Expense'}
           </button>
         </div>
       </form>
@@ -1585,8 +1861,8 @@ export function PurchaseOrdersPage() {
       {orders.length === 0 ? (
         <EmptyState
           icon={ShoppingCart}
-          title="No walk-in purchase orders yet"
-          description="Use the form above for one-off purchases from unknown vendors. For regular suppliers, use the Suppliers page."
+          title="No purchase orders yet"
+          description="Select a supplier from your list or type a new supplier's details above to create your first purchase order."
         />
       ) : (
         <div className="rounded-xl border border-border bg-card overflow-x-auto">
@@ -1594,7 +1870,7 @@ export function PurchaseOrdersPage() {
             <thead className="bg-muted/50 text-xs text-muted-foreground">
               <tr>
                 <th className="px-4 py-3 text-left font-medium">PO #</th>
-                <th className="px-4 py-3 text-left font-medium">Vendor</th>
+                <th className="px-4 py-3 text-left font-medium">Supplier</th>
                 <th className="px-4 py-3 text-left font-medium">Items</th>
                 <th className="px-4 py-3 text-left font-medium">Date</th>
                 <th className="px-4 py-3 text-left font-medium">Expense Sync</th>
@@ -1613,7 +1889,14 @@ export function PurchaseOrdersPage() {
                     {po.poNumber}
                   </td>
                   <td className="px-4 py-3">
-                    <div className="font-medium">{po.supplierName}</div>
+                    <div className="font-medium flex items-center gap-1.5">
+                      <span>{po.supplierName}</span>
+                      {(po.supplierId || po.isUnknownSupplier === false) && (
+                        <span className="text-[10px] font-medium text-emerald-700 bg-emerald-500/10 px-1.5 py-0.5 rounded">
+                          Supplier List
+                        </span>
+                      )}
+                    </div>
                     {po.supplierPhone && (
                       <div className="text-[11px] font-mono text-muted-foreground">{po.supplierPhone}</div>
                     )}
@@ -1718,11 +2001,11 @@ export function PurchaseOrderDetailPage({ poId }: { poId: string }) {
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-primary">
-              Walk-In Purchase Order
+              {po.supplierId || po.isUnknownSupplier === false ? 'Supplier Purchase Order' : 'Walk-In Purchase Order'}
             </p>
             <h1 className="text-2xl font-semibold font-mono">{po.poNumber}</h1>
             <p className="text-sm text-muted-foreground">
-              Vendor: {po.supplierName}
+              Supplier: {po.supplierName}
               {po.supplierPhone ? ` · ${po.supplierPhone}` : ''}
             </p>
           </div>

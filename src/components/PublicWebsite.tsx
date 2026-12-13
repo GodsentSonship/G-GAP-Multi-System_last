@@ -53,6 +53,8 @@ import {
   SHEET_INPUT_CLASS,
   SafeRichTextBlock,
   SectionedQuestionsRenderer,
+  buildVisibleQuestionSnapshot,
+  evaluateVisibleQuestions,
 } from './PublicApplicationForms';
 
 const HERO_IMAGE = WEBSITE_PRESET_IMAGES.heroOffice;
@@ -1728,13 +1730,19 @@ export function ApprenticeshipPage() {
       return;
     }
 
-    const questionSnapshot = appSections.flatMap((sec) =>
-      sec.questions.map((q) => ({
-        section: sec.heading,
-        prompt: q.prompt,
-        answer: (answers[q.id] || '').trim(),
-      }))
-    );
+    const { skippedQuestionIds, missingRequired } = evaluateVisibleQuestions(appSections, answers);
+    if (missingRequired.length > 0) {
+      toast(`Please answer required question: "${missingRequired[0].question.prompt}"`, 'error');
+      return;
+    }
+
+    const visibleAnswers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(answers)) {
+      if (!skippedQuestionIds.has(k) && v.trim()) {
+        visibleAnswers[k] = v.trim();
+      }
+    }
+    const questionSnapshot = buildVisibleQuestionSnapshot(appSections, answers);
 
     setSubmitting(true);
     try {
@@ -1748,7 +1756,7 @@ export function ApprenticeshipPage() {
         deliveryChoice: form.deliveryChoice,
         passportPhotoUrl,
         documentFileName: documentFileName || undefined,
-        answers,
+        answers: visibleAnswers,
         questionSnapshot,
         ...(unlockedVoucher
           ? {

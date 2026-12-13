@@ -191,7 +191,8 @@ const QUESTION_TYPES: { value: CustomFormQuestion['fieldType']; label: string }[
   { value: 'text', label: 'Short text' },
   { value: 'textarea', label: 'Long answer' },
   { value: 'yes_no', label: 'Yes / No' },
-  { value: 'select', label: 'Dropdown options' },
+  { value: 'select', label: 'Dropdown options (single choice)' },
+  { value: 'multi_select', label: 'Multiple choice (choose many)' },
   { value: 'number', label: 'Number' },
 ];
 

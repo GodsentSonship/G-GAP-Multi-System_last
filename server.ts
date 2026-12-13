@@ -2170,7 +2170,10 @@ async function startServer() {
     for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, 120)) {
       const key = String(k).slice(0, 120).trim();
       if (!key) continue;
-      out[key] = String(v ?? '').slice(0, 2000).trim();
+      const normalizedVal = Array.isArray(v)
+        ? v.map((item) => String(item ?? '').trim()).filter(Boolean).join(', ')
+        : String(v ?? '');
+      out[key] = normalizedVal.slice(0, 2000).trim();
     }
     return Object.keys(out).length > 0 ? out : undefined;
   }
@@ -10813,12 +10816,73 @@ async function startServer() {
     res.json({ closing: existing });
   });
 
-  // Purchase Orders (one-off / walk-in / unknown suppliers — auto-records as Expense)
+  // Purchase Orders (registered suppliers or one-off / walk-in vendors — auto-records as Expense)
   app.post('/api/workspace/purchase-orders', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
     const totalAmount = Math.round(Math.max(0, Number(req.body.totalAmount || 0)) * 100) / 100;
-    const supplierName = String(req.body.supplierName || 'Walk-in / One-off Supplier').trim();
+    const requestedSupplierId = String(req.body.supplierId || '').trim();
+    const saveToSupplierList = Boolean(req.body.saveToSupplierList);
+    let supplierName = String(req.body.supplierName || '').trim();
+    let supplierPhone = String(req.body.supplierPhone || '').trim();
+    let resolvedSupplierId: string | undefined;
+    let createdSupplier: (typeof db.suppliers)[number] | undefined;
+
+    if (requestedSupplierId) {
+      const existingSup = db.suppliers.find(
+        (s) => s.id === requestedSupplierId && s.businessId === req.body.businessId
+      );
+      if (!existingSup) {
+        res.status(404).json({ error: 'Selected supplier was not found for this business.' });
+        return;
+      }
+      resolvedSupplierId = existingSup.id;
+      supplierName = existingSup.name;
+      if (!supplierPhone) {
+        supplierPhone = existingSup.phone || existingSup.momoNumber || '';
+      }
+    } else if (saveToSupplierList && supplierName) {
+      const normalized = supplierName.toLowerCase();
+      const existingByName = db.suppliers.find(
+        (s) => s.businessId === req.body.businessId && s.name.trim().toLowerCase() === normalized
+      );
+      if (existingByName) {
+        resolvedSupplierId = existingByName.id;
+        supplierName = existingByName.name;
+        if (!supplierPhone) {
+          supplierPhone = existingByName.phone || existingByName.momoNumber || '';
+        }
+      } else {
+        const momoNum = String(req.body.supplierMomoNumber || supplierPhone || '').trim();
+        createdSupplier = {
+          id: `sup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          businessId: req.body.businessId,
+          name: supplierName,
+          contactPerson: String(req.body.supplierContactPerson || '').trim(),
+          phone: supplierPhone || momoNum,
+          momoNumber: momoNum || supplierPhone,
+          momoNetwork: String(req.body.supplierMomoNetwork || 'MTN MoMo').trim(),
+          paymentAccountName: String(req.body.supplierPaymentAccountName || supplierName).trim(),
+          email: String(req.body.supplierEmail || '').trim(),
+          address: String(req.body.supplierAddress || '').trim(),
+          category: String(req.body.supplierCategory || 'Supplies').trim(),
+        };
+        db.suppliers.unshift(createdSupplier);
+        resolvedSupplierId = createdSupplier.id;
+        appendAudit(
+          db,
+          req.authUser!,
+          'added supplier',
+          createdSupplier.name,
+          `${createdSupplier.category} (via Purchase Order)`
+        );
+      }
+    }
+
+    if (!supplierName) {
+      supplierName = 'Walk-in / One-off Supplier';
+    }
+
     const itemsSummary = String(req.body.itemsSummary || '').trim();
     const orderDate = String(req.body.orderDate || new Date().toISOString().slice(0, 10));
     const paymentMethod = (['cash', 'mobile_money', 'bank_transfer'].includes(req.body.paymentMethod)
@@ -10861,13 +10925,15 @@ async function startServer() {
       });
     }
 
+    const isUnknownSupplier = resolvedSupplierId ? false : req.body.isUnknownSupplier !== false;
     const po = {
       id: poId,
       businessId: req.body.businessId,
       poNumber,
+      supplierId: resolvedSupplierId,
       supplierName,
-      supplierPhone: String(req.body.supplierPhone || '').trim(),
-      isUnknownSupplier: req.body.isUnknownSupplier !== false,
+      supplierPhone,
+      isUnknownSupplier,
       orderDate,
       itemsSummary,
       totalAmount,
@@ -10885,6 +10951,7 @@ async function startServer() {
       `${po.supplierName} — GHS ${totalAmount.toFixed(2)}${expenseId ? ' (Expense auto-recorded)' : ''}`
     );
     saveDb(db);
+    broadcastWorkspaceEvent(db, req.body.businessId, 'workspace:updated', { reason: 'purchase_order' });
     res.status(201).json(po);
   });
 
@@ -14084,7 +14151,7 @@ async function startServer() {
       return;
     }
     const scope = b.scope === 'apprenticeship' ? 'apprenticeship' : 'recruitment';
-    const types = ['text', 'textarea', 'yes_no', 'select', 'number'] as const;
+    const types = ['text', 'textarea', 'yes_no', 'select', 'multi_select', 'number'] as const;
     const fieldType = types.includes(b.fieldType as (typeof types)[number])
       ? (b.fieldType as (typeof types)[number])
       : 'text';
@@ -14162,10 +14229,12 @@ async function startServer() {
       'number',
       'yes_no',
       'select',
+      'multi_select',
       'email',
       'phone',
       'file',
     ];
+    const validMatchTypes = ['equals', 'includes', 'not_equals'] as const;
     const sections: FormQuestionSection[] = b.sections.slice(0, 30).map((secRaw, sIdx) => {
       const s = (secRaw || {}) as Record<string, unknown>;
       const qs = Array.isArray(s.questions) ? s.questions : [];
@@ -14181,12 +14250,32 @@ async function startServer() {
           const options = Array.isArray(q.options)
             ? q.options.map((o) => String(o).trim()).filter(Boolean)
             : undefined;
+          const skipRules = Array.isArray(q.skipRules)
+            ? q.skipRules
+                .slice(0, 20)
+                .map((rRaw, rIdx) => {
+                  const r = (rRaw || {}) as Record<string, unknown>;
+                  const whenAnswer = String(r.whenAnswer || '').slice(0, 200).trim();
+                  const jumpToTarget = String(r.jumpToTarget || '').slice(0, 140).trim();
+                  const matchType = validMatchTypes.includes(r.matchType as (typeof validMatchTypes)[number])
+                    ? (r.matchType as 'equals' | 'includes' | 'not_equals')
+                    : 'equals';
+                  return {
+                    id: String(r.id || `rule-${Date.now()}-${sIdx}-${qIdx}-${rIdx}`),
+                    whenAnswer,
+                    matchType,
+                    jumpToTarget,
+                  };
+                })
+                .filter((r) => r.whenAnswer && r.jumpToTarget)
+            : undefined;
           return {
             id: String(q.id || `${scope}-q-${Date.now()}-${sIdx}-${qIdx}`),
             prompt: String(q.prompt || `Question ${qIdx + 1}`).trim(),
             answerType,
             required: Boolean(q.required),
             ...(options && options.length > 0 ? { options } : {}),
+            ...(skipRules && skipRules.length > 0 ? { skipRules } : {}),
           };
         }),
       };

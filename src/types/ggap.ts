@@ -495,6 +495,7 @@ export interface PurchaseOrder {
   id: string;
   businessId: string;
   poNumber: string;
+  supplierId?: string;
   supplierName: string;
   supplierPhone?: string;
   isUnknownSupplier?: boolean;
@@ -995,9 +996,17 @@ export type FormAnswerType =
   | 'number'
   | 'yes_no'
   | 'select'
+  | 'multi_select'
   | 'email'
   | 'phone'
   | 'file';
+
+export interface FormSkipRule {
+  id: string;
+  whenAnswer: string;
+  matchType?: 'equals' | 'includes' | 'not_equals';
+  jumpToTarget: string; // 'q:<questionId>' | 'sec:<sectionId>' | 'end'
+}
 
 export interface FormQuestionItem {
   id: string;
@@ -1005,6 +1014,7 @@ export interface FormQuestionItem {
   answerType: FormAnswerType;
   required: boolean;
   options?: string[];
+  skipRules?: FormSkipRule[];
 }
 
 export interface FormQuestionSection {

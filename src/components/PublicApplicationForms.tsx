@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Building2, Camera, FileText, Printer, Trash2, Upload } from 'lucide-react';
-import type { Business, FormQuestionSection } from '../types/ggap';
+import { Building2, Camera, Check, FileText, GitBranch, Printer, Trash2, Upload } from 'lucide-react';
+import type { Business, FormQuestionItem, FormQuestionSection } from '../types/ggap';
 
 // ============================================================================
 // SAFE RICH-TEXT RENDERER (Allowlist DOMParser -> React nodes, zero raw HTML)
@@ -489,6 +489,144 @@ export function PublicFormSectionCard({
   );
 }
 
+export function parseMultiSelectAnswer(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function evaluateVisibleQuestions(
+  sections: FormQuestionSection[],
+  answers: Record<string, string>
+): {
+  skippedQuestionIds: Set<string>;
+  visibleSections: FormQuestionSection[];
+  triggeredSkips: Record<string, number>;
+  missingRequired: { section: string; question: FormQuestionItem }[];
+} {
+  const flat: { secIdx: number; section: FormQuestionSection; question: FormQuestionItem; flatIdx: number }[] = [];
+  const questionFlatIdx = new Map<string, number>();
+
+  sections.forEach((sec, secIdx) => {
+    sec.questions.forEach((q) => {
+      const flatIdx = flat.length;
+      questionFlatIdx.set(q.id, flatIdx);
+      flat.push({ secIdx, section: sec, question: q, flatIdx });
+    });
+  });
+
+  const skippedQuestionIds = new Set<string>();
+  const triggeredSkips: Record<string, number> = {};
+
+  for (let i = 0; i < flat.length; i++) {
+    const { question } = flat[i];
+    if (skippedQuestionIds.has(question.id)) continue;
+
+    const rules = question.skipRules || [];
+    if (rules.length === 0) continue;
+
+    const rawAns = (answers[question.id] || '').trim();
+    if (!rawAns) continue;
+
+    const normAns = rawAns.toLowerCase();
+    const selectedParts = parseMultiSelectAnswer(rawAns).map((s) => s.toLowerCase());
+
+    for (const rule of rules) {
+      const targetVal = (rule.whenAnswer || '').trim().toLowerCase();
+      if (!targetVal || !rule.jumpToTarget) continue;
+
+      const mode = rule.matchType || 'equals';
+      let matched = false;
+      if (question.answerType === 'multi_select') {
+        if (mode === 'not_equals') {
+          matched = selectedParts.length > 0 && !selectedParts.includes(targetVal);
+        } else {
+          matched = selectedParts.includes(targetVal);
+        }
+      } else if (mode === 'includes') {
+        matched = normAns.includes(targetVal);
+      } else if (mode === 'not_equals') {
+        matched = normAns !== '' && normAns !== targetVal;
+      } else {
+        matched = normAns === targetVal;
+      }
+
+      if (!matched) continue;
+
+      let targetFlatIdx: number | undefined;
+      if (rule.jumpToTarget === 'end') {
+        targetFlatIdx = flat.length;
+      } else if (rule.jumpToTarget.startsWith('sec:')) {
+        const secId = rule.jumpToTarget.slice(4);
+        const targetSecIdx = sections.findIndex((s) => s.id === secId);
+        const firstInSec = flat.find((f) => f.section.id === secId && f.flatIdx > i);
+        if (firstInSec) {
+          targetFlatIdx = firstInSec.flatIdx;
+        } else if (targetSecIdx !== -1) {
+          const nextAfterSec = flat.find((f) => f.secIdx > targetSecIdx && f.flatIdx > i);
+          targetFlatIdx = nextAfterSec ? nextAfterSec.flatIdx : flat.length;
+        }
+      } else if (rule.jumpToTarget.startsWith('q:')) {
+        const qId = rule.jumpToTarget.slice(2);
+        const foundIdx = questionFlatIdx.get(qId);
+        if (foundIdx !== undefined && foundIdx > i) {
+          targetFlatIdx = foundIdx;
+        }
+      }
+
+      if (targetFlatIdx !== undefined && targetFlatIdx > i + 1) {
+        let count = 0;
+        for (let j = i + 1; j < targetFlatIdx; j++) {
+          if (!skippedQuestionIds.has(flat[j].question.id)) {
+            skippedQuestionIds.add(flat[j].question.id);
+            count += 1;
+          }
+        }
+        if (count > 0) {
+          triggeredSkips[question.id] = count;
+        }
+      }
+      break;
+    }
+  }
+
+  const visibleSections = sections
+    .map((sec) => ({
+      ...sec,
+      questions: sec.questions.filter((q) => !skippedQuestionIds.has(q.id)),
+    }))
+    .filter((sec) => sec.questions.length > 0);
+
+  const missingRequired: { section: string; question: FormQuestionItem }[] = [];
+  for (const sec of visibleSections) {
+    for (const q of sec.questions) {
+      if (!q.required) continue;
+      const ans = (answers[q.id] || '').trim();
+      if (!ans) {
+        missingRequired.push({ section: sec.heading, question: q });
+      }
+    }
+  }
+
+  return { skippedQuestionIds, visibleSections, triggeredSkips, missingRequired };
+}
+
+export function buildVisibleQuestionSnapshot(
+  sections: FormQuestionSection[],
+  answers: Record<string, string>
+): { section: string; prompt: string; answer: string }[] {
+  const { visibleSections } = evaluateVisibleQuestions(sections, answers);
+  return visibleSections.flatMap((sec) =>
+    sec.questions.map((q) => ({
+      section: sec.heading,
+      prompt: q.prompt,
+      answer: (answers[q.id] || '').trim(),
+    }))
+  );
+}
+
 // ============================================================================
 // SECTIONED FORM QUESTIONS RENDERER (Public application forms)
 // ============================================================================
@@ -504,11 +642,16 @@ export function SectionedQuestionsRenderer({
   onChange: (questionId: string, value: string) => void;
   startIndex?: number;
 }) {
-  if (!sections || sections.length === 0) return null;
+  const { visibleSections, triggeredSkips } = useMemo(
+    () => evaluateVisibleQuestions(sections || [], answers),
+    [sections, answers]
+  );
+
+  if (!sections || sections.length === 0 || visibleSections.length === 0) return null;
 
   return (
     <div className="space-y-4">
-      {sections.map((sec, sIdx) => (
+      {visibleSections.map((sec, sIdx) => (
         <PublicFormSectionCard
           key={sec.id}
           number={startIndex + sIdx}
@@ -517,86 +660,141 @@ export function SectionedQuestionsRenderer({
         >
           {sec.questions.map((q) => {
             const val = answers[q.id] || '';
-            return (
-              <label key={q.id} className="block space-y-1.5 text-[14px]">
-                <span className="font-medium text-[#1a1f1c] block">
-                  {q.prompt}
-                  {q.required ? (
-                    <span className="text-[#dc2626] font-bold ml-1">*</span>
-                  ) : (
-                    <span className="text-[#64746b] font-normal text-xs ml-1.5">(optional)</span>
-                  )}
-                </span>
+            const skippedCount = triggeredSkips[q.id] || 0;
 
-                {q.answerType === 'textarea' ? (
-                  <textarea
-                    rows={3}
-                    required={q.required}
-                    value={val}
-                    onChange={(e) => onChange(q.id, e.target.value)}
-                    className={SHEET_TEXTAREA_CLASS}
-                  />
-                ) : q.answerType === 'select' ? (
-                  <select
-                    required={q.required}
-                    value={val}
-                    onChange={(e) => onChange(q.id, e.target.value)}
-                    className={`${SHEET_INPUT_CLASS} cursor-pointer`}
-                  >
-                    <option value="">Select an option…</option>
-                    {(q.options || []).map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                ) : q.answerType === 'yes_no' ? (
-                  <select
-                    required={q.required}
-                    value={val}
-                    onChange={(e) => onChange(q.id, e.target.value)}
-                    className={`${SHEET_INPUT_CLASS} cursor-pointer`}
-                  >
-                    <option value="">Select Yes or No…</option>
-                    <option value="Yes">Yes</option>
-                    <option value="No">No</option>
-                  </select>
-                ) : q.answerType === 'file' ? (
-                  <div className="flex items-center gap-3 rounded-lg border border-[#cfd8d2] bg-white px-3 py-2.5">
-                    <FileText className="size-4 text-[#5d6b63] shrink-0" />
-                    <input
-                      type="file"
-                      required={q.required && !val}
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        onChange(q.id, f ? f.name : '');
-                      }}
-                      className="text-xs text-[#5d6b63] file:mr-3 file:rounded-md file:border file:border-[#cfd8d2] file:bg-[#f4f7f5] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#111815] cursor-pointer"
-                    />
-                    {val && (
-                      <span className="text-xs font-medium text-[#0b5d36] truncate">{val}</span>
+            return (
+              <div key={q.id} className="space-y-1.5 text-[14px]">
+                <label className="block space-y-1.5">
+                  <span className="font-medium text-[#1a1f1c] block">
+                    {q.prompt}
+                    {q.required ? (
+                      <span className="text-[#dc2626] font-bold ml-1">*</span>
+                    ) : (
+                      <span className="text-[#64746b] font-normal text-xs ml-1.5">(optional)</span>
                     )}
-                  </div>
-                ) : (
-                  <input
-                    type={
-                      q.answerType === 'date'
-                        ? 'date'
-                        : q.answerType === 'number'
-                          ? 'number'
-                          : q.answerType === 'email'
-                            ? 'email'
-                            : q.answerType === 'phone'
-                              ? 'tel'
-                              : 'text'
-                    }
-                    required={q.required}
-                    value={val}
-                    onChange={(e) => onChange(q.id, e.target.value)}
-                    className={SHEET_INPUT_CLASS}
-                  />
+                  </span>
+
+                  {q.answerType === 'textarea' ? (
+                    <textarea
+                      rows={3}
+                      required={q.required}
+                      value={val}
+                      onChange={(e) => onChange(q.id, e.target.value)}
+                      className={SHEET_TEXTAREA_CLASS}
+                    />
+                  ) : q.answerType === 'select' ? (
+                    <select
+                      required={q.required}
+                      value={val}
+                      onChange={(e) => onChange(q.id, e.target.value)}
+                      className={`${SHEET_INPUT_CLASS} cursor-pointer`}
+                    >
+                      <option value="">Select an option…</option>
+                      {(q.options || []).map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  ) : q.answerType === 'multi_select' ? (
+                    <div className="space-y-2 pt-0.5">
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {(q.options || []).map((opt) => {
+                          const selectedList = parseMultiSelectAnswer(val);
+                          const isChecked = selectedList.includes(opt);
+                          return (
+                            <label
+                              key={opt}
+                              className={`flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-[14px] cursor-pointer transition-colors ${
+                                isChecked
+                                  ? 'border-[#0b5d36] bg-[#eaf2ec] text-[#0b5d36] font-medium'
+                                  : 'border-[#cfd8d2] bg-white text-[#111815] hover:border-[#0b5d36]/60'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => {
+                                  const next = isChecked
+                                    ? selectedList.filter((item) => item !== opt)
+                                    : [...selectedList, opt];
+                                  onChange(q.id, next.join(', '));
+                                }}
+                                className="sr-only"
+                              />
+                              <span
+                                className={`flex size-4.5 shrink-0 items-center justify-center rounded border transition-colors ${
+                                  isChecked
+                                    ? 'border-[#0b5d36] bg-[#0b5d36] text-white'
+                                    : 'border-[#9aa69f] bg-white'
+                                }`}
+                              >
+                                {isChecked && <Check className="size-3 stroke-[3]" />}
+                              </span>
+                              <span className="leading-snug">{opt}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-[#5d6b63]">
+                        You may select more than one answer.
+                      </p>
+                    </div>
+                  ) : q.answerType === 'yes_no' ? (
+                    <select
+                      required={q.required}
+                      value={val}
+                      onChange={(e) => onChange(q.id, e.target.value)}
+                      className={`${SHEET_INPUT_CLASS} cursor-pointer`}
+                    >
+                      <option value="">Select Yes or No…</option>
+                      <option value="Yes">Yes</option>
+                      <option value="No">No</option>
+                    </select>
+                  ) : q.answerType === 'file' ? (
+                    <div className="flex items-center gap-3 rounded-lg border border-[#cfd8d2] bg-white px-3 py-2.5">
+                      <FileText className="size-4 text-[#5d6b63] shrink-0" />
+                      <input
+                        type="file"
+                        required={q.required && !val}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          onChange(q.id, f ? f.name : '');
+                        }}
+                        className="text-xs text-[#5d6b63] file:mr-3 file:rounded-md file:border file:border-[#cfd8d2] file:bg-[#f4f7f5] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#111815] cursor-pointer"
+                      />
+                      {val && (
+                        <span className="text-xs font-medium text-[#0b5d36] truncate">{val}</span>
+                      )}
+                    </div>
+                  ) : (
+                    <input
+                      type={
+                        q.answerType === 'date'
+                          ? 'date'
+                          : q.answerType === 'number'
+                            ? 'number'
+                            : q.answerType === 'email'
+                              ? 'email'
+                              : q.answerType === 'phone'
+                                ? 'tel'
+                                : 'text'
+                      }
+                      required={q.required}
+                      value={val}
+                      onChange={(e) => onChange(q.id, e.target.value)}
+                      className={SHEET_INPUT_CLASS}
+                    />
+                  )}
+                </label>
+
+                {skippedCount > 0 && (
+                  <p className="inline-flex items-center gap-1.5 rounded-md bg-[#eaf2ec] px-2.5 py-1 text-xs font-medium text-[#0b5d36]">
+                    <GitBranch className="size-3.5" />
+                    Skipped {skippedCount} follow-up question{skippedCount === 1 ? '' : 's'} based on your answer.
+                  </p>
                 )}
-              </label>
+              </div>
             );
           })}
         </PublicFormSectionCard>

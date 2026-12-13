@@ -54,6 +54,8 @@ import {
   SHEET_TEXTAREA_CLASS,
   SafeRichTextBlock,
   SectionedQuestionsRenderer,
+  buildVisibleQuestionSnapshot,
+  evaluateVisibleQuestions,
 } from './PublicApplicationForms';
 
 export function PublicPricesPage({ businessId }: { businessId: string }) {
@@ -380,13 +382,19 @@ export function ApplyVacancyPage({ vacancyId }: { vacancyId: string }) {
       return;
     }
 
-    const questionSnapshot = sections.flatMap((sec) =>
-      sec.questions.map((q) => ({
-        section: sec.heading,
-        prompt: q.prompt,
-        answer: (answers[q.id] || '').trim(),
-      }))
-    );
+    const { skippedQuestionIds, missingRequired } = evaluateVisibleQuestions(sections, answers);
+    if (missingRequired.length > 0) {
+      toast(`Please answer required question: "${missingRequired[0].question.prompt}"`, 'error');
+      return;
+    }
+
+    const visibleAnswers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(answers)) {
+      if (!skippedQuestionIds.has(k) && v.trim()) {
+        visibleAnswers[k] = v.trim();
+      }
+    }
+    const questionSnapshot = buildVisibleQuestionSnapshot(sections, answers);
 
     setSubmitting(true);
     try {
@@ -403,7 +411,7 @@ export function ApplyVacancyPage({ vacancyId }: { vacancyId: string }) {
         passportPhotoUrl,
         cvFileName: cvFileName || undefined,
         cvFileData: cvFileData || undefined,
-        answers,
+        answers: visibleAnswers,
         questionSnapshot,
       });
       setDone(true);

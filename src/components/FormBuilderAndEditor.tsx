@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bold,
+  GitBranch,
   Italic,
   List,
   ListOrdered,
@@ -20,6 +21,7 @@ import type {
   FormAnswerType,
   FormQuestionItem,
   FormQuestionSection,
+  FormSkipRule,
 } from '../types/ggap';
 import { ConfirmDialog } from './UiPrimitives';
 
@@ -29,7 +31,8 @@ const ANSWER_TYPE_OPTIONS: { value: FormAnswerType; label: string }[] = [
   { value: 'date', label: 'Date' },
   { value: 'number', label: 'Number' },
   { value: 'yes_no', label: 'Yes / No' },
-  { value: 'select', label: 'Dropdown' },
+  { value: 'select', label: 'Dropdown (single choice)' },
+  { value: 'multi_select', label: 'Multiple choice (choose many)' },
   { value: 'email', label: 'Email' },
   { value: 'phone', label: 'Phone' },
   { value: 'file', label: 'File upload' },
@@ -453,8 +456,59 @@ function cloneSections(sections: FormQuestionSection[]): FormQuestionSection[] {
     questions: s.questions.map((q) => ({
       ...q,
       options: q.options ? [...q.options] : undefined,
+      skipRules: q.skipRules ? q.skipRules.map((r) => ({ ...r })) : undefined,
     })),
   }));
+}
+
+function ChoicesCommaInput({
+  options,
+  placeholder,
+  onCommit,
+}: {
+  options: string[];
+  placeholder: string;
+  onCommit: (next: string[]) => void;
+}) {
+  const joined = options.join(', ');
+  const [text, setText] = useState(joined);
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setText(joined);
+    }
+  }, [joined]);
+
+  return (
+    <input
+      value={text}
+      placeholder={placeholder}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        const parsed = text
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        setText(parsed.join(', '));
+        onCommit(parsed);
+      }}
+      onChange={(e) => {
+        const val = e.target.value;
+        setText(val);
+        onCommit(
+          val
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        );
+      }}
+      className="h-9 w-full rounded-sm border border-border bg-card px-3 text-xs text-foreground"
+    />
+  );
 }
 
 export function SectionedFormQuestionsBuilder({
@@ -786,26 +840,229 @@ export function SectionedFormQuestionsBuilder({
                     </div>
                   </div>
 
-                  {q.answerType === 'select' && (
-                    <div>
-                      <label className="block text-[11px] font-medium text-muted-foreground mb-1">
-                        Dropdown choices (comma-separated)
+                  {(q.answerType === 'select' || q.answerType === 'multi_select') && (
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-medium text-muted-foreground">
+                        {q.answerType === 'multi_select'
+                          ? 'Multiple-choice options (comma-separated — applicants can select more than one)'
+                          : 'Dropdown choices (comma-separated)'}
                       </label>
-                      <input
-                        value={(q.options || []).join(', ')}
-                        onChange={(e) =>
-                          updateQuestion(sIdx, qIdx, {
-                            options: e.target.value
-                              .split(',')
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          })
-                        }
+                      <ChoicesCommaInput
+                        options={q.options || []}
                         placeholder="e.g. Option 1, Option 2, Option 3"
-                        className="h-9 w-full rounded-sm border border-border bg-card px-3 text-xs text-foreground"
+                        onCommit={(opts) => updateQuestion(sIdx, qIdx, { options: opts })}
                       />
+                      {(q.options || []).length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {(q.options || []).map((opt, oi) => (
+                            <span
+                              key={`${opt}-${oi}`}
+                              className="rounded-xs border border-border bg-muted/40 px-2 py-0.5 text-[11px] text-foreground"
+                            >
+                              {opt}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
+
+                  {/* Conditional Jump / Skip Logic */}
+                  {(() => {
+                    const laterQuestions: { value: string; label: string; secIndex: number; flatOffset: number }[] = [];
+                    const laterSections: { value: string; label: string }[] = [];
+                    let seenCurrent = false;
+                    let flatOffset = 0;
+                    for (let ti = 0; ti < draft.length; ti++) {
+                      const tSec = draft[ti];
+                      if (ti > sIdx) {
+                        laterSections.push({
+                          value: `sec:${tSec.id}`,
+                          label: `Section ${ti + 1}: ${tSec.heading || 'Untitled'}`,
+                        });
+                      }
+                      for (let tq = 0; tq < tSec.questions.length; tq++) {
+                        const targetQ = tSec.questions[tq];
+                        if (ti === sIdx && tq === qIdx) {
+                          seenCurrent = true;
+                          flatOffset = 0;
+                          continue;
+                        }
+                        if (seenCurrent) {
+                          flatOffset += 1;
+                          laterQuestions.push({
+                            value: `q:${targetQ.id}`,
+                            label: `S${ti + 1} Q${tq + 1}: ${
+                              (targetQ.prompt || 'Untitled question').slice(0, 55)
+                            }${(targetQ.prompt || '').length > 55 ? '…' : ''}`,
+                            secIndex: ti,
+                            flatOffset,
+                          });
+                        }
+                      }
+                    }
+                    const rules = q.skipRules || [];
+                    const addSkipRule = () => {
+                      const defaultWhen =
+                        q.answerType === 'yes_no'
+                          ? 'No'
+                          : (q.options && q.options[0]) || '';
+                      const defaultJump =
+                        laterQuestions[1]?.value ||
+                        laterSections[0]?.value ||
+                        laterQuestions[0]?.value ||
+                        'end';
+                      const nextRule: FormSkipRule = {
+                        id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        whenAnswer: defaultWhen,
+                        matchType: 'equals',
+                        jumpToTarget: defaultJump,
+                      };
+                      updateQuestion(sIdx, qIdx, { skipRules: [...rules, nextRule] });
+                    };
+                    const updateRule = (rIdx: number, patch: Partial<FormSkipRule>) => {
+                      updateQuestion(sIdx, qIdx, {
+                        skipRules: rules.map((r, idx) => (idx === rIdx ? { ...r, ...patch } : r)),
+                      });
+                    };
+                    const removeRule = (rIdx: number) => {
+                      const next = rules.filter((_, idx) => idx !== rIdx);
+                      updateQuestion(sIdx, qIdx, {
+                        skipRules: next.length > 0 ? next : undefined,
+                      });
+                    };
+
+                    return (
+                      <div className="rounded-sm border border-border/70 bg-muted/20 p-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
+                            <GitBranch className="size-3.5 text-primary" />
+                            Skip / Jump logic
+                            {rules.length > 0 && (
+                              <span className="rounded-xs bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                                {rules.length} active
+                              </span>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={addSkipRule}
+                            className="inline-flex items-center gap-1 rounded-sm border border-border bg-card px-2.5 py-1 text-[11px] font-medium text-foreground hover:border-primary hover:text-primary cursor-pointer"
+                          >
+                            <Plus className="size-3" />
+                            Add jump rule
+                          </button>
+                        </div>
+
+                        {rules.length > 0 && (
+                          <div className="space-y-2">
+                            {rules.map((rule, rIdx) => {
+                              const presetChoices =
+                                q.answerType === 'yes_no'
+                                  ? ['Yes', 'No']
+                                  : (q.answerType === 'select' || q.answerType === 'multi_select') &&
+                                      (q.options || []).length > 0
+                                    ? q.options || []
+                                    : null;
+
+                              return (
+                                <div
+                                  key={rule.id}
+                                  className="grid grid-cols-1 md:grid-cols-[120px_1fr_1fr_auto] gap-2 items-center rounded-sm border border-border/70 bg-card p-2"
+                                >
+                                  <select
+                                    value={rule.matchType || 'equals'}
+                                    onChange={(e) =>
+                                      updateRule(rIdx, {
+                                        matchType: e.target.value as FormSkipRule['matchType'],
+                                      })
+                                    }
+                                    className="h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                                  >
+                                    <option value="equals">
+                                      {q.answerType === 'multi_select' ? 'Includes' : 'If answer ='}
+                                    </option>
+                                    {q.answerType !== 'multi_select' && (
+                                      <option value="includes">Contains</option>
+                                    )}
+                                    <option value="not_equals">
+                                      {q.answerType === 'multi_select' ? 'Does not include' : 'Is not ='}
+                                    </option>
+                                  </select>
+
+                                  {presetChoices ? (
+                                    <select
+                                      value={rule.whenAnswer}
+                                      onChange={(e) =>
+                                        updateRule(rIdx, { whenAnswer: e.target.value })
+                                      }
+                                      className="h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                                    >
+                                      <option value="">Choose answer value…</option>
+                                      {presetChoices.map((choice) => (
+                                        <option key={choice} value={choice}>
+                                          {choice}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      value={rule.whenAnswer}
+                                      onChange={(e) =>
+                                        updateRule(rIdx, { whenAnswer: e.target.value })
+                                      }
+                                      placeholder="Trigger answer value..."
+                                      className="h-8 rounded-sm border border-border bg-background px-2.5 text-xs"
+                                    />
+                                  )}
+
+                                  <select
+                                    value={rule.jumpToTarget}
+                                    onChange={(e) =>
+                                      updateRule(rIdx, { jumpToTarget: e.target.value })
+                                    }
+                                    className="h-8 rounded-sm border border-border bg-background px-2 text-xs"
+                                  >
+                                    <option value="">Jump to…</option>
+                                    <option value="end">
+                                      End of form (skip remaining questions)
+                                    </option>
+                                    {laterSections.length > 0 && (
+                                      <optgroup label="Jump to later section">
+                                        {laterSections.map((ls) => (
+                                          <option key={ls.value} value={ls.value}>
+                                            {ls.label}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    {laterQuestions.length > 0 && (
+                                      <optgroup label="Jump to later question">
+                                        {laterQuestions.map((lq) => (
+                                          <option key={lq.value} value={lq.value}>
+                                            {lq.label}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                  </select>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => removeRule(rIdx)}
+                                    title="Remove jump rule"
+                                    className="inline-flex size-8 items-center justify-center rounded-sm text-destructive/80 hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-foreground cursor-pointer select-none">
