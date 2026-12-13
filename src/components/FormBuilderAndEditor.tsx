@@ -23,6 +23,7 @@ import type {
   FormQuestionSection,
   FormSkipRule,
 } from '../types/ggap';
+import { GHANA_REGIONS } from '../lib/ghanaLocations';
 import { ConfirmDialog } from './UiPrimitives';
 
 const ANSWER_TYPE_OPTIONS: { value: FormAnswerType; label: string }[] = [
@@ -33,6 +34,8 @@ const ANSWER_TYPE_OPTIONS: { value: FormAnswerType; label: string }[] = [
   { value: 'yes_no', label: 'Yes / No' },
   { value: 'select', label: 'Dropdown (single choice)' },
   { value: 'multi_select', label: 'Multiple choice (choose many)' },
+  { value: 'ghana_region', label: 'Ghana Region (16 regions)' },
+  { value: 'ghana_district', label: 'Ghana District (filtered by Region)' },
   { value: 'email', label: 'Email' },
   { value: 'phone', label: 'Phone' },
   { value: 'file', label: 'File upload' },
@@ -824,11 +827,15 @@ export function SectionedFormQuestionsBuilder({
                       </label>
                       <select
                         value={q.answerType}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const nextType = e.target.value as FormAnswerType;
                           updateQuestion(sIdx, qIdx, {
-                            answerType: e.target.value as FormAnswerType,
-                          })
-                        }
+                            answerType: nextType,
+                            ...(nextType === 'ghana_region' || nextType === 'ghana_district'
+                              ? { ghanaianOnly: true }
+                              : {}),
+                          });
+                        }}
                         className="h-10 w-full rounded-sm border border-border bg-card px-3 text-sm text-foreground cursor-pointer"
                       >
                         {ANSWER_TYPE_OPTIONS.map((opt) => (
@@ -839,6 +846,18 @@ export function SectionedFormQuestionsBuilder({
                       </select>
                     </div>
                   </div>
+
+                  {q.answerType === 'ghana_region' && (
+                    <div className="rounded-sm border border-teal-500/25 bg-teal-500/5 px-3 py-2 text-[11px] text-teal-800 dark:text-teal-200">
+                      Populates all 16 official regions of Ghana ({GHANA_REGIONS.slice(0, 4).join(', ')}…). Selecting a region automatically filters any Ghana District question that follows.
+                    </div>
+                  )}
+
+                  {q.answerType === 'ghana_district' && (
+                    <div className="rounded-sm border border-teal-500/25 bg-teal-500/5 px-3 py-2 text-[11px] text-teal-800 dark:text-teal-200">
+                      Automatically populates and filters only the Districts / Municipals / Metros inside the Region chosen by the applicant above.
+                    </div>
+                  )}
 
                   {(q.answerType === 'select' || q.answerType === 'multi_select') && (
                     <div className="space-y-1.5">
@@ -960,10 +979,12 @@ export function SectionedFormQuestionsBuilder({
                               const presetChoices =
                                 q.answerType === 'yes_no'
                                   ? ['Yes', 'No']
-                                  : (q.answerType === 'select' || q.answerType === 'multi_select') &&
-                                      (q.options || []).length > 0
-                                    ? q.options || []
-                                    : null;
+                                  : q.answerType === 'ghana_region'
+                                    ? GHANA_REGIONS
+                                    : (q.answerType === 'select' || q.answerType === 'multi_select') &&
+                                        (q.options || []).length > 0
+                                      ? q.options || []
+                                      : null;
 
                               return (
                                 <div
@@ -1064,18 +1085,31 @@ export function SectionedFormQuestionsBuilder({
                     );
                   })()}
 
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
-                    <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-foreground cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={q.required}
-                        onChange={(e) =>
-                          updateQuestion(sIdx, qIdx, { required: e.target.checked })
-                        }
-                        className="size-4 rounded-xs accent-primary cursor-pointer"
-                      />
-                      Applicants must answer
-                    </label>
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-foreground cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={q.required}
+                          onChange={(e) =>
+                            updateQuestion(sIdx, qIdx, { required: e.target.checked })
+                          }
+                          className="size-4 rounded-xs accent-primary cursor-pointer"
+                        />
+                        Applicants must answer
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(q.ghanaianOnly)}
+                          onChange={(e) =>
+                            updateQuestion(sIdx, qIdx, { ghanaianOnly: e.target.checked || undefined })
+                          }
+                          className="size-3.5 rounded-xs accent-primary cursor-pointer"
+                        />
+                        Show only if Ghanaian
+                      </label>
+                    </div>
                     <div className="flex items-center gap-0.5">
                       <button
                         type="button"

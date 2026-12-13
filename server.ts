@@ -2413,16 +2413,17 @@ async function startServer() {
     const publicConfigs = activeBusinesses.flatMap((biz) =>
       (['recruitment', 'apprenticeship'] as const).map((scope) => {
         const found = existingConfigs.find((c) => c.businessId === biz.id && c.scope === scope);
-        return (
-          found || {
-            id: `cfg-${scope === 'recruitment' ? 'rec' : 'app'}-${biz.id}`,
-            businessId: biz.id,
-            scope,
-            isCustomised: false,
-            sections: getStandardFormSections(scope),
-            updatedAt: new Date().toISOString(),
-          }
-        );
+        if (found && found.isCustomised) {
+          return found;
+        }
+        return {
+          id: found?.id || `cfg-${scope === 'recruitment' ? 'rec' : 'app'}-${biz.id}`,
+          businessId: biz.id,
+          scope,
+          isCustomised: false,
+          sections: getStandardFormSections(scope),
+          updatedAt: found?.updatedAt || new Date().toISOString(),
+        };
       })
     );
     res.json({
@@ -5101,7 +5102,9 @@ async function startServer() {
       letterTemplates: byBiz(db.letterTemplates || []),
       customFormQuestions: byBiz(db.customFormQuestions || []),
       applicationFormConfigs: (() => {
-        const existing = byBiz(db.applicationFormConfigs || []);
+        const existing = byBiz(db.applicationFormConfigs || []).map((c) =>
+          c.isCustomised ? c : { ...c, sections: getStandardFormSections(c.scope) }
+        );
         const result = [...existing];
         for (const biz of visibleBusinesses) {
           for (const scope of ['recruitment', 'apprenticeship'] as const) {
@@ -14230,6 +14233,8 @@ async function startServer() {
       'yes_no',
       'select',
       'multi_select',
+      'ghana_region',
+      'ghana_district',
       'email',
       'phone',
       'file',
@@ -14275,6 +14280,7 @@ async function startServer() {
             answerType,
             required: Boolean(q.required),
             ...(options && options.length > 0 ? { options } : {}),
+            ...(q.ghanaianOnly ? { ghanaianOnly: true } : {}),
             ...(skipRules && skipRules.length > 0 ? { skipRules } : {}),
           };
         }),

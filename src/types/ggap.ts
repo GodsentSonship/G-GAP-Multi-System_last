@@ -997,6 +997,8 @@ export type FormAnswerType =
   | 'yes_no'
   | 'select'
   | 'multi_select'
+  | 'ghana_region'
+  | 'ghana_district'
   | 'email'
   | 'phone'
   | 'file';
@@ -1014,6 +1016,7 @@ export interface FormQuestionItem {
   answerType: FormAnswerType;
   required: boolean;
   options?: string[];
+  ghanaianOnly?: boolean;
   skipRules?: FormSkipRule[];
 }
 

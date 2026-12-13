@@ -260,9 +260,17 @@ export function getStandardFormSections(
         questions: [
           { id: 'aq-1', prompt: 'Date of birth', answerType: 'date', required: true },
           { id: 'aq-2', prompt: 'Gender', answerType: 'select', required: true, options: ['Male', 'Female'] },
-          { id: 'aq-3', prompt: 'Nationality', answerType: 'text', required: true },
+          {
+            id: 'aq-3',
+            prompt: 'Nationality',
+            answerType: 'select',
+            required: true,
+            options: ['Ghanaian', 'Nigerian', 'Togolese', 'Ivorian', 'Burkinabé', 'Non-Ghanaian (Other)'],
+          },
+          { id: 'aq-region', prompt: 'Region', answerType: 'ghana_region', required: true, ghanaianOnly: true },
+          { id: 'aq-district', prompt: 'District', answerType: 'ghana_district', required: true, ghanaianOnly: true },
           { id: 'aq-4', prompt: 'Ghana Card / National ID number', answerType: 'text', required: false },
-          { id: 'aq-5', prompt: 'Hometown & Region', answerType: 'text', required: true },
+          { id: 'aq-5', prompt: 'Hometown / Town', answerType: 'text', required: true },
         ],
       },
       {
@@ -339,7 +347,15 @@ export function getStandardFormSections(
         { id: 'rq-2', prompt: 'Gender', answerType: 'select', required: true, options: ['Male', 'Female'] },
         { id: 'rq-3', prompt: 'Marital status', answerType: 'select', required: false, options: ['Single', 'Married', 'Other'] },
         { id: 'rq-4', prompt: 'Ghana Card / National ID number', answerType: 'text', required: true },
-        { id: 'rq-5', prompt: 'Nationality', answerType: 'text', required: true },
+        {
+          id: 'rq-5',
+          prompt: 'Nationality',
+          answerType: 'select',
+          required: true,
+          options: ['Ghanaian', 'Nigerian', 'Togolese', 'Ivorian', 'Burkinabé', 'Non-Ghanaian (Other)'],
+        },
+        { id: 'rq-region', prompt: 'Region', answerType: 'ghana_region', required: true, ghanaianOnly: true },
+        { id: 'rq-district', prompt: 'District', answerType: 'ghana_district', required: true, ghanaianOnly: true },
       ],
     },
     {

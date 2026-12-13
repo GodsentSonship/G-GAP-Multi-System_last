@@ -1,5 +1,10 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Building2, Camera, Check, FileText, GitBranch, Printer, Trash2, Upload } from 'lucide-react';
+import {
+  GHANA_REGIONS,
+  getDistrictsForRegion,
+  isGhanaianNationality,
+} from '../lib/ghanaLocations';
 import type { Business, FormQuestionItem, FormQuestionSection } from '../types/ggap';
 
 // ============================================================================
@@ -497,15 +502,57 @@ export function parseMultiSelectAnswer(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
+export function withGhanaLocationQuestions(
+  sections: FormQuestionSection[]
+): FormQuestionSection[] {
+  if (!sections || sections.length === 0) return sections;
+  const hasRegionQuestion = sections.some((sec) =>
+    sec.questions.some((q) => q.answerType === 'ghana_region')
+  );
+  if (hasRegionQuestion) return sections;
+
+  let inserted = false;
+  return sections.map((sec) => {
+    if (inserted) return sec;
+    const natIdx = sec.questions.findIndex((q) => /\bnationality\b/i.test(q.prompt));
+    if (natIdx === -1) return sec;
+    inserted = true;
+    const nextQuestions = [...sec.questions];
+    nextQuestions.splice(
+      natIdx + 1,
+      0,
+      {
+        id: `${sec.questions[natIdx].id}-gh-region`,
+        prompt: 'Region',
+        answerType: 'ghana_region',
+        required: true,
+        ghanaianOnly: true,
+      },
+      {
+        id: `${sec.questions[natIdx].id}-gh-district`,
+        prompt: 'District',
+        answerType: 'ghana_district',
+        required: true,
+        ghanaianOnly: true,
+      }
+    );
+    return { ...sec, questions: nextQuestions };
+  });
+}
+
 export function evaluateVisibleQuestions(
-  sections: FormQuestionSection[],
+  rawSections: FormQuestionSection[],
   answers: Record<string, string>
 ): {
+  resolvedSections: FormQuestionSection[];
   skippedQuestionIds: Set<string>;
   visibleSections: FormQuestionSection[];
   triggeredSkips: Record<string, number>;
   missingRequired: { section: string; question: FormQuestionItem }[];
+  regionByDistrictId: Record<string, string>;
+  districtIdsByRegionId: Record<string, string[]>;
 } {
+  const sections = withGhanaLocationQuestions(rawSections || []);
   const flat: { secIdx: number; section: FormQuestionSection; question: FormQuestionItem; flatIdx: number }[] = [];
   const questionFlatIdx = new Map<string, number>();
 
@@ -517,12 +564,50 @@ export function evaluateVisibleQuestions(
     });
   });
 
+  // Track nearest preceding Nationality & Ghana Region questions for dependent filtering
+  const nationalityQ = flat.find((f) => /\bnationality\b/i.test(f.question.prompt))?.question;
+  const regionByDistrictId: Record<string, string> = {};
+  const districtIdsByRegionId: Record<string, string[]> = {};
+  let latestRegionQuestionId: string | null = null;
+  for (const item of flat) {
+    if (item.question.answerType === 'ghana_region') {
+      latestRegionQuestionId = item.question.id;
+      if (!districtIdsByRegionId[item.question.id]) {
+        districtIdsByRegionId[item.question.id] = [];
+      }
+    } else if (item.question.answerType === 'ghana_district' && latestRegionQuestionId) {
+      regionByDistrictId[item.question.id] = latestRegionQuestionId;
+      districtIdsByRegionId[latestRegionQuestionId].push(item.question.id);
+    }
+  }
+  const fallbackRegionQ = flat.find((f) => f.question.answerType === 'ghana_region')?.question;
+  if (fallbackRegionQ) {
+    for (const item of flat) {
+      if (item.question.answerType === 'ghana_district' && !regionByDistrictId[item.question.id]) {
+        regionByDistrictId[item.question.id] = fallbackRegionQ.id;
+        if (!districtIdsByRegionId[fallbackRegionQ.id]) districtIdsByRegionId[fallbackRegionQ.id] = [];
+        districtIdsByRegionId[fallbackRegionQ.id].push(item.question.id);
+      }
+    }
+  }
+
   const skippedQuestionIds = new Set<string>();
   const triggeredSkips: Record<string, number> = {};
 
   for (let i = 0; i < flat.length; i++) {
     const { question } = flat[i];
     if (skippedQuestionIds.has(question.id)) continue;
+
+    if (
+      (question.ghanaianOnly ||
+        question.answerType === 'ghana_region' ||
+        question.answerType === 'ghana_district') &&
+      nationalityQ &&
+      !isGhanaianNationality(answers[nationalityQ.id])
+    ) {
+      skippedQuestionIds.add(question.id);
+      continue;
+    }
 
     const rules = question.skipRules || [];
     if (rules.length === 0) continue;
@@ -610,7 +695,15 @@ export function evaluateVisibleQuestions(
     }
   }
 
-  return { skippedQuestionIds, visibleSections, triggeredSkips, missingRequired };
+  return {
+    resolvedSections: sections,
+    skippedQuestionIds,
+    visibleSections,
+    triggeredSkips,
+    missingRequired,
+    regionByDistrictId,
+    districtIdsByRegionId,
+  };
 }
 
 export function buildVisibleQuestionSnapshot(
@@ -642,7 +735,7 @@ export function SectionedQuestionsRenderer({
   onChange: (questionId: string, value: string) => void;
   startIndex?: number;
 }) {
-  const { visibleSections, triggeredSkips } = useMemo(
+  const { visibleSections, triggeredSkips, regionByDistrictId, districtIdsByRegionId } = useMemo(
     () => evaluateVisibleQuestions(sections || [], answers),
     [sections, answers]
   );
@@ -661,6 +754,8 @@ export function SectionedQuestionsRenderer({
           {sec.questions.map((q) => {
             const val = answers[q.id] || '';
             const skippedCount = triggeredSkips[q.id] || 0;
+            const isLegacyTextNationality =
+              q.answerType === 'text' && /\bnationality\b/i.test(q.prompt);
 
             return (
               <div key={q.id} className="space-y-1.5 text-[14px]">
@@ -682,7 +777,63 @@ export function SectionedQuestionsRenderer({
                       onChange={(e) => onChange(q.id, e.target.value)}
                       className={SHEET_TEXTAREA_CLASS}
                     />
-                  ) : q.answerType === 'select' ? (
+                  ) : q.answerType === 'ghana_region' ? (
+                    <select
+                      required={q.required}
+                      value={val}
+                      onChange={(e) => {
+                        const nextRegion = e.target.value;
+                        onChange(q.id, nextRegion);
+                        const linkedDistricts = districtIdsByRegionId[q.id] || [];
+                        const validForNext = getDistrictsForRegion(nextRegion);
+                        for (const dId of linkedDistricts) {
+                          const curDist = answers[dId] || '';
+                          if (curDist && !validForNext.includes(curDist)) {
+                            onChange(dId, '');
+                          }
+                        }
+                      }}
+                      className={`${SHEET_INPUT_CLASS} cursor-pointer`}
+                    >
+                      <option value="">Select your region in Ghana…</option>
+                      {GHANA_REGIONS.map((region) => (
+                        <option key={region} value={region}>
+                          {region} Region
+                        </option>
+                      ))}
+                    </select>
+                  ) : q.answerType === 'ghana_district' ? (() => {
+                    const regionQId = regionByDistrictId[q.id];
+                    const selectedRegion = regionQId ? answers[regionQId] || '' : '';
+                    const districts = getDistrictsForRegion(selectedRegion);
+                    return (
+                      <div className="space-y-1">
+                        <select
+                          required={q.required}
+                          disabled={!selectedRegion || districts.length === 0}
+                          value={districts.includes(val) ? val : ''}
+                          onChange={(e) => onChange(q.id, e.target.value)}
+                          className={`${SHEET_INPUT_CLASS} cursor-pointer disabled:bg-[#f4f7f5] disabled:text-[#64746b] disabled:cursor-not-allowed`}
+                        >
+                          <option value="">
+                            {selectedRegion
+                              ? `Select a district in ${selectedRegion} Region (${districts.length})…`
+                              : 'Select a region above first…'}
+                          </option>
+                          {districts.map((dist) => (
+                            <option key={dist} value={dist}>
+                              {dist}
+                            </option>
+                          ))}
+                        </select>
+                        {selectedRegion && (
+                          <p className="text-[11px] text-[#0b5d36] font-medium">
+                            Showing {districts.length} districts in {selectedRegion} Region.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })() : q.answerType === 'select' ? (
                     <select
                       required={q.required}
                       value={val}
@@ -768,23 +919,46 @@ export function SectionedQuestionsRenderer({
                       )}
                     </div>
                   ) : (
-                    <input
-                      type={
-                        q.answerType === 'date'
-                          ? 'date'
-                          : q.answerType === 'number'
-                            ? 'number'
-                            : q.answerType === 'email'
-                              ? 'email'
-                              : q.answerType === 'phone'
-                                ? 'tel'
-                                : 'text'
-                      }
-                      required={q.required}
-                      value={val}
-                      onChange={(e) => onChange(q.id, e.target.value)}
-                      className={SHEET_INPUT_CLASS}
-                    />
+                    <div className="space-y-1.5">
+                      <input
+                        type={
+                          q.answerType === 'date'
+                            ? 'date'
+                            : q.answerType === 'number'
+                              ? 'number'
+                              : q.answerType === 'email'
+                                ? 'email'
+                                : q.answerType === 'phone'
+                                  ? 'tel'
+                                  : 'text'
+                        }
+                        list={isLegacyTextNationality ? `${q.id}-nat-list` : undefined}
+                        required={q.required}
+                        value={val}
+                        onChange={(e) => onChange(q.id, e.target.value)}
+                        className={SHEET_INPUT_CLASS}
+                      />
+                      {isLegacyTextNationality && (
+                        <>
+                          <datalist id={`${q.id}-nat-list`}>
+                            <option value="Ghanaian" />
+                            <option value="Nigerian" />
+                            <option value="Togolese" />
+                            <option value="Ivorian" />
+                            <option value="Burkinabé" />
+                          </datalist>
+                          {!isGhanaianNationality(val) && (
+                            <button
+                              type="button"
+                              onClick={() => onChange(q.id, 'Ghanaian')}
+                              className="inline-flex items-center rounded-md border border-[#0b5d36]/30 bg-[#eaf2ec] px-2.5 py-1 text-xs font-medium text-[#0b5d36] hover:bg-[#dcebe1] cursor-pointer"
+                            >
+                              Select Ghanaian (to choose Region &amp; District)
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   )}
                 </label>
 
