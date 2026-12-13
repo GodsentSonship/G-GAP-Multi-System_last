@@ -6676,6 +6676,7 @@ async function startServer() {
 
   const VALID_CATALOG_CATEGORIES = [
     'Large Format Printing',
+    'Labels',
     'General Printing',
     'Customization',
     'Frames',
@@ -6684,11 +6685,22 @@ async function startServer() {
   ] as const;
   type ValidCatalogCat = (typeof VALID_CATALOG_CATEGORIES)[number];
 
+  function isSizedCatalogCategory(category?: string | null): boolean {
+    return category === 'Large Format Printing' || category === 'Labels';
+  }
+
+  function isSavOnlyCatalogCategory(category?: string | null): boolean {
+    return category === 'Labels';
+  }
+
   function normalizeServerCatalogCategory(raw: unknown): ValidCatalogCat {
     const val = String(raw || '').trim().toLowerCase();
     if (!val) return 'Others';
     const exact = VALID_CATALOG_CATEGORIES.find((c) => c.toLowerCase() === val);
     if (exact) return exact;
+    if (val.includes('label')) {
+      return 'Labels';
+    }
     if (val.includes('large') || val.includes('banner') || val.includes('flexy') || val.includes('sav') || val.includes('vinyl') || val.includes('wide')) {
       return 'Large Format Printing';
     }
@@ -6801,7 +6813,8 @@ async function startServer() {
         : line.widthFt && line.heightFt
           ? 'Large Format Printing'
           : 'Others';
-      const isLF = inferredCategory === 'Large Format Printing';
+      const isLF = isSizedCatalogCategory(inferredCategory);
+      const isSavOnly = isSavOnlyCatalogCategory(inferredCategory);
       const unit = String(raw?.unit || (isLF ? 'sq.ft' : 'piece')).trim();
       const sellPrice = Math.max(0, Number(line.unitPrice || 0));
       const area = isLF && line.widthFt && line.heightFt ? line.widthFt * line.heightFt : 0;
@@ -6815,6 +6828,15 @@ async function startServer() {
           : isLF && pricingTier === 'designer'
             ? basePerUnit
             : undefined;
+      const lineMaterial: 'banner' | 'sav' | undefined = isLF
+        ? isSavOnly
+          ? 'sav'
+          : raw?.material === 'sav'
+            ? 'sav'
+            : raw?.material
+              ? 'banner'
+              : undefined
+        : undefined;
 
       const code = `PRT-${String(db.items.length + 52).padStart(4, '0')}`;
       const newItem = {
@@ -6828,6 +6850,7 @@ async function startServer() {
         unitPrice: basePerUnit,
         ...(isLF
           ? {
+              ...(lineMaterial ? { material: lineMaterial } : {}),
               pricePerSqft: basePerUnit,
               ...(designerVal !== undefined
                 ? { designerUnitPrice: designerVal, designerPricePerSqft: designerVal }
@@ -6875,7 +6898,8 @@ async function startServer() {
       return;
     }
     const category = normalizeServerCatalogCategory(req.body.category);
-    const isLF = category === 'Large Format Printing';
+    const isLF = isSizedCatalogCategory(category);
+    const isSavOnly = isSavOnlyCatalogCategory(category);
     const unitPrice = Math.max(0, Number(req.body.unitPrice || 0));
     const rawDesigner = req.body.designerUnitPrice ?? req.body.designerPricePerSqft;
     const designerUnitPrice =
@@ -6886,9 +6910,11 @@ async function startServer() {
     const costPct = (biz?.productionCostPercent ?? 74) / 100;
     const rawMat = String(req.body.material || '').trim().toLowerCase();
     const lfMaterial: 'banner' | 'sav' | undefined = isLF
-      ? rawMat === 'sav' || rawMat.includes('sticker') || rawMat.includes('vinyl')
+      ? isSavOnly
         ? 'sav'
-        : 'banner'
+        : rawMat === 'sav' || rawMat.includes('sticker') || rawMat.includes('vinyl')
+          ? 'sav'
+          : 'banner'
       : undefined;
     const lfLength =
       isLF && req.body.length !== undefined && req.body.length !== '' && Number(req.body.length) > 0
@@ -6979,7 +7005,8 @@ async function startServer() {
         return;
       }
       const category = normalizeServerCatalogCategory(raw?.category);
-      const isLF = category === 'Large Format Printing';
+      const isLF = isSizedCatalogCategory(category);
+      const isSavOnly = isSavOnlyCatalogCategory(category);
       const unitPrice = Math.round(rawPrice * 100) / 100;
       const rawDes = raw?.designerUnitPrice ?? raw?.designerPricePerSqft;
       const designerVal =
@@ -6994,9 +7021,11 @@ async function startServer() {
       const kind: 'service' | 'product' = raw?.kind === 'product' ? 'product' : 'service';
       const rawMat = String(raw?.material || '').trim().toLowerCase();
       const lfMaterial: 'banner' | 'sav' | undefined = isLF
-        ? rawMat === 'sav' || rawMat.includes('sticker') || rawMat.includes('vinyl')
+        ? isSavOnly
           ? 'sav'
-          : 'banner'
+          : rawMat === 'sav' || rawMat.includes('sticker') || rawMat.includes('vinyl')
+            ? 'sav'
+            : 'banner'
         : undefined;
       const lfLength =
         isLF && raw?.length !== undefined && raw?.length !== '' && Number(raw.length) > 0
@@ -7131,9 +7160,12 @@ async function startServer() {
     if (b.taxRate !== undefined) item.taxRate = Math.max(0, Number(b.taxRate));
     if (b.status === 'active' || b.status === 'inactive') item.status = b.status;
 
-    const isLF = item.category === 'Large Format Printing';
+    const isLF = isSizedCatalogCategory(item.category);
+    const isSavOnly = isSavOnlyCatalogCategory(item.category);
     if (isLF) {
-      if (b.material !== undefined) {
+      if (isSavOnly) {
+        item.material = 'sav';
+      } else if (b.material !== undefined) {
         const rm = String(b.material || '').trim().toLowerCase();
         item.material = rm === 'sav' || rm.includes('sticker') || rm.includes('vinyl') ? 'sav' : 'banner';
       }
@@ -11734,6 +11766,9 @@ async function startServer() {
       if (!out.code && typeof out.sku === 'string') out.code = out.sku;
       out.code = String(out.code || `IMP-${String(index + 1).padStart(4, '0')}`).trim();
       out.category = normalizeServerCatalogCategory(out.category);
+      if (isSavOnlyCatalogCategory(out.category as string)) {
+        out.material = 'sav';
+      }
       if (out.unitPrice === undefined && out.price !== undefined) out.unitPrice = Number(out.price) || 0;
       if (out.unitPrice === undefined && out.sellingPrice !== undefined) out.unitPrice = Number(out.sellingPrice) || 0;
       out.unitPrice = Math.max(0, Number(out.unitPrice || 0));

@@ -9,6 +9,7 @@ import type {
 
 export const CATALOG_CATEGORIES: readonly CatalogCategory[] = [
   'Large Format Printing',
+  'Labels',
   'General Printing',
   'Customization',
   'Frames',
@@ -17,14 +18,31 @@ export const CATALOG_CATEGORIES: readonly CatalogCategory[] = [
 ] as const;
 
 export const LARGE_FORMAT_CATEGORY: CatalogCategory = 'Large Format Printing';
+export const LABELS_CATEGORY: CatalogCategory = 'Labels';
 
+export function isLabelsCategory(category?: string | null): boolean {
+  return String(category || '').trim().toLowerCase() === LABELS_CATEGORY.toLowerCase();
+}
+
+export function isSavOnlyCategory(category?: string | null): boolean {
+  return isLabelsCategory(category);
+}
+
+/**
+ * Both 'Large Format Printing' and 'Labels' use sq.ft dimension sizing and
+ * Designer vs Non-Designer pricing (Labels is locked strictly to SAV / Sticker).
+ */
 export function isLargeFormatCategory(category?: string | null): boolean {
-  return String(category || '').trim().toLowerCase() === LARGE_FORMAT_CATEGORY.toLowerCase();
+  const val = String(category || '').trim().toLowerCase();
+  return val === LARGE_FORMAT_CATEGORY.toLowerCase() || val === LABELS_CATEGORY.toLowerCase();
 }
 
 export function normalizeCatalogCategory(raw?: string | null): CatalogCategory {
   const val = String(raw || '').trim().toLowerCase();
   if (!val) return 'Others';
+  if (val.includes('label')) {
+    return 'Labels';
+  }
   if (
     val.includes('large') ||
     val.includes('banner') ||
@@ -91,6 +109,15 @@ export function normalizeLargeFormatMaterial(
     return 'sav';
   }
   return 'banner';
+}
+
+export function enforceCategoryMaterial(
+  category?: string | null,
+  material?: LargeFormatMaterial | null,
+  itemName?: string | null
+): LargeFormatMaterial {
+  if (isSavOnlyCategory(category)) return 'sav';
+  return material || normalizeLargeFormatMaterial(undefined, itemName);
 }
 
 export function normalizeDimensionUnit(raw?: string | null): DimensionUnit {
@@ -202,7 +229,13 @@ export function getLargeFormatSqftRate(
     if (typeof std === 'number' && !Number.isNaN(std) && std > 0) return std;
   }
   const mat: LargeFormatMaterial =
-    fallbackMaterial === 'sav' ? 'sav' : item?.material === 'sav' ? 'sav' : 'banner';
+    item && isSavOnlyCategory(item.category)
+      ? 'sav'
+      : fallbackMaterial === 'sav'
+        ? 'sav'
+        : item?.material === 'sav'
+          ? 'sav'
+          : 'banner';
   const rates = getBusinessSqftRates(mat, business);
   return pricingTier === 'designer' ? rates.designerRate : rates.nonDesignerRate;
 }
@@ -214,7 +247,7 @@ export interface ParsedCatalogRow {
   category: CatalogCategory;
   kind: 'service' | 'product';
   unit: string;
-  /** May be null before clicking "Calculate Prices" on Large Format rows with Length & Breadth */
+  /** May be null before clicking "Calculate Prices" on Large Format / Labels rows with Length & Breadth */
   unitPrice: number | null;
   designerUnitPrice?: number;
   pricePerSqft?: number;
@@ -238,7 +271,7 @@ export function calculateBulkLargeFormatRows(
   const next = rows.map((row) => {
     if (!isLargeFormatCategory(row.category)) return row;
     if (!row.length || !row.breadth || row.length <= 0 || row.breadth <= 0) return row;
-    const material = row.material || normalizeLargeFormatMaterial(undefined, row.name);
+    const material = enforceCategoryMaterial(row.category, row.material, row.name);
     const dimUnit = row.dimensionUnit || normalizeDimensionUnit(row.unit);
     const calc = calculateLargeFormatPricing({
       length: row.length,
@@ -288,6 +321,21 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
       Unit: 'inches',
       Length: 24,
       Breadth: 36,
+      Kind: 'service',
+      [`Non-Designer Price (${currency})`]: '',
+      [`Designer Price (${currency})`]: '',
+      [`Cost Price (${currency})`]: '',
+      'Tax %': 0,
+      Status: 'active',
+    },
+    {
+      SKU: 'LB-001',
+      Name: 'Product Label Sticker 3 x 2 inches',
+      Category: 'Labels',
+      Material: 'sav',
+      Unit: 'inches',
+      Length: 3,
+      Breadth: 2,
       Kind: 'service',
       [`Non-Designer Price (${currency})`]: '',
       [`Designer Price (${currency})`]: '',
@@ -382,34 +430,34 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
     },
     {
       Column: 'Material',
-      Required: 'Large Format only',
-      Notes: 'Enter "banner" (or "flexy") or "sav" (sticker). If left blank, the system detects SAV from the item name or defaults to banner.',
+      Required: 'LF / Labels only',
+      Notes: 'Enter "banner" (or "flexy") or "sav" (sticker). Note: Labels always use "sav" (Sticker) only.',
     },
     {
       Column: 'Unit',
       Required: 'Optional',
-      Notes: 'For Large Format Printing, enter "ft" or "inches" to enable auto price calculation. Other units: piece, pack, book, job, set.',
+      Notes: 'For Large Format Printing & Labels, enter "ft" or "inches" to enable auto price calculation. Other units: piece, pack, book, job, set.',
     },
     {
       Column: 'Length',
-      Required: 'Large Format auto-calc',
+      Required: 'LF / Labels auto-calc',
       Notes: 'Numeric length (L). Combined "Size" column like "5 x 3" or "24 x 36" is also supported.',
     },
     {
       Column: 'Breadth',
-      Required: 'Large Format auto-calc',
+      Required: 'LF / Labels auto-calc',
       Notes: 'Numeric breadth (B). Formula: ft => (L * B) * sq.ft rate; inches => (L * B / 144) * sq.ft rate.',
     },
     { Column: 'Kind', Required: 'Optional', Notes: 'service or product (defaults to service).' },
     {
       Column: `Non-Designer Price (${currency})`,
-      Required: 'Required (or blank for LF)',
-      Notes: 'Leave blank for Large Format items with Length & Breadth, then click "Calculate Prices" after uploading.',
+      Required: 'Required (or blank for LF/Labels)',
+      Notes: 'Leave blank for Large Format or Labels items with Length & Breadth, then click "Calculate Prices" after uploading.',
     },
     {
       Column: `Designer Price (${currency})`,
-      Required: 'Large Format only',
-      Notes: 'Calculated automatically when you click "Calculate Prices" for Large Format items; leave blank for other categories.',
+      Required: 'LF / Labels only',
+      Notes: 'Calculated automatically when you click "Calculate Prices" for Large Format & Labels items; leave blank for other categories.',
     },
     {
       Column: `Cost Price (${currency})`,
@@ -529,7 +577,7 @@ export async function parseCatalogExcelFile(
 
     if (largeFormat) {
       const rawMat = String(pickCell(rec, ['material', 'media', 'substrate']) || '').trim();
-      material = normalizeLargeFormatMaterial(rawMat, name);
+      material = isSavOnlyCategory(category) ? 'sav' : normalizeLargeFormatMaterial(rawMat, name);
 
       const lenVal = parseNumber(pickCell(rec, ['length', 'length (l)', 'len', 'l', 'height', 'h']));
       const brdVal = parseNumber(pickCell(rec, ['breadth', 'breath', 'breadth (b)', 'width', 'w', 'b']));

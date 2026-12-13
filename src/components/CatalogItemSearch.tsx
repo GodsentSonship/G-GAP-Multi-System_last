@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Plus, Search, X } from 'lucide-react';
 import type { CatalogItem } from '../types/ggap';
-import { getEffectiveItemPrice, isLargeFormatCategory } from '../lib/catalog';
+import { getEffectiveItemPrice, isLabelsCategory, isLargeFormatCategory } from '../lib/catalog';
 import { formatMoney } from '../lib/format';
 
 function filterCatalogItems(items: CatalogItem[], rawQuery: string): CatalogItem[] {
@@ -35,14 +35,16 @@ function filterCatalogItems(items: CatalogItem[], rawQuery: string): CatalogItem
 
 function renderItemMeta(it: CatalogItem): string {
   const isLF = isLargeFormatCategory(it.category);
+  const isLabels = isLabelsCategory(it.category);
   const hasDims = Boolean(isLF && it.length && it.breadth);
   const parts: string[] = [];
   if (it.code) parts.push(it.code);
   if (isLF) {
+    const catLabel = isLabels ? 'Labels · SAV' : 'Large Format';
     parts.push(
       hasDims
-        ? `${it.length}×${it.breadth} ${it.dimensionUnit || 'ft'} · Large Format`
-        : 'Large Format / sq.ft'
+        ? `${it.length}×${it.breadth} ${it.dimensionUnit || 'ft'} · ${catLabel}`
+        : `${catLabel} / sq.ft`
     );
   } else if (it.category) {
     parts.push(it.category);

@@ -48,7 +48,9 @@ import {
   downloadCatalogTemplateXlsx,
   getBusinessSqftRates,
   getEffectiveItemPrice,
+  isLabelsCategory,
   isLargeFormatCategory,
+  isSavOnlyCategory,
   normalizeDimensionUnit,
   normalizeLargeFormatMaterial,
   parseCatalogExcelFile,
@@ -2092,33 +2094,38 @@ export function ItemsPage() {
   const prodCostPct = activeBusiness?.productionCostPercent ?? 74;
 
   function applyAddFormCalc(next: typeof form): typeof form {
-    if (!isLargeFormatCategory(next.category)) return next;
-    const L = Number(next.length);
-    const B = Number(next.breadth);
-    if (next.length.trim() !== '' && next.breadth.trim() !== '' && L > 0 && B > 0) {
+    const effectiveMat: LargeFormatMaterial = isSavOnlyCategory(next.category) ? 'sav' : next.material;
+    const normalized = effectiveMat === next.material ? next : { ...next, material: effectiveMat };
+    if (!isLargeFormatCategory(normalized.category)) return normalized;
+    const L = Number(normalized.length);
+    const B = Number(normalized.breadth);
+    if (normalized.length.trim() !== '' && normalized.breadth.trim() !== '' && L > 0 && B > 0) {
       const calc = calculateLargeFormatPricing({
         length: L,
         breadth: B,
-        unit: next.dimensionUnit,
-        material: next.material,
+        unit: normalized.dimensionUnit,
+        material: effectiveMat,
         business: activeBusiness,
       });
       return {
-        ...next,
-        unit: next.dimensionUnit,
+        ...normalized,
+        material: effectiveMat,
+        unit: normalized.dimensionUnit,
         unitPrice: String(calc.nonDesignerPrice),
         designerUnitPrice: String(calc.designerPrice),
       };
     }
-    return next;
+    return normalized;
   }
 
   function applyEditFormCalc(next: CatalogItem): CatalogItem {
     if (!isLargeFormatCategory(next.category)) return next;
+    const mat: LargeFormatMaterial = isSavOnlyCategory(next.category)
+      ? 'sav'
+      : next.material || normalizeLargeFormatMaterial(undefined, next.name);
     const L = Number(next.length || 0);
     const B = Number(next.breadth || 0);
     if (L > 0 && B > 0) {
-      const mat: LargeFormatMaterial = next.material || normalizeLargeFormatMaterial(undefined, next.name);
       const dimUnit: DimensionUnit = next.dimensionUnit || normalizeDimensionUnit(next.unit);
       const calc = calculateLargeFormatPricing({
         length: L,
@@ -2138,7 +2145,7 @@ export function ItemsPage() {
         designerPricePerSqft: calc.designerRate,
       };
     }
-    return next;
+    return mat === next.material ? next : { ...next, material: mat };
   }
 
   const allItems = useMemo(
@@ -2186,10 +2193,11 @@ export function ItemsPage() {
     try {
       const sell = Number(form.unitPrice || 0);
       const isLF = isLargeFormatCategory(form.category);
+      const effectiveMat: LargeFormatMaterial = isSavOnlyCategory(form.category) ? 'sav' : form.material;
       const lenNum = Number(form.length);
       const brdNum = Number(form.breadth);
       const hasDims = isLF && form.length.trim() !== '' && form.breadth.trim() !== '' && lenNum > 0 && brdNum > 0;
-      const rates = isLF ? getBusinessSqftRates(form.material, activeBusiness) : undefined;
+      const rates = isLF ? getBusinessSqftRates(effectiveMat, activeBusiness) : undefined;
       const designerPrice =
         isLF && form.designerUnitPrice.trim() !== '' ? Number(form.designerUnitPrice) : undefined;
       const cost =
@@ -2206,7 +2214,7 @@ export function ItemsPage() {
         unitPrice: sell,
         ...(isLF
           ? {
-              material: form.material,
+              material: effectiveMat,
               ...(hasDims ? { length: lenNum, breadth: brdNum, dimensionUnit: form.dimensionUnit } : {}),
               ...(hasDims && rates
                 ? { pricePerSqft: rates.nonDesignerRate, designerPricePerSqft: rates.designerRate }
@@ -2250,6 +2258,9 @@ export function ItemsPage() {
     setBusy(true);
     try {
       const isLF = isLargeFormatCategory(editing.category);
+      const effectiveMat: LargeFormatMaterial = isSavOnlyCategory(editing.category)
+        ? 'sav'
+        : editing.material || 'banner';
       const hasDims = Boolean(isLF && editing.length && editing.breadth && editing.length > 0 && editing.breadth > 0);
       await api.updateItem(editing.id, {
         name: editing.name,
@@ -2260,7 +2271,7 @@ export function ItemsPage() {
         unitPrice: Number(editing.unitPrice),
         ...(isLF
           ? {
-              material: editing.material || 'banner',
+              material: effectiveMat,
               length: editing.length ?? '',
               breadth: editing.breadth ?? '',
               dimensionUnit: editing.dimensionUnit || 'ft',
@@ -2335,7 +2346,9 @@ export function ItemsPage() {
     setBulkRows((prev) =>
       prev.map((r) => {
         if (r.rowNumber !== rowNumber) return r;
-        const material = patch.material ?? r.material ?? 'banner';
+        const material: LargeFormatMaterial = isSavOnlyCategory(r.category)
+          ? 'sav'
+          : patch.material ?? r.material ?? 'banner';
         const dimensionUnit = patch.dimensionUnit ?? r.dimensionUnit ?? 'ft';
         if (r.length && r.breadth && r.length > 0 && r.breadth > 0) {
           const calc = calculateLargeFormatPricing({
@@ -2379,7 +2392,7 @@ export function ItemsPage() {
     if (bulkRows.length === 0) return;
     if (bulkUncalculatedCount > 0) {
       toast(
-        `${bulkUncalculatedCount} Large Format row${bulkUncalculatedCount === 1 ? '' : 's'} need prices — click "Calculate Prices" first.`,
+        `${bulkUncalculatedCount} Large Format / Labels row${bulkUncalculatedCount === 1 ? '' : 's'} need prices — click "Calculate Prices" first.`,
         'error'
       );
       setBulkTab('calculate');
@@ -2400,7 +2413,7 @@ export function ItemsPage() {
           designerUnitPrice: r.designerUnitPrice,
           pricePerSqft: r.pricePerSqft,
           designerPricePerSqft: r.designerPricePerSqft,
-          material: r.material,
+          material: isSavOnlyCategory(r.category) ? 'sav' : r.material,
           length: r.length,
           breadth: r.breadth,
           dimensionUnit: r.dimensionUnit,
@@ -2428,6 +2441,7 @@ export function ItemsPage() {
   }
 
   const formIsLargeFormat = isLargeFormatCategory(form.category);
+  const formIsLabels = isLabelsCategory(form.category);
   const formLfCalc = useMemo(() => {
     if (!formIsLargeFormat) return null;
     const L = Number(form.length);
@@ -2437,11 +2451,12 @@ export function ItemsPage() {
       length: L,
       breadth: B,
       unit: form.dimensionUnit,
-      material: form.material,
+      material: isSavOnlyCategory(form.category) ? 'sav' : form.material,
       business: activeBusiness,
     });
-  }, [formIsLargeFormat, form.length, form.breadth, form.dimensionUnit, form.material, activeBusiness]);
+  }, [formIsLargeFormat, form.category, form.length, form.breadth, form.dimensionUnit, form.material, activeBusiness]);
   const editIsLargeFormat = editing ? isLargeFormatCategory(editing.category) : false;
+  const editIsLabels = editing ? isLabelsCategory(editing.category) : false;
   const editLfCalc = useMemo(() => {
     if (!editing || !editIsLargeFormat) return null;
     const L = Number(editing.length || 0);
@@ -2451,7 +2466,7 @@ export function ItemsPage() {
       length: L,
       breadth: B,
       unit: editing.dimensionUnit || 'ft',
-      material: editing.material || 'banner',
+      material: isSavOnlyCategory(editing.category) ? 'sav' : editing.material || 'banner',
       business: activeBusiness,
     });
   }, [editing, editIsLargeFormat, activeBusiness]);
@@ -2583,7 +2598,7 @@ export function ItemsPage() {
         <div className="rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 font-semibold text-foreground">
             <Calculator className="size-4 text-primary" />
-            Large Format Printing — Default Sq.ft Reference (Designer vs Non-Designer applies only to Large Format)
+            Large Format Printing &amp; Labels — Default Sq.ft Reference (Labels always use SAV rates)
           </div>
           <div className="flex flex-wrap gap-4 tabular-nums text-muted-foreground">
             <span>
@@ -2613,7 +2628,13 @@ export function ItemsPage() {
           <div className="grid gap-3 sm:grid-cols-4">
             <input
               required
-              placeholder={formIsLargeFormat ? 'Item name (e.g. Flexy Banner 5 x 3 ft) *' : 'Item name *'}
+              placeholder={
+                formIsLabels
+                  ? 'Item name (e.g. Product Label Sticker 3 x 2 in) *'
+                  : formIsLargeFormat
+                    ? 'Item name (e.g. Flexy Banner 5 x 3 ft) *'
+                    : 'Item name *'
+              }
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
@@ -2627,6 +2648,7 @@ export function ItemsPage() {
                   applyAddFormCalc({
                     ...prev,
                     category: nextCat,
+                    material: isSavOnlyCategory(nextCat) ? 'sav' : prev.material,
                     unit: nextIsLF ? prev.dimensionUnit : prev.unit === 'ft' || prev.unit === 'inches' || prev.unit === 'sq.ft' ? 'piece' : prev.unit,
                     designerUnitPrice: nextIsLF ? prev.designerUnitPrice : '',
                     length: nextIsLF ? prev.length : '',
@@ -2657,7 +2679,9 @@ export function ItemsPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                   <Calculator className="size-3.5 text-primary" />
-                  Large Format Size &amp; Price Calculator
+                  {formIsLabels
+                    ? 'Labels Size & Price Calculator (SAV / Sticker only)'
+                    : 'Large Format Size & Price Calculator'}
                 </span>
                 <span className="text-muted-foreground">
                   {form.dimensionUnit === 'inches'
@@ -2669,22 +2693,34 @@ export function ItemsPage() {
                 <label className="space-y-1 text-xs">
                   <span className="font-medium text-muted-foreground">Material</span>
                   <select
-                    value={form.material}
+                    value={formIsLabels ? 'sav' : form.material}
+                    disabled={formIsLabels}
                     onChange={(e) =>
                       setForm((prev) =>
                         applyAddFormCalc({ ...prev, material: e.target.value as LargeFormatMaterial })
                       )
                     }
-                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                    className={`h-10 w-full rounded-md border border-input px-3 text-sm ${
+                      formIsLabels ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
+                    }`}
                   >
-                    <option value="banner">
-                      Banner / Flexy ({formatMoney(activeBusiness?.flexyPricePerSqft ?? 4, currency)} /{' '}
-                      {formatMoney(activeBusiness?.flexyPricePerSqftDesigner ?? 3, currency)})
-                    </option>
-                    <option value="sav">
-                      SAV / Sticker ({formatMoney(activeBusiness?.savPricePerSqft ?? 3.5, currency)} /{' '}
-                      {formatMoney(activeBusiness?.savPricePerSqftDesigner ?? 2.6, currency)})
-                    </option>
+                    {formIsLabels ? (
+                      <option value="sav">
+                        SAV / Sticker ({formatMoney(activeBusiness?.savPricePerSqft ?? 3.5, currency)} /{' '}
+                        {formatMoney(activeBusiness?.savPricePerSqftDesigner ?? 2.6, currency)}) — Labels only
+                      </option>
+                    ) : (
+                      <>
+                        <option value="banner">
+                          Banner / Flexy ({formatMoney(activeBusiness?.flexyPricePerSqft ?? 4, currency)} /{' '}
+                          {formatMoney(activeBusiness?.flexyPricePerSqftDesigner ?? 3, currency)})
+                        </option>
+                        <option value="sav">
+                          SAV / Sticker ({formatMoney(activeBusiness?.savPricePerSqft ?? 3.5, currency)} /{' '}
+                          {formatMoney(activeBusiness?.savPricePerSqftDesigner ?? 2.6, currency)})
+                        </option>
+                      </>
+                    )}
                   </select>
                 </label>
                 <label className="space-y-1 text-xs">
@@ -2885,7 +2921,7 @@ export function ItemsPage() {
                     ...editing,
                     category: nextCat,
                     unit: nextIsLF ? editing.dimensionUnit || 'ft' : editing.unit === 'sq.ft' || editing.unit === 'ft' || editing.unit === 'inches' ? 'piece' : editing.unit,
-                    material: nextIsLF ? editing.material || 'banner' : undefined,
+                    material: nextIsLF ? (isSavOnlyCategory(nextCat) ? 'sav' : editing.material || 'banner') : undefined,
                     length: nextIsLF ? editing.length : undefined,
                     breadth: nextIsLF ? editing.breadth : undefined,
                     dimensionUnit: nextIsLF ? editing.dimensionUnit || 'ft' : undefined,
@@ -2915,14 +2951,23 @@ export function ItemsPage() {
             <div className="rounded-lg border border-primary/25 bg-background p-3 space-y-2">
               <div className="grid gap-2 sm:grid-cols-4 text-xs">
                 <select
-                  value={editing.material || 'banner'}
+                  value={editIsLabels ? 'sav' : editing.material || 'banner'}
+                  disabled={editIsLabels}
                   onChange={(e) =>
                     setEditing(applyEditFormCalc({ ...editing, material: e.target.value as LargeFormatMaterial }))
                   }
-                  className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                  className={`h-9 rounded-md border border-input px-2.5 text-xs ${
+                    editIsLabels ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
+                  }`}
                 >
-                  <option value="banner">Banner / Flexy</option>
-                  <option value="sav">SAV / Sticker</option>
+                  {editIsLabels ? (
+                    <option value="sav">SAV / Sticker (Labels only)</option>
+                  ) : (
+                    <>
+                      <option value="banner">Banner / Flexy</option>
+                      <option value="sav">SAV / Sticker</option>
+                    </>
+                  )}
                 </select>
                 <select
                   value={editing.dimensionUnit || 'ft'}
@@ -3254,8 +3299,8 @@ export function ItemsPage() {
               <div className="text-xs text-muted-foreground space-y-0.5">
                 <div className="font-medium text-foreground">Need the expected column layout?</div>
                 <div>
-                  Valid categories: {CATALOG_CATEGORIES.join(' · ')}. Designer price is stored only for{' '}
-                  <strong>Large Format Printing</strong>.
+                  Valid categories: {CATALOG_CATEGORIES.join(' · ')}. Designer price is stored for{' '}
+                  <strong>Large Format Printing</strong> &amp; <strong>Labels</strong> (SAV / Sticker only).
                 </div>
               </div>
               <button
@@ -3387,18 +3432,28 @@ export function ItemsPage() {
                             <td className="px-2.5 py-1.5 whitespace-nowrap">{r.category}</td>
                             <td className="px-2.5 py-1.5">
                               {hasDims ? (
-                                <select
-                                  value={r.material || 'banner'}
-                                  onChange={(e) =>
-                                    updateBulkLargeFormatRow(r.rowNumber, {
-                                      material: e.target.value as LargeFormatMaterial,
-                                    })
-                                  }
-                                  className="h-7 rounded border border-input bg-background px-1.5 text-[11px]"
-                                >
-                                  <option value="banner">Banner</option>
-                                  <option value="sav">SAV</option>
-                                </select>
+                                isSavOnlyCategory(r.category) ? (
+                                  <select
+                                    value="sav"
+                                    disabled
+                                    className="h-7 rounded border border-input bg-muted text-muted-foreground px-1.5 text-[11px] cursor-not-allowed"
+                                  >
+                                    <option value="sav">SAV</option>
+                                  </select>
+                                ) : (
+                                  <select
+                                    value={r.material || 'banner'}
+                                    onChange={(e) =>
+                                      updateBulkLargeFormatRow(r.rowNumber, {
+                                        material: e.target.value as LargeFormatMaterial,
+                                      })
+                                    }
+                                    className="h-7 rounded border border-input bg-background px-1.5 text-[11px]"
+                                  >
+                                    <option value="banner">Banner</option>
+                                    <option value="sav">SAV</option>
+                                  </select>
+                                )
                               ) : (
                                 <span className="text-muted-foreground">—</span>
                               )}
@@ -4753,28 +4808,32 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
   const [submitting, setSubmitting] = useState(false);
 
   function applyQuickItemCalc(next: typeof itemForm): typeof itemForm {
-    if (!isLargeFormatCategory(next.category)) return next;
-    const L = Number(next.length);
-    const B = Number(next.breadth);
-    if (next.length.trim() !== '' && next.breadth.trim() !== '' && L > 0 && B > 0) {
+    const enforcedMat: LargeFormatMaterial = isSavOnlyCategory(next.category) ? 'sav' : next.material;
+    const normalized = enforcedMat === next.material ? next : { ...next, material: enforcedMat };
+    if (!isLargeFormatCategory(normalized.category)) return normalized;
+    const L = Number(normalized.length);
+    const B = Number(normalized.breadth);
+    if (normalized.length.trim() !== '' && normalized.breadth.trim() !== '' && L > 0 && B > 0) {
       const calc = calculateLargeFormatPricing({
         length: L,
         breadth: B,
-        unit: next.dimensionUnit,
-        material: next.material,
+        unit: normalized.dimensionUnit,
+        material: enforcedMat,
         business: activeBusiness,
       });
       return {
-        ...next,
-        unit: next.dimensionUnit,
+        ...normalized,
+        material: enforcedMat,
+        unit: normalized.dimensionUnit,
         unitPrice: String(calc.nonDesignerPrice),
         designerUnitPrice: String(calc.designerPrice),
       };
     }
-    return next;
+    return normalized;
   }
 
   const quickItemIsLF = isLargeFormatCategory(itemForm.category);
+  const quickItemIsLabels = isLabelsCategory(itemForm.category);
   const quickItemLfCalc = useMemo(() => {
     if (!quickItemIsLF) return null;
     const L = Number(itemForm.length);
@@ -4784,10 +4843,10 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
       length: L,
       breadth: B,
       unit: itemForm.dimensionUnit,
-      material: itemForm.material,
+      material: isSavOnlyCategory(itemForm.category) ? 'sav' : itemForm.material,
       business: activeBusiness,
     });
-  }, [quickItemIsLF, itemForm.length, itemForm.breadth, itemForm.dimensionUnit, itemForm.material, activeBusiness]);
+  }, [quickItemIsLF, itemForm.category, itemForm.length, itemForm.breadth, itemForm.dimensionUnit, itemForm.material, activeBusiness]);
 
   function handleDocDateChange(nextIso: string) {
     setDocDate(nextIso);
@@ -4805,8 +4864,9 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
         if (!isLargeFormatCategory(cat)) return l;
 
         if (l.calcOpen && l.widthFt && l.heightFt) {
-          const lfMat: LargeFormatMaterial =
-            l.lfMaterial || (l.material === 'sav' ? 'sav' : matched?.material || 'banner');
+          const lfMat: LargeFormatMaterial = isSavOnlyCategory(cat)
+            ? 'sav'
+            : l.lfMaterial || (l.material === 'sav' ? 'sav' : matched?.material || 'banner');
           const dimUnit: DimensionUnit = l.dimUnit || matched?.dimensionUnit || 'ft';
           const calc = calculateLargeFormatPricing({
             length: l.widthFt,
@@ -4816,7 +4876,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
             business: activeBusiness,
           });
           const unitPrice = nextTier === 'designer' ? calc.designerPrice : calc.nonDesignerPrice;
-          const label = matched ? matched.name : lfMat === 'sav' ? 'SAV' : 'BANNER';
+          const label = matched ? matched.name : isLabelsCategory(cat) ? 'LABEL (SAV)' : lfMat === 'sav' ? 'SAV' : 'BANNER';
           const unitLbl = dimUnit === 'inches' ? 'in' : 'ft';
           const next: BuilderLine = {
             ...l,
@@ -4859,26 +4919,30 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     lfMaterial: LargeFormatMaterial,
     lengthVal: number,
     breadthVal: number,
-    dimUnit: DimensionUnit = 'ft'
+    dimUnit: DimensionUnit = 'ft',
+    categoryOverride?: CatalogCategory
   ) {
     const L = Math.max(0, Number(lengthVal || 0));
     const B = Math.max(0, Number(breadthVal || 0));
     const current = lines[idx];
     const matched = current?.itemId ? items.find((i) => i.id === current.itemId) : undefined;
+    const rawCat = categoryOverride || matched?.category || current?.category || LARGE_FORMAT_CATEGORY;
+    const activeCat: CatalogCategory = isLargeFormatCategory(rawCat) ? (rawCat as CatalogCategory) : LARGE_FORMAT_CATEGORY;
+    const effectiveMaterial: LargeFormatMaterial = isSavOnlyCategory(activeCat) ? 'sav' : lfMaterial;
     const calc = calculateLargeFormatPricing({
       length: L,
       breadth: B,
       unit: dimUnit,
-      material: lfMaterial,
+      material: effectiveMaterial,
       business: activeBusiness,
     });
     const unitPrice = pricingTier === 'designer' ? calc.designerPrice : calc.nonDesignerPrice;
-    const label = matched ? matched.name : lfMaterial === 'sav' ? 'SAV' : 'BANNER';
+    const label = matched ? matched.name : isLabelsCategory(activeCat) ? 'LABEL (SAV)' : effectiveMaterial === 'sav' ? 'SAV' : 'BANNER';
     const unitLbl = dimUnit === 'inches' ? 'in' : 'ft';
     updateLine(idx, {
-      category: LARGE_FORMAT_CATEGORY,
-      lfMaterial,
-      material: lfMaterial === 'sav' ? 'sav' : 'flexy',
+      category: activeCat,
+      lfMaterial: effectiveMaterial,
+      material: effectiveMaterial === 'sav' ? 'sav' : 'flexy',
       dimUnit,
       widthFt: L,
       heightFt: B,
@@ -4900,6 +4964,11 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     if (!itm) return;
     const cat = itm.category || 'Others';
     const isLF = isLargeFormatCategory(cat);
+    const enforcedMat: LargeFormatMaterial | undefined = isLF
+      ? isSavOnlyCategory(cat)
+        ? 'sav'
+        : itm.material || 'banner'
+      : undefined;
     updateLine(idx, {
       itemId: itm.id,
       mode: 'catalog',
@@ -4908,8 +4977,8 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
       unitPrice: getEffectiveItemPrice(itm, pricingTier),
       nonDesignerUnitPrice: isLF ? itm.unitPrice : undefined,
       designerUnitPrice: isLF ? itm.designerUnitPrice : undefined,
-      lfMaterial: isLF ? itm.material || 'banner' : undefined,
-      material: isLF && itm.material === 'sav' ? 'sav' : 'flexy',
+      lfMaterial: enforcedMat,
+      material: isLF && enforcedMat === 'sav' ? 'sav' : 'flexy',
       dimUnit: isLF ? itm.dimensionUnit || 'ft' : undefined,
       widthFt: isLF && itm.length ? itm.length : lines[idx]?.widthFt,
       heightFt: isLF && itm.breadth ? itm.breadth : lines[idx]?.heightFt,
@@ -5049,10 +5118,11 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     setItemBusy(true);
     try {
       const isLF = isLargeFormatCategory(itemForm.category);
+      const effectiveMat: LargeFormatMaterial = isSavOnlyCategory(itemForm.category) ? 'sav' : itemForm.material;
       const lenNum = Number(itemForm.length);
       const brdNum = Number(itemForm.breadth);
       const hasDims = isLF && itemForm.length.trim() !== '' && itemForm.breadth.trim() !== '' && lenNum > 0 && brdNum > 0;
-      const rates = isLF ? getBusinessSqftRates(itemForm.material, activeBusiness) : undefined;
+      const rates = isLF ? getBusinessSqftRates(effectiveMat, activeBusiness) : undefined;
       const designerVal =
         isLF && itemForm.designerUnitPrice.trim() !== '' ? Number(itemForm.designerUnitPrice) : undefined;
       const created = await api.createItem({
@@ -5065,7 +5135,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
         unitPrice: Number(itemForm.unitPrice || 0),
         ...(isLF
           ? {
-              material: itemForm.material,
+              material: effectiveMat,
               ...(hasDims ? { length: lenNum, breadth: brdNum, dimensionUnit: itemForm.dimensionUnit } : {}),
               ...(hasDims && rates
                 ? { pricePerSqft: rates.nonDesignerRate, designerPricePerSqft: rates.designerRate }
@@ -5084,7 +5154,8 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
         unitPrice: getEffectiveItemPrice(created, pricingTier),
         nonDesignerUnitPrice: isLF ? created.unitPrice : undefined,
         designerUnitPrice: isLF ? created.designerUnitPrice : undefined,
-        lfMaterial: isLF ? created.material || itemForm.material : undefined,
+        lfMaterial: isLF ? (isSavOnlyCategory(created.category || itemForm.category) ? 'sav' : created.material || effectiveMat) : undefined,
+        material: isLF && (isSavOnlyCategory(created.category || itemForm.category) || created.material === 'sav') ? 'sav' : 'flexy',
         dimUnit: isLF ? created.dimensionUnit || itemForm.dimensionUnit : undefined,
         widthFt: hasDims ? lenNum : undefined,
         heightFt: hasDims ? brdNum : undefined,
@@ -5146,7 +5217,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
           unitPrice: Math.max(0, Number(l.unitPrice || 0)),
           discount: Math.max(0, Number(l.discount || 0)),
           taxRate: Math.max(0, Number(l.taxRate || 0)),
-          material: hasDims ? (l.lfMaterial === 'sav' ? 'sav' : 'flexy') : undefined,
+          material: hasDims ? (isSavOnlyCategory(cat) || l.lfMaterial === 'sav' ? 'sav' : 'flexy') : undefined,
           widthFt: hasDims ? (dimUnit === 'inches' ? Math.round(((l.widthFt || 0) / 12) * 100) / 100 : l.widthFt) : undefined,
           heightFt: hasDims ? (dimUnit === 'inches' ? Math.round(((l.heightFt || 0) / 12) * 100) / 100 : l.heightFt) : undefined,
           total: l.total,
@@ -5405,7 +5476,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                 <option value="designer">Designer prices</option>
               </select>
               <p className="text-xs text-muted-foreground">
-                Designer vs Non-Designer pricing applies to Large Format Printing items only.
+                Designer vs Non-Designer pricing applies to Large Format Printing &amp; Labels (SAV only) items.
               </p>
             </div>
           </div>
@@ -5571,12 +5642,19 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                               onChange={(e) => {
                                 const nextCat = e.target.value as CatalogCategory;
                                 const nextIsLF = isLargeFormatCategory(nextCat);
+                                const nextIsSavOnly = isSavOnlyCategory(nextCat);
+                                if (nextIsLF && nextIsSavOnly && (line.widthFt || 0) > 0 && (line.heightFt || 0) > 0) {
+                                  updateLine(idx, { category: nextCat, calcOpen: true, lfMaterial: 'sav', material: 'sav' });
+                                  applySqftCalc(idx, 'sav', Number(line.widthFt || 0), Number(line.heightFt || 0), line.dimUnit || 'ft', nextCat);
+                                  return;
+                                }
                                 updateLine(idx, {
                                   category: nextCat,
                                   calcOpen: nextIsLF,
                                   ...(nextIsLF
                                     ? {
-                                        lfMaterial: line.lfMaterial || 'banner',
+                                        lfMaterial: nextIsSavOnly ? 'sav' : line.lfMaterial || 'banner',
+                                        material: nextIsSavOnly || line.lfMaterial === 'sav' ? 'sav' : 'flexy',
                                         dimUnit: line.dimUnit || 'ft',
                                       }
                                     : {}),
@@ -5653,8 +5731,10 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                         )}
 
                         {line.calcOpen && lineIsLF && (() => {
-                          const lfMat: LargeFormatMaterial =
-                            line.lfMaterial || (line.material === 'sav' ? 'sav' : 'banner');
+                          const lineIsSavOnly = isSavOnlyCategory(lineCategory);
+                          const lfMat: LargeFormatMaterial = lineIsSavOnly
+                            ? 'sav'
+                            : line.lfMaterial || (line.material === 'sav' ? 'sav' : 'banner');
                           const dimUnit: DimensionUnit = line.dimUnit || 'ft';
                           const L = Number(line.widthFt || 0);
                           const B = Number(line.heightFt || 0);
@@ -5673,14 +5753,23 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                               <div className="grid grid-cols-4 gap-1.5">
                                 <select
                                   value={lfMat}
+                                  disabled={lineIsSavOnly}
                                   onChange={(e) =>
-                                    applySqftCalc(idx, e.target.value as LargeFormatMaterial, L, B, dimUnit)
+                                    applySqftCalc(idx, e.target.value as LargeFormatMaterial, L, B, dimUnit, lineCategory)
                                   }
                                   aria-label="Material"
-                                  className="h-8 rounded border border-input bg-background px-1.5"
+                                  className={`h-8 rounded border border-input px-1.5 ${
+                                    lineIsSavOnly ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
+                                  }`}
                                 >
-                                  <option value="banner">Banner</option>
-                                  <option value="sav">SAV</option>
+                                  {lineIsSavOnly ? (
+                                    <option value="sav">SAV (Only)</option>
+                                  ) : (
+                                    <>
+                                      <option value="banner">Banner</option>
+                                      <option value="sav">SAV</option>
+                                    </>
+                                  )}
                                 </select>
                                 <select
                                   value={dimUnit}
@@ -5865,12 +5954,19 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                       onChange={(e) => {
                         const nextCat = e.target.value as CatalogCategory;
                         const nextIsLF = isLargeFormatCategory(nextCat);
+                        const nextIsSavOnly = isSavOnlyCategory(nextCat);
+                        if (nextIsLF && nextIsSavOnly && (line.widthFt || 0) > 0 && (line.heightFt || 0) > 0) {
+                          updateLine(idx, { category: nextCat, calcOpen: true, lfMaterial: 'sav', material: 'sav' });
+                          applySqftCalc(idx, 'sav', Number(line.widthFt || 0), Number(line.heightFt || 0), line.dimUnit || 'ft', nextCat);
+                          return;
+                        }
                         updateLine(idx, {
                           category: nextCat,
                           calcOpen: nextIsLF,
                           ...(nextIsLF
                             ? {
-                                lfMaterial: line.lfMaterial || 'banner',
+                                lfMaterial: nextIsSavOnly ? 'sav' : line.lfMaterial || 'banner',
+                                material: nextIsSavOnly || line.lfMaterial === 'sav' ? 'sav' : 'flexy',
                                 dimUnit: line.dimUnit || 'ft',
                               }
                             : {}),
@@ -5919,8 +6015,10 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                     </p>
                   )}
                   {line.calcOpen && lineIsLF && (() => {
-                    const lfMat: LargeFormatMaterial =
-                      line.lfMaterial || (line.material === 'sav' ? 'sav' : 'banner');
+                    const lineIsSavOnly = isSavOnlyCategory(lineCategory);
+                    const lfMat: LargeFormatMaterial = lineIsSavOnly
+                      ? 'sav'
+                      : line.lfMaterial || (line.material === 'sav' ? 'sav' : 'banner');
                     const dimUnit: DimensionUnit = line.dimUnit || 'ft';
                     const L = Number(line.widthFt || 0);
                     const B = Number(line.heightFt || 0);
@@ -5939,13 +6037,22 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                         <div className="grid grid-cols-2 gap-2">
                           <select
                             value={lfMat}
+                            disabled={lineIsSavOnly}
                             onChange={(e) =>
-                              applySqftCalc(idx, e.target.value as LargeFormatMaterial, L, B, dimUnit)
+                              applySqftCalc(idx, e.target.value as LargeFormatMaterial, L, B, dimUnit, lineCategory)
                             }
-                            className="h-9 rounded border border-input bg-background px-2"
+                            className={`h-9 rounded border border-input px-2 ${
+                              lineIsSavOnly ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
+                            }`}
                           >
-                            <option value="banner">Banner / Flexy</option>
-                            <option value="sav">SAV / Sticker</option>
+                            {lineIsSavOnly ? (
+                              <option value="sav">SAV / Sticker (Only)</option>
+                            ) : (
+                              <>
+                                <option value="banner">Banner / Flexy</option>
+                                <option value="sav">SAV / Sticker</option>
+                              </>
+                            )}
                           </select>
                           <select
                             value={dimUnit}
@@ -6363,7 +6470,13 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
             <div className="space-y-3">
               <input
                 required
-                placeholder={quickItemIsLF ? 'Item name (e.g. Flexy Banner 5 x 3 ft)*' : 'Product or service name*'}
+                placeholder={
+                  quickItemIsLabels
+                    ? 'Item name (e.g. Product Label Sticker 3 x 2 in)*'
+                    : quickItemIsLF
+                      ? 'Item name (e.g. Flexy Banner 5 x 3 ft)*'
+                      : 'Product or service name*'
+                }
                 value={itemForm.name}
                 onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })}
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
@@ -6377,6 +6490,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                     applyQuickItemCalc({
                       ...prev,
                       category: nextCat,
+                      material: isSavOnlyCategory(nextCat) ? 'sav' : prev.material,
                       unit: nextIsLF ? prev.dimensionUnit : prev.unit === 'ft' || prev.unit === 'inches' || prev.unit === 'sq.ft' ? 'piece' : prev.unit,
                       designerUnitPrice: nextIsLF ? prev.designerUnitPrice : '',
                       length: nextIsLF ? prev.length : '',
@@ -6398,7 +6512,9 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 font-semibold text-foreground">
                       <Calculator className="size-3.5 text-primary" />
-                      Size &amp; Price Calculator
+                      {quickItemIsLabels
+                        ? 'Labels Calculator (SAV / Sticker only)'
+                        : 'Size & Price Calculator'}
                     </span>
                     <span className="text-[11px] text-muted-foreground">
                       {itemForm.dimensionUnit === 'inches' ? '(L × B ÷ 144) × rate' : '(L × B) × rate'}
@@ -6406,16 +6522,25 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <select
-                      value={itemForm.material}
+                      value={quickItemIsLabels ? 'sav' : itemForm.material}
+                      disabled={quickItemIsLabels}
                       onChange={(e) =>
                         setItemForm((prev) =>
                           applyQuickItemCalc({ ...prev, material: e.target.value as LargeFormatMaterial })
                         )
                       }
-                      className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                      className={`h-9 rounded-md border border-input px-2 text-xs ${
+                        quickItemIsLabels ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
+                      }`}
                     >
-                      <option value="banner">Banner / Flexy</option>
-                      <option value="sav">SAV / Sticker</option>
+                      {quickItemIsLabels ? (
+                        <option value="sav">SAV / Sticker (Only)</option>
+                      ) : (
+                        <>
+                          <option value="banner">Banner / Flexy</option>
+                          <option value="sav">SAV / Sticker</option>
+                        </>
+                      )}
                     </select>
                     <select
                       value={itemForm.dimensionUnit}

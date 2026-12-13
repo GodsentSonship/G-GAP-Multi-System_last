@@ -258,6 +258,7 @@ export interface SupplierPayment {
 
 export type CatalogCategory =
   | 'Large Format Printing'
+  | 'Labels'
   | 'General Printing'
   | 'Customization'
   | 'Frames'
@@ -276,15 +277,15 @@ export interface CatalogItem {
   kind: 'service' | 'product';
   unit: string;
   unitPrice: number;
-  /** Separate Designer rate (applicable only to Large Format Printing items) */
+  /** Separate Designer rate (applicable only to Large Format Printing & Labels items) */
   designerUnitPrice?: number;
-  /** Non-Designer price per sq.ft (applicable only to Large Format Printing items) */
+  /** Non-Designer price per sq.ft (applicable only to Large Format Printing & Labels items) */
   pricePerSqft?: number;
-  /** Designer price per sq.ft (applicable only to Large Format Printing items) */
+  /** Designer price per sq.ft (applicable only to Large Format Printing & Labels items) */
   designerPricePerSqft?: number;
-  /** Large Format Printing material: banner (flexy) or sav */
+  /** Material: banner (flexy) or sav (Labels always use sav) */
   material?: LargeFormatMaterial;
-  /** Large Format Printing dimensions (length x breadth) */
+  /** Dimensions (length x breadth) for Large Format Printing & Labels */
   length?: number;
   breadth?: number;
   dimensionUnit?: DimensionUnit;

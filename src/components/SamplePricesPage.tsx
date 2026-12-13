@@ -23,7 +23,9 @@ import {
   calculateLargeFormatPricing,
   getBusinessSqftRates,
   getEffectiveItemPrice,
+  isLabelsCategory,
   isLargeFormatCategory,
+  isSavOnlyCategory,
 } from '../lib/catalog';
 import { formatDate, formatDateTime, formatMoney, whatsappUrl } from '../lib/format';
 import type {
@@ -429,28 +431,32 @@ export function NewSamplePriceListPage() {
   }, [customerId, selectedCustomer, newCustInline.phone]);
 
   function applyQuickItemCalc(next: typeof itemForm): typeof itemForm {
-    if (!isLargeFormatCategory(next.category)) return next;
-    const L = Number(next.length);
-    const B = Number(next.breadth);
-    if (next.length.trim() !== '' && next.breadth.trim() !== '' && L > 0 && B > 0) {
+    const enforcedMat: LargeFormatMaterial = isSavOnlyCategory(next.category) ? 'sav' : next.material;
+    const normalized = enforcedMat === next.material ? next : { ...next, material: enforcedMat };
+    if (!isLargeFormatCategory(normalized.category)) return normalized;
+    const L = Number(normalized.length);
+    const B = Number(normalized.breadth);
+    if (normalized.length.trim() !== '' && normalized.breadth.trim() !== '' && L > 0 && B > 0) {
       const calc = calculateLargeFormatPricing({
         length: L,
         breadth: B,
-        unit: next.dimensionUnit,
-        material: next.material,
+        unit: normalized.dimensionUnit,
+        material: enforcedMat,
         business: activeBusiness,
       });
       return {
-        ...next,
-        unit: next.dimensionUnit,
+        ...normalized,
+        material: enforcedMat,
+        unit: normalized.dimensionUnit,
         unitPrice: String(calc.nonDesignerPrice),
         designerUnitPrice: String(calc.designerPrice),
       };
     }
-    return next;
+    return normalized;
   }
 
   const quickItemIsLF = isLargeFormatCategory(itemForm.category);
+  const quickItemIsLabels = isLabelsCategory(itemForm.category);
   const quickItemLfCalc = useMemo(() => {
     if (!quickItemIsLF) return null;
     const L = Number(itemForm.length);
@@ -461,11 +467,12 @@ export function NewSamplePriceListPage() {
       length: L,
       breadth: B,
       unit: itemForm.dimensionUnit,
-      material: itemForm.material,
+      material: isSavOnlyCategory(itemForm.category) ? 'sav' : itemForm.material,
       business: activeBusiness,
     });
   }, [
     quickItemIsLF,
+    itemForm.category,
     itemForm.length,
     itemForm.breadth,
     itemForm.dimensionUnit,
@@ -595,11 +602,14 @@ export function NewSamplePriceListPage() {
     try {
       const sell = Number(itemForm.unitPrice || 0);
       const isLF = isLargeFormatCategory(itemForm.category);
+      const effectiveMaterial: LargeFormatMaterial = isSavOnlyCategory(itemForm.category)
+        ? 'sav'
+        : itemForm.material;
       const lenNum = Number(itemForm.length);
       const brdNum = Number(itemForm.breadth);
       const hasDims =
         isLF && itemForm.length.trim() !== '' && itemForm.breadth.trim() !== '' && lenNum > 0 && brdNum > 0;
-      const rates = isLF ? getBusinessSqftRates(itemForm.material, activeBusiness) : undefined;
+      const rates = isLF ? getBusinessSqftRates(effectiveMaterial, activeBusiness) : undefined;
       const designerVal =
         isLF && itemForm.designerUnitPrice.trim() !== '' ? Number(itemForm.designerUnitPrice) : undefined;
       const created = await api.createItem({
@@ -612,7 +622,7 @@ export function NewSamplePriceListPage() {
         unitPrice: sell,
         ...(isLF
           ? {
-              material: itemForm.material,
+              material: effectiveMaterial,
               ...(hasDims ? { length: lenNum, breadth: brdNum, dimensionUnit: itemForm.dimensionUnit } : {}),
               ...(hasDims && rates
                 ? { pricePerSqft: rates.nonDesignerRate, designerPricePerSqft: rates.designerRate }
@@ -1401,9 +1411,11 @@ export function NewSamplePriceListPage() {
               <input
                 required
                 placeholder={
-                  quickItemIsLF
-                    ? 'Item name (e.g. Flexy Banner 5 x 3 ft)*'
-                    : 'Product or service name*'
+                  quickItemIsLabels
+                    ? 'Item name (e.g. Product Label Sticker 3 x 2 in)*'
+                    : quickItemIsLF
+                      ? 'Item name (e.g. Flexy Banner 5 x 3 ft)*'
+                      : 'Product or service name*'
                 }
                 value={itemForm.name}
                 onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })}
@@ -1418,6 +1430,7 @@ export function NewSamplePriceListPage() {
                     applyQuickItemCalc({
                       ...prev,
                       category: nextCat,
+                      material: isSavOnlyCategory(nextCat) ? 'sav' : prev.material,
                       unit: nextIsLF
                         ? prev.dimensionUnit
                         : prev.unit === 'ft' || prev.unit === 'inches' || prev.unit === 'sq.ft'
@@ -1443,7 +1456,9 @@ export function NewSamplePriceListPage() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 font-semibold text-foreground">
                       <Calculator className="size-3.5 text-primary" />
-                      Size &amp; Price Calculator
+                      {quickItemIsLabels
+                        ? 'Labels Calculator (SAV / Sticker only)'
+                        : 'Size & Price Calculator'}
                     </span>
                     <span className="text-[11px] text-muted-foreground">
                       {itemForm.dimensionUnit === 'inches'
@@ -1453,7 +1468,8 @@ export function NewSamplePriceListPage() {
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <select
-                      value={itemForm.material}
+                      value={quickItemIsLabels ? 'sav' : itemForm.material}
+                      disabled={quickItemIsLabels}
                       onChange={(e) =>
                         setItemForm((prev) =>
                           applyQuickItemCalc({
@@ -1462,10 +1478,18 @@ export function NewSamplePriceListPage() {
                           })
                         )
                       }
-                      className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                      className={`h-9 rounded-md border border-input px-2 text-xs ${
+                        quickItemIsLabels ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
+                      }`}
                     >
-                      <option value="banner">Banner / Flexy</option>
-                      <option value="sav">SAV / Sticker</option>
+                      {quickItemIsLabels ? (
+                        <option value="sav">SAV / Sticker (Only)</option>
+                      ) : (
+                        <>
+                          <option value="banner">Banner / Flexy</option>
+                          <option value="sav">SAV / Sticker</option>
+                        </>
+                      )}
                     </select>
                     <select
                       value={itemForm.dimensionUnit}
