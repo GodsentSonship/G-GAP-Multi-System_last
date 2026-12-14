@@ -1336,7 +1336,7 @@ export interface BusinessLoan {
 
 export type BulkSmsAudienceGroup = 'customers' | 'debtors' | 'suppliers' | 'employees';
 
-export type BulkSmsCustomerPeriod = 'all' | 'day' | 'week' | 'month' | 'quarter';
+export type BulkSmsCustomerPeriod = 'all' | 'day' | 'week' | 'last_week' | 'month' | 'quarter';
 
 export interface BulkSmsRecipientResult {
   key: string;
@@ -1345,6 +1345,7 @@ export interface BulkSmsRecipientResult {
   phone: string;
   renderedMessage: string;
   status: 'sent' | 'failed';
+  sentVia?: 'sms' | 'whatsapp';
   detail?: string;
   messageId?: string;
   sentAt?: string;
@@ -1354,6 +1355,7 @@ export interface BulkSmsRecipientResult {
 export interface BulkSmsCampaign {
   id: string;
   businessId: string;
+  channel?: 'sms' | 'whatsapp';
   scope: 'active_business' | 'all_businesses';
   audiences: BulkSmsAudienceGroup[];
   customerPeriod?: BulkSmsCustomerPeriod;

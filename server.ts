@@ -6193,6 +6193,7 @@ async function startServer() {
     const customerPeriod: BulkSmsCustomerPeriod =
       rawPeriod === 'day' ||
       rawPeriod === 'week' ||
+      rawPeriod === 'last_week' ||
       rawPeriod === 'month' ||
       rawPeriod === 'quarter'
         ? rawPeriod
@@ -6388,6 +6389,7 @@ async function startServer() {
           phone: target.rawPhone || target.normPhone,
           renderedMessage: text,
           status: r.ok ? 'sent' : 'failed',
+          sentVia: 'sms',
           detail: r.detail,
           ...(r.messageId ? { messageId: r.messageId } : {}),
           sentAt: batchIso,
@@ -6398,6 +6400,7 @@ async function startServer() {
     const campaign: BulkSmsCampaign = {
       id: `bsms-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       businessId: biz.id,
+      channel: 'sms',
       scope,
       audiences,
       ...(audiences.includes('customers') && customerPeriod !== 'all' ? { customerPeriod } : {}),
@@ -6530,6 +6533,7 @@ async function startServer() {
         if (r.messageId) entry.messageId = r.messageId;
         if (r.ok) {
           entry.status = 'sent';
+          entry.sentVia = 'sms';
           retrySent += 1;
         } else {
           entry.status = 'failed';
@@ -6575,6 +6579,325 @@ async function startServer() {
     }
 
     res.json({ ok: true, campaign, retrySent, retryFailed, skippedAlreadySent, detail });
+  });
+
+  app.post('/api/workspace/businesses/:id/whatsapp-bulk', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (user.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Only the CEO / Administrator can launch bulk WhatsApp broadcasts from Message Center.',
+      });
+      return;
+    }
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawAudiences = Array.isArray(body.audiences) ? body.audiences : [];
+    const allowedGroups = new Set<BulkSmsAudienceGroup>([
+      'customers',
+      'debtors',
+      'suppliers',
+      'employees',
+    ]);
+    const audiences = Array.from(
+      new Set(
+        rawAudiences
+          .map((g) => String(g || '').trim().toLowerCase() as BulkSmsAudienceGroup)
+          .filter((g) => allowedGroups.has(g))
+      )
+    );
+    if (audiences.length === 0) {
+      res.status(400).json({
+        error: 'Select at least one recipient group: Customers, Debtors, Suppliers, or Employees.',
+      });
+      return;
+    }
+
+    const messageTemplate = String(body.message || '').trim();
+    if (!messageTemplate) {
+      res.status(400).json({ error: 'Enter a WhatsApp message to send.' });
+      return;
+    }
+    if (messageTemplate.length > 1500) {
+      res.status(400).json({ error: 'WhatsApp broadcast message cannot exceed 1,500 characters.' });
+      return;
+    }
+
+    const scope: 'active_business' | 'all_businesses' =
+      body.scope === 'all_businesses' ? 'all_businesses' : 'active_business';
+    const rawPeriod = String(body.customerPeriod || 'all').trim().toLowerCase();
+    const customerPeriod: BulkSmsCustomerPeriod =
+      rawPeriod === 'day' ||
+      rawPeriod === 'week' ||
+      rawPeriod === 'last_week' ||
+      rawPeriod === 'month' ||
+      rawPeriod === 'quarter'
+        ? rawPeriod
+        : 'all';
+    const rawTz = Number(body.timezoneOffsetMinutes);
+    const timezoneOffsetMinutes = Number.isFinite(rawTz)
+      ? Math.max(-840, Math.min(840, Math.trunc(rawTz)))
+      : 0;
+    const includeBlacklistedCustomers = Boolean(body.includeBlacklistedCustomers);
+    const employeeStatuses = body.employeeStatuses === 'all' ? 'all' : 'active_only';
+    const selectedKeySet =
+      Array.isArray(body.recipientKeys) && body.recipientKeys.length > 0
+        ? new Set(body.recipientKeys.map((k) => String(k || '').trim()).filter(Boolean))
+        : null;
+
+    const allowedBizIds = new Set(
+      scope === 'all_businesses'
+        ? (db.businesses || []).filter((b) => b.status === 'active').map((b) => b.id)
+        : [bizId]
+    );
+
+    interface WaTarget {
+      key: string;
+      group: BulkSmsAudienceGroup;
+      name: string;
+      rawPhone: string;
+      normPhone: string;
+    }
+    const candidates: WaTarget[] = [];
+
+    if (audiences.includes('customers')) {
+      const activityMap =
+        customerPeriod !== 'all'
+          ? buildCustomerActivityMap({
+              allowedBizIds,
+              customers: db.customers || [],
+              invoices: db.invoices || [],
+              payments: db.payments || [],
+              printJobs: db.printJobs || [],
+              quotations: db.quotations || [],
+            })
+          : null;
+      const now = new Date();
+      for (const c of db.customers || []) {
+        if (!allowedBizIds.has(c.businessId)) continue;
+        if (!includeBlacklistedCustomers && c.isBlacklisted) continue;
+        if (
+          activityMap &&
+          !customerWorkedInPeriod(activityMap.get(c.id), customerPeriod, timezoneOffsetMinutes, now)
+        ) {
+          continue;
+        }
+        const key = `customers:${c.id}`;
+        if (selectedKeySet && !selectedKeySet.has(key)) continue;
+        const rawPhone = String(c.phone || '').trim();
+        candidates.push({
+          key,
+          group: 'customers',
+          name: String(c.name || 'Customer').trim(),
+          rawPhone,
+          normPhone: normalizeSmsPhoneKey(rawPhone),
+        });
+      }
+    }
+
+    if (audiences.includes('debtors')) {
+      const debtors = collectBulkSmsDebtors({
+        allowedBizIds,
+        businesses: db.businesses || [],
+        customers: db.customers || [],
+        invoices: db.invoices || [],
+      });
+      for (const d of debtors) {
+        if (selectedKeySet && !selectedKeySet.has(d.key)) continue;
+        candidates.push({
+          key: d.key,
+          group: 'debtors',
+          name: d.name,
+          rawPhone: d.rawPhone,
+          normPhone: d.normPhone,
+        });
+      }
+    }
+
+    if (audiences.includes('suppliers')) {
+      for (const s of db.suppliers || []) {
+        if (!allowedBizIds.has(s.businessId)) continue;
+        const key = `suppliers:${s.id}`;
+        if (selectedKeySet && !selectedKeySet.has(key)) continue;
+        const rawPhone = String(s.phone || s.momoNumber || '').trim();
+        candidates.push({
+          key,
+          group: 'suppliers',
+          name: String(s.name || s.contactPerson || 'Supplier').trim(),
+          rawPhone,
+          normPhone: normalizeSmsPhoneKey(rawPhone),
+        });
+      }
+    }
+
+    if (audiences.includes('employees')) {
+      for (const e of db.employees || []) {
+        if (!allowedBizIds.has(e.businessId)) continue;
+        if (employeeStatuses === 'active_only' && e.status !== 'active') continue;
+        const key = `employees:${e.id}`;
+        if (selectedKeySet && !selectedKeySet.has(key)) continue;
+        const rawPhone = String(e.phone || e.momoNumber || '').trim();
+        candidates.push({
+          key,
+          group: 'employees',
+          name: String(e.fullName || 'Team Member').trim(),
+          rawPhone,
+          normPhone: normalizeSmsPhoneKey(rawPhone),
+        });
+      }
+    }
+
+    let skippedNoPhone = 0;
+    let skippedDuplicate = 0;
+    const seenPhones = new Set<string>();
+    const targets: WaTarget[] = [];
+
+    for (const item of candidates) {
+      if (!item.normPhone || item.normPhone.length < 9) {
+        skippedNoPhone += 1;
+        continue;
+      }
+      if (seenPhones.has(item.normPhone)) {
+        skippedDuplicate += 1;
+        continue;
+      }
+      seenPhones.add(item.normPhone);
+      targets.push(item);
+    }
+
+    if (targets.length === 0) {
+      res.status(400).json({
+        error: 'No recipients with valid WhatsApp/phone numbers found for the selected groups.',
+      });
+      return;
+    }
+
+    if (targets.length > 1000) {
+      res.status(400).json({
+        error: `Too many recipients in one WhatsApp queue (${targets.length}). Maximum 1,000 recipients per batch.`,
+      });
+      return;
+    }
+
+    const formatPersonalizedMessage = (targetName: string): string => {
+      const cleanName = targetName || 'Valued Partner';
+      const firstName = cleanName.split(/\s+/)[0] || cleanName;
+      return messageTemplate
+        .replace(/\{name\}/gi, cleanName)
+        .replace(/\{firstName\}/gi, firstName);
+    };
+
+    const recipientLogs: BulkSmsRecipientResult[] = targets.map((t) => ({
+      key: t.key,
+      group: t.group,
+      name: t.name,
+      phone: t.rawPhone || t.normPhone,
+      renderedMessage: formatPersonalizedMessage(t.name),
+      status: 'failed',
+      sentVia: 'whatsapp',
+      detail: 'Awaiting WhatsApp send',
+    }));
+
+    const campaign: BulkSmsCampaign = {
+      id: `bwa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId: biz.id,
+      channel: 'whatsapp',
+      scope,
+      audiences,
+      ...(audiences.includes('customers') && customerPeriod !== 'all' ? { customerPeriod } : {}),
+      message: messageTemplate,
+      senderId: 'WhatsApp',
+      provider: 'whatsapp',
+      totalTargets: targets.length,
+      sentCount: 0,
+      failedCount: targets.length,
+      skippedNoPhone,
+      skippedDuplicate,
+      sentBy: user.fullName,
+      sentById: user.id,
+      createdAt: new Date().toISOString(),
+      recipients: recipientLogs,
+    };
+
+    if (!Array.isArray(db.bulkSmsCampaigns)) db.bulkSmsCampaigns = [];
+    db.bulkSmsCampaigns.unshift(campaign);
+    if (db.bulkSmsCampaigns.length > 80) {
+      db.bulkSmsCampaigns.length = 80;
+    }
+
+    const detail = `Prepared WhatsApp bulk queue for ${targets.length} recipient(s) (${audiences.join(', ')})`;
+    appendAudit(db, user, 'created WhatsApp bulk broadcast', `${biz.name} (${scope})`, detail);
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', { reason: 'whatsapp_bulk_created' });
+
+    res.json({ ok: true, campaign, detail });
+  });
+
+  app.post('/api/workspace/bulk-sms/:id/mark-whatsapp-sent', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (user.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Only the CEO / Administrator can update bulk broadcast delivery status.',
+      });
+      return;
+    }
+    const campaignId = String(req.params.id || '').trim();
+    const campaign = (db.bulkSmsCampaigns || []).find((c) => c.id === campaignId);
+    if (!campaign) {
+      res.status(404).json({ error: 'Broadcast record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, user, campaign.businessId, res)) return;
+    if (!Array.isArray(campaign.recipients) || campaign.recipients.length === 0) {
+      res.status(400).json({ error: 'Broadcast has no recipient list to update.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const keys = Array.isArray(body.recipientKeys)
+      ? new Set(body.recipientKeys.map((k) => String(k || '').trim()).filter(Boolean))
+      : new Set<string>();
+    if (keys.size === 0) {
+      res.status(400).json({ error: 'Select at least one recipient.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    let markedCount = 0;
+    for (const r of campaign.recipients) {
+      if (keys.has(r.key) && r.status !== 'sent') {
+        r.status = 'sent';
+        r.sentVia = 'whatsapp';
+        r.detail = 'Sent via WhatsApp';
+        r.sentAt = nowIso;
+        markedCount += 1;
+      }
+    }
+
+    campaign.sentCount = campaign.recipients.filter((r) => r.status === 'sent').length;
+    campaign.failedCount = campaign.recipients.filter((r) => r.status === 'failed').length;
+    if (campaign.failedCount === 0) {
+      delete campaign.sampleErrors;
+    }
+    campaign.lastResentAt = nowIso;
+    campaign.resentBy = user.fullName;
+
+    const detail = `Sent ${markedCount} message(s) via WhatsApp (${campaign.sentCount}/${campaign.totalTargets} delivered)`;
+    appendAudit(db, user, 'sent bulk message via WhatsApp', `${campaign.id}`, detail);
+    saveDb(db);
+    broadcastWorkspaceEvent(db, campaign.businessId, 'workspace:updated', {
+      reason: 'bulk_whatsapp_marked',
+    });
+
+    res.json({ ok: true, campaign, markedCount, detail });
   });
 
   app.patch('/api/workspace/businesses/:id/debtor-sms-schedule', requireAuth, (req: AuthedRequest, res) => {

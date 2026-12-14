@@ -583,7 +583,7 @@ export const api = {
     body: {
       audiences: BulkSmsAudienceGroup[];
       scope?: 'active_business' | 'all_businesses';
-      customerPeriod?: 'all' | 'day' | 'week' | 'month' | 'quarter';
+      customerPeriod?: 'all' | 'day' | 'week' | 'last_week' | 'month' | 'quarter';
       timezoneOffsetMinutes?: number;
       includeBlacklistedCustomers?: boolean;
       employeeStatuses?: 'active_only' | 'all';
@@ -610,6 +610,37 @@ export const api = {
     }>(`/api/workspace/bulk-sms/${encodeURIComponent(campaignId)}/resend-failed`, {
       method: 'POST',
       body: JSON.stringify(recipientKeys && recipientKeys.length > 0 ? { recipientKeys } : {}),
+    }),
+  createWhatsappBulkCampaign: (
+    id: string,
+    body: {
+      audiences: BulkSmsAudienceGroup[];
+      scope?: 'active_business' | 'all_businesses';
+      customerPeriod?: 'all' | 'day' | 'week' | 'last_week' | 'month' | 'quarter';
+      timezoneOffsetMinutes?: number;
+      includeBlacklistedCustomers?: boolean;
+      employeeStatuses?: 'active_only' | 'all';
+      recipientKeys?: string[];
+      message: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      campaign: BulkSmsCampaign;
+      detail: string;
+    }>(`/api/workspace/businesses/${encodeURIComponent(id)}/whatsapp-bulk`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  markBulkRecipientsWhatsappSent: (campaignId: string, recipientKeys: string[]) =>
+    request<{
+      ok: boolean;
+      campaign: BulkSmsCampaign;
+      markedCount: number;
+      detail: string;
+    }>(`/api/workspace/bulk-sms/${encodeURIComponent(campaignId)}/mark-whatsapp-sent`, {
+      method: 'POST',
+      body: JSON.stringify({ recipientKeys }),
     }),
   sendDailyDebtorSms: (id: string, body?: { force?: boolean }) =>
     request<{

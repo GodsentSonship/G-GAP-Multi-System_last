@@ -16,6 +16,7 @@ export const BULK_SMS_CUSTOMER_PERIODS: {
   { key: 'all', label: 'All Customers', shortLabel: 'All' },
   { key: 'day', label: 'Today (Day)', shortLabel: 'Day' },
   { key: 'week', label: 'This Week', shortLabel: 'Week' },
+  { key: 'last_week', label: 'Last Week', shortLabel: 'Last Week' },
   { key: 'month', label: 'This Month', shortLabel: 'Month' },
   { key: 'quarter', label: 'This Quarter', shortLabel: 'Quarter' },
 ];
@@ -60,11 +61,12 @@ export function getCustomerPeriodBounds(
     return { from: today, to: today };
   }
 
-  if (period === 'week') {
+  if (period === 'week' || period === 'last_week') {
     const base = new Date(Date.UTC(y, m, day));
     const dayOfWeek = (base.getUTCDay() + 6) % 7; // Monday = 0, Sunday = 6
-    const start = new Date(Date.UTC(y, m, day - dayOfWeek));
-    const end = new Date(Date.UTC(y, m, day - dayOfWeek + 6));
+    const weekOffset = period === 'last_week' ? -7 : 0;
+    const start = new Date(Date.UTC(y, m, day - dayOfWeek + weekOffset));
+    const end = new Date(Date.UTC(y, m, day - dayOfWeek + 6 + weekOffset));
     return { from: formatUtcYmd(start), to: formatUtcYmd(end) };
   }
 

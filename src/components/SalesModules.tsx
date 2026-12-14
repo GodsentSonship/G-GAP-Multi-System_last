@@ -9403,6 +9403,7 @@ export function CustomerMessagesPage() {
   );
 
   const [tab, setTab] = useState<'broadcast' | 'inquiries'>(isCeo ? 'broadcast' : 'inquiries');
+  const [broadcastChannel, setBroadcastChannel] = useState<'sms' | 'whatsapp'>('sms');
   const [scope, setScope] = useState<'active_business' | 'all_businesses'>('active_business');
   const [audiences, setAudiences] = useState<BulkSmsAudienceGroup[]>(['customers']);
   const [customerPeriod, setCustomerPeriod] = useState<BulkSmsCustomerPeriod>('all');
@@ -9413,6 +9414,7 @@ export function CustomerMessagesPage() {
   const [message, setMessage] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sendingBulk, setSendingBulk] = useState(false);
+  const [pendingExpandLatest, setPendingExpandLatest] = useState(false);
 
   useEffect(() => {
     if (!isCeo && tab === 'broadcast') {
@@ -9481,6 +9483,7 @@ export function CustomerMessagesPage() {
       all: { total: 0, valid: 0 },
       day: { total: 0, valid: 0 },
       week: { total: 0, valid: 0 },
+      last_week: { total: 0, valid: 0 },
       month: { total: 0, valid: 0 },
       quarter: { total: 0, valid: 0 },
     };
@@ -9724,11 +9727,50 @@ export function CustomerMessagesPage() {
           : undefined,
         message: trimmedMessage,
       });
-      await refreshWorkspace();
       setConfirmOpen(false);
       setMessage('');
       setExcludedKeys({});
+      if (res.campaign?.failedCount > 0) {
+        setExpandedCampaignId(res.campaign.id);
+        setCampaignRecipientTab('failed');
+        setUnsentCampaignId(res.campaign.id);
+      }
+      await refreshWorkspace({ silent: true });
       toast(res.detail);
+    } catch (err) {
+      setConfirmOpen(false);
+      setPendingExpandLatest(true);
+      await refreshWorkspace({ silent: true });
+      toast((err as Error).message, 'error');
+    } finally {
+      setSendingBulk(false);
+    }
+  }
+
+  async function executeWhatsappBulkStart() {
+    if (!targetBusiness || !isCeo) return;
+    setSendingBulk(true);
+    try {
+      const hasExclusions = poolAnalysis.validRecipients.some((r) => excludedKeys[r.key]);
+      const res = await api.createWhatsappBulkCampaign(targetBusiness.id, {
+        audiences,
+        scope,
+        customerPeriod: audiences.includes('customers') ? customerPeriod : 'all',
+        timezoneOffsetMinutes: tzOffsetMinutes,
+        includeBlacklistedCustomers,
+        employeeStatuses: activeEmployeesOnly ? 'active_only' : 'all',
+        recipientKeys: hasExclusions
+          ? poolAnalysis.selectedRecipients.map((r) => r.key)
+          : undefined,
+        message: trimmedMessage,
+      });
+      setMessage('');
+      setExcludedKeys({});
+      setUnsentCampaignId(res.campaign.id);
+      setExpandedCampaignId(res.campaign.id);
+      setCampaignRecipientTab('failed');
+      await refreshWorkspace({ silent: true });
+      toast('WhatsApp broadcast queue ready. Click "Send on WhatsApp" next to each customer.');
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -9923,9 +9965,11 @@ export function CustomerMessagesPage() {
   }
 
   const [expandedCampaignId, setExpandedCampaignId] = useState<string | null>(null);
+  const [unsentCampaignId, setUnsentCampaignId] = useState<string | null>(null);
   const [campaignFilter, setCampaignFilter] = useState<'all' | 'this_week' | 'unsent'>('all');
   const [campaignRecipientTab, setCampaignRecipientTab] = useState<'all' | 'failed' | 'sent'>('all');
   const [resendingKey, setResendingKey] = useState<string | null>(null);
+  const [markingWhatsappKey, setMarkingWhatsappKey] = useState<string | null>(null);
 
   function toggleExpandCampaign(c: BulkSmsCampaign) {
     setExpandedCampaignId((prev) => {
@@ -9945,6 +9989,7 @@ export function CustomerMessagesPage() {
   }
 
   function loadCampaignToComposer(c: BulkSmsCampaign, unsentOnly = false) {
+    setBroadcastChannel(c.channel === 'whatsapp' ? 'whatsapp' : 'sms');
     setScope(c.scope);
     setAudiences(c.audiences.length > 0 ? c.audiences : ['customers']);
     setCustomerPeriod(c.customerPeriod || 'all');
@@ -9972,16 +10017,64 @@ export function CustomerMessagesPage() {
     setResendingKey(busyKey);
     try {
       const res = await api.resendFailedBulkSms(campaignId, recipientKeys);
-      await refreshWorkspace();
       toast(res.detail);
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
+      await refreshWorkspace({ silent: true });
       setResendingKey(null);
     }
   }
 
+  async function handleMarkWhatsappSent(campaignId: string, recipientKeys: string[]) {
+    if (recipientKeys.length === 0) return;
+    const busyKey =
+      recipientKeys.length === 1 ? `${campaignId}:${recipientKeys[0]}` : `campaign:${campaignId}`;
+    setMarkingWhatsappKey(busyKey);
+    try {
+      const res = await api.markBulkRecipientsWhatsappSent(campaignId, recipientKeys);
+      await refreshWorkspace({ silent: true });
+      toast(res.detail);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setMarkingWhatsappKey(null);
+    }
+  }
+
   const campaigns = workspace?.bulkSmsCampaigns || [];
+
+  useEffect(() => {
+    if (!pendingExpandLatest) return;
+    setPendingExpandLatest(false);
+    const newest = campaigns[0];
+    if (newest) {
+      setExpandedCampaignId(newest.id);
+      if (newest.failedCount > 0) {
+        setCampaignRecipientTab('failed');
+        setUnsentCampaignId(newest.id);
+      }
+    }
+  }, [pendingExpandLatest, campaigns]);
+
+  const campaignsWithUnsent = useMemo(
+    () =>
+      campaigns.filter(
+        (c) => c.failedCount > 0 && Array.isArray(c.recipients) && c.recipients.some((r) => r.status === 'failed')
+      ),
+    [campaigns]
+  );
+
+  const activeUnsentCampaign = useMemo(() => {
+    if (campaignsWithUnsent.length === 0) return null;
+    return campaignsWithUnsent.find((c) => c.id === unsentCampaignId) || campaignsWithUnsent[0];
+  }, [campaignsWithUnsent, unsentCampaignId]);
+
+  const activeUnsentRecipients = useMemo(
+    () => (activeUnsentCampaign?.recipients || []).filter((r) => r.status === 'failed'),
+    [activeUnsentCampaign]
+  );
+
   const campaignStats = useMemo(() => {
     let thisWeek = 0;
     let unsent = 0;
@@ -10017,7 +10110,7 @@ export function CustomerMessagesPage() {
           <h1 className="text-2xl font-semibold tracking-tight">Message Center</h1>
           <p className="text-sm text-muted-foreground">
             {isCeo
-              ? 'Send bulk SMS broadcasts to Customers, Debtors, Suppliers, and Employees, or review website customer enquiries.'
+              ? 'Send bulk SMS or WhatsApp broadcasts to Customers, Debtors, Suppliers, and Employees, resend unsent messages, or review website enquiries.'
               : 'Customer enquiries submitted from the public Contact page.'}
           </p>
         </div>
@@ -10034,7 +10127,7 @@ export function CustomerMessagesPage() {
               }`}
             >
               <Send className="size-3.5" />
-              Bulk SMS Broadcast
+              Bulk SMS & WhatsApp
             </button>
           )}
           <button
@@ -10055,12 +10148,34 @@ export function CustomerMessagesPage() {
       {tab === 'broadcast' && isCeo ? (
         <div className="space-y-5">
           {/* Gateway Readiness Banner */}
-          {!smsReady ? (
+          {broadcastChannel === 'whatsapp' ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-900 dark:text-emerald-200">
+              <div className="flex items-center gap-2">
+                <MessageCircle className="size-4 shrink-0 text-emerald-600 dark:text-emerald-300" />
+                <span>
+                  <strong>WhatsApp Bulk Mode</strong> — prepares personalized messages for every selected contact so you can send via WhatsApp and track who is still pending. No SMS gateway needed.
+                </span>
+              </div>
+              {!smsReady && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigate(
+                      targetBusiness ? `/businesses/${targetBusiness.id}/settings` : '/businesses'
+                    )
+                  }
+                  className="font-semibold underline hover:opacity-80 cursor-pointer whitespace-nowrap"
+                >
+                  Configure SMS Gateway
+                </button>
+              )}
+            </div>
+          ) : !smsReady ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="size-4 shrink-0" />
                 <span>
-                  SMS Gateway is not active for <strong>{targetBusiness?.name || 'this business'}</strong>. Add your Sender ID and API Key in Business → SMS Settings before sending bulk SMS.
+                  SMS Gateway is not active for <strong>{targetBusiness?.name || 'this business'}</strong>. Add your Sender ID and API Key in Business → SMS Settings, or switch the composer below to <strong>WhatsApp Bulk</strong>.
                 </span>
               </div>
               <button
@@ -10320,7 +10435,35 @@ export function CustomerMessagesPage() {
               {/* Composer */}
               <div className="rounded-xl border border-border bg-card p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-sm font-semibold">2. Compose Bulk Message</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm font-semibold">2. Compose Bulk Message</h2>
+                    <div className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setBroadcastChannel('sms')}
+                        className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
+                          broadcastChannel === 'sms'
+                            ? 'bg-background text-foreground shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <Send className="size-3" />
+                        SMS Gateway
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBroadcastChannel('whatsapp')}
+                        className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
+                          broadcastChannel === 'whatsapp'
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <MessageCircle className="size-3" />
+                        WhatsApp Bulk
+                      </button>
+                    </div>
+                  </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {BULK_SMS_TEMPLATES.map((tpl) => (
                       <button
@@ -10344,23 +10487,38 @@ export function CustomerMessagesPage() {
 
                 <textarea
                   rows={5}
-                  maxLength={800}
+                  maxLength={broadcastChannel === 'whatsapp' ? 1500 : 800}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
-                  placeholder="Type your SMS broadcast here... Use {name} to personalize each message with the customer, debtor, supplier, or employee name."
+                  placeholder={
+                    broadcastChannel === 'whatsapp'
+                      ? 'Type your WhatsApp bulk message here... Use {name} to personalize each customer chat.'
+                      : 'Type your SMS broadcast here... Use {name} to personalize each message with the customer, debtor, supplier, or employee name.'
+                  }
                   className="w-full rounded-lg border border-input bg-background p-3 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-primary/30"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
-                  <span>
-                    {trimmedMessage.length}/800 characters · {smsSegments} SMS segment{smsSegments === 1 ? '' : 's'} per recipient
-                  </span>
-                  <span>
-                    Total SMS credits approx:{' '}
-                    <strong className="text-foreground">
-                      {poolAnalysis.selectedRecipients.length * Math.max(1, smsSegments)}
-                    </strong>
-                  </span>
+                  {broadcastChannel === 'whatsapp' ? (
+                    <>
+                      <span>{trimmedMessage.length}/1500 characters · Personalized WhatsApp queue</span>
+                      <span>
+                        Opens individual WhatsApp chats and tracks <strong className="text-foreground">Sent vs Unsent</strong>
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        {trimmedMessage.length}/800 characters · {smsSegments} SMS segment{smsSegments === 1 ? '' : 's'} per recipient
+                      </span>
+                      <span>
+                        Total SMS credits approx:{' '}
+                        <strong className="text-foreground">
+                          {poolAnalysis.selectedRecipients.length * Math.max(1, smsSegments)}
+                        </strong>
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 {trimmedMessage && (
@@ -10382,23 +10540,42 @@ export function CustomerMessagesPage() {
                     {poolAnalysis.missingPhone > 0 && ` · ${poolAnalysis.missingPhone} missing phone`}
                     {poolAnalysis.duplicates > 0 && ` · ${poolAnalysis.duplicates} duplicate merged`}
                   </div>
-                  <button
-                    type="button"
-                    disabled={
-                      sendingBulk ||
-                      !smsReady ||
-                      audiences.length === 0 ||
-                      poolAnalysis.selectedRecipients.length === 0 ||
-                      !trimmedMessage
-                    }
-                    onClick={() => setConfirmOpen(true)}
-                    className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Send className="size-3.5" />
-                    {sendingBulk
-                      ? 'Sending Bulk SMS...'
-                      : `Send Bulk SMS (${poolAnalysis.selectedRecipients.length})`}
-                  </button>
+                  {broadcastChannel === 'whatsapp' ? (
+                    <button
+                      type="button"
+                      disabled={
+                        sendingBulk ||
+                        audiences.length === 0 ||
+                        poolAnalysis.selectedRecipients.length === 0 ||
+                        !trimmedMessage
+                      }
+                      onClick={() => void executeWhatsappBulkStart()}
+                      className="inline-flex h-10 items-center gap-2 rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <MessageCircle className="size-3.5" />
+                      {sendingBulk
+                        ? 'Preparing WhatsApp Queue...'
+                        : `Start WhatsApp Broadcast (${poolAnalysis.selectedRecipients.length})`}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={
+                        sendingBulk ||
+                        !smsReady ||
+                        audiences.length === 0 ||
+                        poolAnalysis.selectedRecipients.length === 0 ||
+                        !trimmedMessage
+                      }
+                      onClick={() => setConfirmOpen(true)}
+                      className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Send className="size-3.5" />
+                      {sendingBulk
+                        ? 'Sending Bulk SMS...'
+                        : `Send Bulk SMS (${poolAnalysis.selectedRecipients.length})`}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -10484,13 +10661,190 @@ export function CustomerMessagesPage() {
             </div>
           </div>
 
-          {/* Recent Bulk SMS Campaigns */}
+          {/* Dedicated Unsent Messages & WhatsApp Bulk Dispatch Panel */}
+          {activeUnsentCampaign && activeUnsentRecipients.length > 0 && (
+            <div
+              className={`rounded-xl border overflow-hidden ${
+                activeUnsentCampaign.channel === 'whatsapp'
+                  ? 'border-emerald-500/40 bg-emerald-500/5'
+                  : 'border-amber-500/40 bg-amber-500/5'
+              }`}
+            >
+              <div className="border-b border-border/70 px-4 py-3 flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeUnsentCampaign.channel === 'whatsapp' ? (
+                      <MessageCircle className="size-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="size-4 text-amber-600 dark:text-amber-300 shrink-0" />
+                    )}
+                    <h2 className="text-sm font-semibold text-foreground">
+                      {activeUnsentCampaign.channel === 'whatsapp'
+                        ? `WhatsApp Bulk Queue — ${activeUnsentRecipients.length} Customer(s) Pending`
+                        : `Unsent Messages — ${activeUnsentRecipients.length} Customer(s) Did Not Receive Message`}
+                    </h2>
+                    <span className="rounded border border-border bg-background px-2 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums">
+                      {activeUnsentCampaign.sentCount}/{activeUnsentCampaign.totalTargets} sent ·{' '}
+                      {formatDateTime(activeUnsentCampaign.createdAt)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {activeUnsentCampaign.channel === 'whatsapp'
+                      ? 'Click "Send on WhatsApp" next to each customer to open their personalized WhatsApp chat and mark them sent. You can also send via SMS Gateway.'
+                      : 'Resend failed SMS messages below or follow up via WhatsApp. Delivered customers are skipped automatically.'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpandedCampaignId(activeUnsentCampaign.id);
+                      setCampaignRecipientTab('failed');
+                    }}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                  >
+                    View in Broadcast Log
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(resendingKey) || Boolean(markingWhatsappKey) || !smsReady}
+                    onClick={() => void handleResendFailed(activeUnsentCampaign.id)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-destructive px-3 text-[11px] font-semibold text-destructive-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RotateCcw
+                      className={`size-3 ${
+                        resendingKey === `campaign:${activeUnsentCampaign.id}` ? 'animate-spin' : ''
+                      }`}
+                    />
+                    {resendingKey === `campaign:${activeUnsentCampaign.id}`
+                      ? 'Resending Unsent...'
+                      : `Resend All Unsent via SMS (${activeUnsentRecipients.length})`}
+                  </button>
+                </div>
+              </div>
+
+              {campaignsWithUnsent.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-background/60 px-4 py-2 text-[11px]">
+                  <span className="font-medium text-muted-foreground mr-1">
+                    Broadcasts with unsent messages:
+                  </span>
+                  {campaignsWithUnsent.slice(0, 8).map((c) => {
+                    const selected = c.id === activeUnsentCampaign.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setUnsentCampaignId(c.id)}
+                        className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                          selected
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border bg-background text-foreground hover:bg-muted/40'
+                        }`}
+                      >
+                        <span>{c.channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}</span>
+                        <span>· {formatDateTime(c.createdAt)}</span>
+                        <span
+                          className={`rounded px-1 text-[10px] tabular-nums ${
+                            selected ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-destructive/10 text-destructive'
+                          }`}
+                        >
+                          {c.failedCount} unsent
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="max-h-80 overflow-y-auto divide-y divide-border bg-background">
+                {activeUnsentRecipients.map((r) => {
+                  const itemKey = `${activeUnsentCampaign.id}:${r.key}`;
+                  const isRetryingOne = resendingKey === itemKey;
+                  const isMarkingWa = markingWhatsappKey === itemKey;
+                  const waHref = whatsappUrl(r.phone, r.renderedMessage);
+                  return (
+                    <div
+                      key={r.key}
+                      className="flex flex-col gap-2 px-4 py-3 text-xs hover:bg-muted/20"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="font-semibold text-foreground">{r.name}</span>
+                          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                            {r.phone}
+                          </span>
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">
+                            {r.group}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">
+                            <XCircle className="size-2.5" />
+                            {activeUnsentCampaign.channel === 'whatsapp'
+                              ? 'Pending WhatsApp'
+                              : `Unsent${r.retryCount ? ` (${r.retryCount}x retried)` : ''}`}
+                          </span>
+                          {r.detail && (
+                            <span className="text-[11px] text-muted-foreground">· {r.detail}</span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyBroadcastText(r.renderedMessage, `message for ${r.name}`)
+                            }
+                            className="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                          >
+                            <Copy className="size-3" />
+                            Copy
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(resendingKey) || Boolean(markingWhatsappKey) || !smsReady}
+                            onClick={() => void handleResendFailed(activeUnsentCampaign.id, [r.key])}
+                            className="inline-flex h-7 items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2.5 text-[11px] font-semibold text-primary hover:bg-primary/20 disabled:opacity-50 cursor-pointer"
+                          >
+                            <RotateCcw className={`size-3 ${isRetryingOne ? 'animate-spin' : ''}`} />
+                            {isRetryingOne ? 'Sending SMS...' : 'Resend SMS'}
+                          </button>
+                          {waHref && (
+                            <a
+                              href={waHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => {
+                                if (!isMarkingWa) {
+                                  void handleMarkWhatsappSent(activeUnsentCampaign.id, [r.key]);
+                                }
+                              }}
+                              className="inline-flex h-7 items-center gap-1.5 rounded bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 transition-colors"
+                            >
+                              <MessageCircle className="size-3" />
+                              {isMarkingWa ? 'Updating...' : 'Send on WhatsApp'}
+                              <ExternalLink className="size-2.5 opacity-80" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className="rounded bg-muted/30 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground whitespace-pre-wrap break-words">
+                        {r.renderedMessage}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Recent Bulk SMS & WhatsApp Broadcasts */}
           <div className="rounded-xl border border-border bg-card overflow-hidden">
             <div className="border-b border-border px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold">Recent Bulk SMS Broadcasts</h2>
+                <h2 className="text-sm font-semibold">Recent Bulk Broadcasts</h2>
                 <p className="text-[11px] text-muted-foreground">
-                  Click the dropdown arrow on any broadcast to review sent messages, copy text, or resend unsent messages only.
+                  Click the dropdown arrow on any SMS or WhatsApp broadcast to review messages, copy text, or resend unsent customers via SMS or WhatsApp.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -10528,11 +10882,11 @@ export function CustomerMessagesPage() {
             </div>
             {campaigns.length === 0 ? (
               <div className="p-6 text-center text-xs text-muted-foreground">
-                No bulk SMS broadcasts sent yet. Sent campaigns appear here with delivery counts.
+                No bulk broadcasts sent yet. Sent SMS and WhatsApp campaigns appear here with delivery counts.
               </div>
             ) : filteredCampaigns.length === 0 ? (
               <div className="p-6 text-center text-xs text-muted-foreground">
-                No bulk SMS broadcasts match the selected filter.
+                No bulk broadcasts match the selected filter.
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -10542,7 +10896,7 @@ export function CustomerMessagesPage() {
                       <th className="w-10 px-3 py-2.5" aria-label="Expand" />
                       <th className="px-4 py-2.5">Date</th>
                       <th className="px-4 py-2.5">Audiences</th>
-                      <th className="px-4 py-2.5">Sender ID</th>
+                      <th className="px-4 py-2.5">Channel / Sender</th>
                       <th className="px-4 py-2.5">Message</th>
                       <th className="px-4 py-2.5 text-right">Delivered</th>
                     </tr>
@@ -10563,6 +10917,7 @@ export function CustomerMessagesPage() {
                             ? sentRecipients
                             : recipientList;
                       const isRetryingCampaign = resendingKey === `campaign:${c.id}`;
+                      const isWhatsappCampaign = c.channel === 'whatsapp' || c.provider === 'whatsapp';
 
                       return (
                         <React.Fragment key={c.id}>
@@ -10604,7 +10959,16 @@ export function CustomerMessagesPage() {
                                 {c.scope === 'all_businesses' ? 'All businesses' : bizNameMap.get(c.businessId) || 'Business'}
                               </span>
                             </td>
-                            <td className="px-4 py-2.5 font-mono whitespace-nowrap">{c.senderId}</td>
+                            <td className="px-4 py-2.5 whitespace-nowrap">
+                              {isWhatsappCampaign ? (
+                                <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                  <MessageCircle className="size-3" />
+                                  WhatsApp
+                                </span>
+                              ) : (
+                                <span className="font-mono text-foreground">{c.senderId}</span>
+                              )}
+                            </td>
                             <td className="px-4 py-2.5 max-w-md">
                               <p className="line-clamp-2 text-muted-foreground">{c.message}</p>
                             </td>
@@ -10630,12 +10994,12 @@ export function CustomerMessagesPage() {
                                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                                         <span className="font-semibold text-foreground">Broadcast Message</span>
                                         <span>· Sent by {c.sentBy}</span>
-                                        <span>· Provider: <strong className="uppercase text-foreground">{c.provider}</strong></span>
+                                        <span>· Channel: <strong className="uppercase text-foreground">{c.provider}</strong></span>
                                         {c.skippedNoPhone > 0 && <span>· {c.skippedNoPhone} missing phone</span>}
                                         {c.skippedDuplicate > 0 && <span>· {c.skippedDuplicate} duplicate merged</span>}
                                         {c.lastResentAt && (
                                           <span>
-                                            · Last resent {formatDateTime(c.lastResentAt)}
+                                            · Last updated {formatDateTime(c.lastResentAt)}
                                             {c.resentBy ? ` by ${c.resentBy}` : ''}
                                           </span>
                                         )}
@@ -10668,14 +11032,14 @@ export function CustomerMessagesPage() {
                                         {c.failedCount > 0 && failedRecipients.length > 0 && (
                                           <button
                                             type="button"
-                                            disabled={Boolean(resendingKey)}
+                                            disabled={Boolean(resendingKey) || Boolean(markingWhatsappKey) || !smsReady}
                                             onClick={() => void handleResendFailed(c.id)}
                                             className="inline-flex h-7 items-center gap-1.5 rounded bg-destructive px-2.5 text-[11px] font-semibold text-destructive-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
                                           >
                                             <RotateCcw className={`size-3 ${isRetryingCampaign ? 'animate-spin' : ''}`} />
                                             {isRetryingCampaign
                                               ? 'Resending Unsent...'
-                                              : `Resend Unsent Only (${failedRecipients.length})`}
+                                              : `Resend Unsent via SMS (${failedRecipients.length})`}
                                           </button>
                                         )}
                                       </div>
@@ -10687,7 +11051,7 @@ export function CustomerMessagesPage() {
 
                                     {failedRecipients.length > 0 && (
                                       <div className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
-                                        Resending will only message the <strong>{failedRecipients.length}</strong> recipient(s) marked <strong>Unsent</strong>.
+                                        Resending will only message the <strong>{failedRecipients.length}</strong> recipient(s) marked <strong>Unsent</strong> (via SMS or WhatsApp).
                                         {sentRecipients.length > 0
                                           ? ` ${sentRecipients.length} customer(s) whose messages already went through will not be sent again.`
                                           : ''}
@@ -10767,6 +11131,8 @@ export function CustomerMessagesPage() {
                                           {visibleRecipients.map((r) => {
                                             const itemKey = `${c.id}:${r.key}`;
                                             const isRetryingOne = resendingKey === itemKey;
+                                            const isMarkingWa = markingWhatsappKey === itemKey;
+                                            const waHref = whatsappUrl(r.phone, r.renderedMessage);
                                             return (
                                               <div
                                                 key={r.key}
@@ -10784,7 +11150,7 @@ export function CustomerMessagesPage() {
                                                     {r.status === 'sent' ? (
                                                       <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                                                         <CheckCircle2 className="size-2.5" />
-                                                        Delivered (Will Not Resend)
+                                                        Delivered via {r.sentVia === 'whatsapp' ? 'WhatsApp' : 'SMS'} (Will Not Resend)
                                                       </span>
                                                     ) : (
                                                       <span className="inline-flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">
@@ -10794,7 +11160,7 @@ export function CustomerMessagesPage() {
                                                     )}
                                                   </div>
 
-                                                  <div className="flex items-center gap-2">
+                                                  <div className="flex flex-wrap items-center gap-2">
                                                     <button
                                                       type="button"
                                                       onClick={() =>
@@ -10809,19 +11175,38 @@ export function CustomerMessagesPage() {
                                                       Copy
                                                     </button>
                                                     {r.status === 'failed' && (
-                                                      <button
-                                                        type="button"
-                                                        disabled={Boolean(resendingKey)}
-                                                        onClick={() =>
-                                                          void handleResendFailed(c.id, [r.key])
-                                                        }
-                                                        className="inline-flex h-6 items-center gap-1 rounded bg-primary px-2 text-[11px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                                                      >
-                                                        <RotateCcw
-                                                          className={`size-2.5 ${isRetryingOne ? 'animate-spin' : ''}`}
-                                                        />
-                                                        {isRetryingOne ? 'Sending...' : 'Resend'}
-                                                      </button>
+                                                      <>
+                                                        <button
+                                                          type="button"
+                                                          disabled={Boolean(resendingKey) || Boolean(markingWhatsappKey) || !smsReady}
+                                                          onClick={() =>
+                                                            void handleResendFailed(c.id, [r.key])
+                                                          }
+                                                          className="inline-flex h-6 items-center gap-1 rounded bg-primary px-2 text-[11px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                                        >
+                                                          <RotateCcw
+                                                            className={`size-2.5 ${isRetryingOne ? 'animate-spin' : ''}`}
+                                                          />
+                                                          {isRetryingOne ? 'Sending...' : 'Resend SMS'}
+                                                        </button>
+                                                        {waHref && (
+                                                          <a
+                                                            href={waHref}
+                                                            target="_blank"
+                                                            rel="noopener noreferrer"
+                                                            onClick={() => {
+                                                              if (!isMarkingWa) {
+                                                                void handleMarkWhatsappSent(c.id, [r.key]);
+                                                              }
+                                                            }}
+                                                            className="inline-flex h-6 items-center gap-1 rounded bg-emerald-600 px-2 text-[11px] font-semibold text-white hover:bg-emerald-700 transition-colors"
+                                                          >
+                                                            <MessageCircle className="size-2.5" />
+                                                            {isMarkingWa ? 'Updating...' : 'Send on WhatsApp'}
+                                                            <ExternalLink className="size-2.5 opacity-80" />
+                                                          </a>
+                                                        )}
+                                                      </>
                                                     )}
                                                   </div>
                                                 </div>
