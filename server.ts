@@ -6485,11 +6485,28 @@ async function startServer() {
         ? new Set(body.recipientKeys.map((k) => String(k || '').trim()).filter(Boolean))
         : null;
 
-    const toRetry = campaign.recipients.filter(
-      (r) => r.status === 'failed' && (!requestedKeys || requestedKeys.has(r.key))
+    const alreadySentEntries = campaign.recipients.filter((r) => r.status === 'sent');
+    const alreadySentPhones = new Set(
+      alreadySentEntries
+        .map((r) => normalizeSmsPhoneKey(r.phone) || String(r.phone || '').trim())
+        .filter(Boolean)
     );
+
+    const toRetry = campaign.recipients.filter((r) => {
+      if (r.status === 'sent' || r.status !== 'failed') return false;
+      if (requestedKeys && !requestedKeys.has(r.key)) return false;
+      const norm = normalizeSmsPhoneKey(r.phone) || String(r.phone || '').trim();
+      if (norm && alreadySentPhones.has(norm)) return false;
+      return true;
+    });
+
     if (toRetry.length === 0) {
-      res.status(400).json({ error: 'No failed messages left to resend for this broadcast.' });
+      res.status(400).json({
+        error:
+          alreadySentEntries.length > 0
+            ? 'All selected messages were already delivered. Only unsent messages can be resent.'
+            : 'No unsent messages left to resend for this broadcast.',
+      });
       return;
     }
 
@@ -6538,8 +6555,9 @@ async function startServer() {
     campaign.lastResentAt = new Date().toISOString();
     campaign.resentBy = user.fullName;
 
-    const detail = `Resent ${retrySent}/${toRetry.length} previously failed SMS (${campaign.sentCount}/${campaign.totalTargets} total delivered${campaign.failedCount > 0 ? `, ${campaign.failedCount} still failed` : ''})`;
-    appendAudit(db, user, 'resent failed bulk SMS messages', `${biz.name} (${campaign.id})`, detail);
+    const skippedAlreadySent = alreadySentEntries.length;
+    const detail = `Resent ${retrySent}/${toRetry.length} unsent SMS${skippedAlreadySent > 0 ? ` (${skippedAlreadySent} already delivered skipped)` : ''} · ${campaign.sentCount}/${campaign.totalTargets} total delivered${campaign.failedCount > 0 ? ` · ${campaign.failedCount} still unsent` : ''}`;
+    appendAudit(db, user, 'resent unsent bulk SMS messages', `${biz.name} (${campaign.id})`, detail);
     saveDb(db);
     broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', { reason: 'bulk_sms_resent' });
 
@@ -6549,13 +6567,14 @@ async function startServer() {
         campaign,
         retrySent,
         retryFailed,
+        skippedAlreadySent,
         detail,
-        error: remainingErrors[0] || `Resend failed for all ${retryFailed} recipient(s).`,
+        error: remainingErrors[0] || `Resend failed for all ${retryFailed} unsent recipient(s).`,
       });
       return;
     }
 
-    res.json({ ok: true, campaign, retrySent, retryFailed, detail });
+    res.json({ ok: true, campaign, retrySent, retryFailed, skippedAlreadySent, detail });
   });
 
   app.patch('/api/workspace/businesses/:id/debtor-sms-schedule', requireAuth, (req: AuthedRequest, res) => {

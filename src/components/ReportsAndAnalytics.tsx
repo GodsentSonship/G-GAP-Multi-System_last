@@ -129,6 +129,16 @@ function isoDateOffset(days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function getWeekBounds(): { from: string; to: string } {
+  const now = new Date();
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const dayOfWeek = (now.getDay() + 6) % 7;
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek + 6);
+  return { from: fmt(start), to: fmt(end) };
+}
+
 function getMonthBounds(offsetMonths = 0): { from: string; to: string } {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth() + offsetMonths, 1);
@@ -938,6 +948,17 @@ export function ReportsCentrePage() {
             }`}
           >
             All Time
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const b = getWeekBounds();
+              setFromDate(b.from);
+              setToDate(b.to);
+            }}
+            className="h-8 rounded-md border border-border px-2.5 text-xs font-medium hover:bg-secondary cursor-pointer whitespace-nowrap"
+          >
+            This Week
           </button>
           <button
             type="button"

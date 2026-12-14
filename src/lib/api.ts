@@ -605,6 +605,7 @@ export const api = {
       campaign: BulkSmsCampaign;
       retrySent: number;
       retryFailed: number;
+      skippedAlreadySent?: number;
       detail: string;
     }>(`/api/workspace/bulk-sms/${encodeURIComponent(campaignId)}/resend-failed`, {
       method: 'POST',

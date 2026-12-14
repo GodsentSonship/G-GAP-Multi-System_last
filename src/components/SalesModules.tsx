@@ -92,6 +92,7 @@ import {
   buildCustomerActivityMap,
   collectBulkSmsDebtors,
   customerWorkedInPeriod,
+  getCustomerPeriodBounds,
   normalizeSmsPhoneKey,
 } from '../lib/bulkSmsAudience';
 import type {
@@ -9736,7 +9737,7 @@ export function CustomerMessagesPage() {
   }
 
   const [inquiryFilter, setInquiryFilter] = useState<
-    'all' | 'whatsapp' | 'non_whatsapp' | 'new' | 'replied'
+    'all' | 'this_week' | 'whatsapp' | 'non_whatsapp' | 'new' | 'replied'
   >('all');
   const [inquirySearch, setInquirySearch] = useState('');
   const [inquiryAction, setInquiryAction] = useState<{
@@ -9760,25 +9761,40 @@ export function CustomerMessagesPage() {
     return smsReadyBusinesses[0]?.id || targetBusiness?.id || '';
   }, [targetBusiness, smsReadyBusinesses]);
 
+  const thisWeekBounds = useMemo(
+    () => getCustomerPeriodBounds('week', tzOffsetMinutes),
+    [tzOffsetMinutes]
+  );
+
   const inquiryStats = useMemo(() => {
+    let thisWeek = 0;
     let whatsapp = 0;
     let nonWhatsapp = 0;
     let pending = 0;
     let replied = 0;
     for (const inq of inquiries) {
+      const createdYmd = String(inq.createdAt || '').slice(0, 10);
+      if (thisWeekBounds && createdYmd >= thisWeekBounds.from && createdYmd <= thisWeekBounds.to) {
+        thisWeek += 1;
+      }
       const hasWa = inq.onWhatsapp !== false && Boolean(whatsappUrl(inq.phone, ''));
       if (hasWa) whatsapp += 1;
       if (inq.onWhatsapp === false) nonWhatsapp += 1;
       if (inq.status === 'new') pending += 1;
       else replied += 1;
     }
-    return { total: inquiries.length, whatsapp, nonWhatsapp, pending, replied };
-  }, [inquiries]);
+    return { total: inquiries.length, thisWeek, whatsapp, nonWhatsapp, pending, replied };
+  }, [inquiries, thisWeekBounds]);
 
   const filteredInquiries = useMemo(() => {
     const q = inquirySearch.trim().toLowerCase();
     return inquiries.filter((inq) => {
-      if (inquiryFilter === 'whatsapp') {
+      if (inquiryFilter === 'this_week') {
+        const createdYmd = String(inq.createdAt || '').slice(0, 10);
+        if (!thisWeekBounds || createdYmd < thisWeekBounds.from || createdYmd > thisWeekBounds.to) {
+          return false;
+        }
+      } else if (inquiryFilter === 'whatsapp') {
         if (inq.onWhatsapp === false || !whatsappUrl(inq.phone, '')) return false;
       } else if (inquiryFilter === 'non_whatsapp') {
         if (inq.onWhatsapp !== false) return false;
@@ -9792,7 +9808,7 @@ export function CustomerMessagesPage() {
         .toLowerCase()
         .includes(q);
     });
-  }, [inquiries, inquiryFilter, inquirySearch]);
+  }, [inquiries, inquiryFilter, inquirySearch, thisWeekBounds]);
 
   function openInquiryReplyPanel(inq: PublicInquiry, mode: 'whatsapp' | 'sms' | 'call') {
     const bizLabel = targetBusiness?.name || "G'GAP";
@@ -9907,6 +9923,7 @@ export function CustomerMessagesPage() {
   }
 
   const [expandedCampaignId, setExpandedCampaignId] = useState<string | null>(null);
+  const [campaignFilter, setCampaignFilter] = useState<'all' | 'this_week' | 'unsent'>('all');
   const [campaignRecipientTab, setCampaignRecipientTab] = useState<'all' | 'failed' | 'sent'>('all');
   const [resendingKey, setResendingKey] = useState<string | null>(null);
 
@@ -9927,13 +9944,24 @@ export function CustomerMessagesPage() {
     }
   }
 
-  function loadCampaignToComposer(c: BulkSmsCampaign) {
+  function loadCampaignToComposer(c: BulkSmsCampaign, unsentOnly = false) {
     setScope(c.scope);
     setAudiences(c.audiences.length > 0 ? c.audiences : ['customers']);
     setCustomerPeriod(c.customerPeriod || 'all');
-    setExcludedKeys({});
+    if (unsentOnly && c.recipients && c.recipients.length > 0) {
+      const nextExcluded: Record<string, boolean> = {};
+      for (const r of c.recipients) {
+        if (r.status === 'sent') {
+          nextExcluded[r.key] = true;
+        }
+      }
+      setExcludedKeys(nextExcluded);
+      toast('Loaded unsent recipients only — delivered customers were excluded.');
+    } else {
+      setExcludedKeys({});
+      toast('Loaded broadcast message and audience into composer.');
+    }
     setMessage(c.message);
-    toast('Loaded broadcast message and audience into composer.');
   }
 
   async function handleResendFailed(campaignId: string, recipientKeys?: string[]) {
@@ -9954,6 +9982,32 @@ export function CustomerMessagesPage() {
   }
 
   const campaigns = workspace?.bulkSmsCampaigns || [];
+  const campaignStats = useMemo(() => {
+    let thisWeek = 0;
+    let unsent = 0;
+    for (const c of campaigns) {
+      const ymd = String(c.createdAt || '').slice(0, 10);
+      if (thisWeekBounds && ymd >= thisWeekBounds.from && ymd <= thisWeekBounds.to) {
+        thisWeek += 1;
+      }
+      if (c.failedCount > 0) unsent += 1;
+    }
+    return { all: campaigns.length, thisWeek, unsent };
+  }, [campaigns, thisWeekBounds]);
+
+  const filteredCampaigns = useMemo(() => {
+    return campaigns.filter((c) => {
+      if (campaignFilter === 'this_week') {
+        const ymd = String(c.createdAt || '').slice(0, 10);
+        return Boolean(thisWeekBounds && ymd >= thisWeekBounds.from && ymd <= thisWeekBounds.to);
+      }
+      if (campaignFilter === 'unsent') {
+        return c.failedCount > 0;
+      }
+      return true;
+    });
+  }, [campaigns, campaignFilter, thisWeekBounds]);
+
   const activePeriodMeta = BULK_SMS_CUSTOMER_PERIODS.find((p) => p.key === customerPeriod);
 
   return (
@@ -10432,18 +10486,53 @@ export function CustomerMessagesPage() {
 
           {/* Recent Bulk SMS Campaigns */}
           <div className="rounded-xl border border-border bg-card overflow-hidden">
-            <div className="border-b border-border px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="border-b border-border px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold">Recent Bulk SMS Broadcasts</h2>
                 <p className="text-[11px] text-muted-foreground">
-                  Click the dropdown arrow on any broadcast to review sent messages, copy text, or resend failed deliveries.
+                  Click the dropdown arrow on any broadcast to review sent messages, copy text, or resend unsent messages only.
                 </p>
               </div>
-              <span className="text-xs text-muted-foreground tabular-nums">{campaigns.length} sent</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { key: 'all' as const, label: 'All', count: campaignStats.all },
+                    { key: 'this_week' as const, label: 'This Week', count: campaignStats.thisWeek },
+                    { key: 'unsent' as const, label: 'Has Unsent', count: campaignStats.unsent },
+                  ] as const
+                ).map((f) => {
+                  const active = campaignFilter === f.key;
+                  return (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setCampaignFilter(f.key)}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                        active
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border bg-background text-foreground hover:bg-muted/40'
+                      }`}
+                    >
+                      <span>{f.label}</span>
+                      <span
+                        className={`rounded px-1 text-[10px] tabular-nums ${
+                          active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
+                        }`}
+                      >
+                        {f.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             {campaigns.length === 0 ? (
               <div className="p-6 text-center text-xs text-muted-foreground">
                 No bulk SMS broadcasts sent yet. Sent campaigns appear here with delivery counts.
+              </div>
+            ) : filteredCampaigns.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground">
+                No bulk SMS broadcasts match the selected filter.
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -10459,7 +10548,7 @@ export function CustomerMessagesPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {campaigns.slice(0, 20).map((c) => {
+                    {filteredCampaigns.slice(0, 20).map((c) => {
                       const periodBadge = c.customerPeriod && c.customerPeriod !== 'all'
                         ? BULK_SMS_CUSTOMER_PERIODS.find((p) => p.key === c.customerPeriod)?.label || c.customerPeriod
                         : '';
@@ -10525,7 +10614,7 @@ export function CustomerMessagesPage() {
                               </span>
                               {c.failedCount > 0 && (
                                 <span className="block text-[11px] font-medium text-destructive">
-                                  {c.failedCount} failed
+                                  {c.failedCount} unsent
                                 </span>
                               )}
                             </td>
@@ -10563,13 +10652,20 @@ export function CustomerMessagesPage() {
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() => loadCampaignToComposer(c)}
+                                          onClick={() =>
+                                            loadCampaignToComposer(
+                                              c,
+                                              c.failedCount > 0 && recipientList.length > 0
+                                            )
+                                          }
                                           className="inline-flex h-7 items-center gap-1.5 rounded border border-border bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/40 cursor-pointer"
                                         >
                                           <FilePenLine className="size-3" />
-                                          Copy to Composer
+                                          {c.failedCount > 0 && recipientList.length > 0
+                                            ? 'Load Unsent to Composer'
+                                            : 'Copy to Composer'}
                                         </button>
-                                        {c.failedCount > 0 && recipientList.length > 0 && (
+                                        {c.failedCount > 0 && failedRecipients.length > 0 && (
                                           <button
                                             type="button"
                                             disabled={Boolean(resendingKey)}
@@ -10578,8 +10674,8 @@ export function CustomerMessagesPage() {
                                           >
                                             <RotateCcw className={`size-3 ${isRetryingCampaign ? 'animate-spin' : ''}`} />
                                             {isRetryingCampaign
-                                              ? 'Resending...'
-                                              : `Resend All Failed (${failedRecipients.length})`}
+                                              ? 'Resending Unsent...'
+                                              : `Resend Unsent Only (${failedRecipients.length})`}
                                           </button>
                                         )}
                                       </div>
@@ -10588,6 +10684,15 @@ export function CustomerMessagesPage() {
                                     <p className="rounded border border-border bg-muted/30 p-3 font-mono text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-words">
                                       {c.message}
                                     </p>
+
+                                    {failedRecipients.length > 0 && (
+                                      <div className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+                                        Resending will only message the <strong>{failedRecipients.length}</strong> recipient(s) marked <strong>Unsent</strong>.
+                                        {sentRecipients.length > 0
+                                          ? ` ${sentRecipients.length} customer(s) whose messages already went through will not be sent again.`
+                                          : ''}
+                                      </div>
+                                    )}
 
                                     {c.sampleErrors && c.sampleErrors.length > 0 && (
                                       <div className="rounded border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11px] text-destructive">
@@ -10600,7 +10705,7 @@ export function CustomerMessagesPage() {
                                   {recipientList.length === 0 ? (
                                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3.5 py-3 text-xs text-muted-foreground">
                                       <span>
-                                        Per-recipient delivery breakdown is recorded on new broadcasts. Use <strong>Copy Message</strong> or <strong>Copy to Composer</strong> above to reuse or resend this broadcast.
+                                        Per-recipient delivery breakdown is recorded on new broadcasts. Use <strong>Copy Message</strong> or <strong>Copy to Composer</strong> above to reuse this broadcast.
                                       </span>
                                       {c.failedCount > 0 && (
                                         <button
@@ -10620,8 +10725,8 @@ export function CustomerMessagesPage() {
                                           {(
                                             [
                                               { key: 'all' as const, label: 'All Recipients', count: recipientList.length },
-                                              { key: 'failed' as const, label: 'Did Not Go Through', count: failedRecipients.length },
-                                              { key: 'sent' as const, label: 'Delivered', count: sentRecipients.length },
+                                              { key: 'failed' as const, label: 'Unsent', count: failedRecipients.length },
+                                              { key: 'sent' as const, label: 'Delivered (Sent)', count: sentRecipients.length },
                                             ] as const
                                           ).map((t) => {
                                             const active = campaignRecipientTab === t.key;
@@ -10679,12 +10784,12 @@ export function CustomerMessagesPage() {
                                                     {r.status === 'sent' ? (
                                                       <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                                                         <CheckCircle2 className="size-2.5" />
-                                                        Delivered
+                                                        Delivered (Will Not Resend)
                                                       </span>
                                                     ) : (
                                                       <span className="inline-flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">
                                                         <XCircle className="size-2.5" />
-                                                        Failed{r.retryCount ? ` (${r.retryCount}x retried)` : ''}
+                                                        Unsent{r.retryCount ? ` (${r.retryCount}x retried)` : ''}
                                                       </span>
                                                     )}
                                                   </div>
@@ -10773,6 +10878,7 @@ export function CustomerMessagesPage() {
               {(
                 [
                   { key: 'all' as const, label: 'All Enquiries', count: inquiryStats.total },
+                  { key: 'this_week' as const, label: 'This Week', count: inquiryStats.thisWeek },
                   { key: 'whatsapp' as const, label: 'WhatsApp Clients', count: inquiryStats.whatsapp },
                   { key: 'non_whatsapp' as const, label: 'Call / SMS (No WhatsApp)', count: inquiryStats.nonWhatsapp },
                   { key: 'new' as const, label: 'New', count: inquiryStats.pending },
