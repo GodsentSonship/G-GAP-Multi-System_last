@@ -84,13 +84,23 @@ export interface BusinessSmsSettings {
   debtorSmsScheduleUpdatedBy?: string;
 }
 
+export interface WhatsAppGroupContact {
+  key: string;
+  name: string;
+  phone: string;
+  group?: BulkSmsAudienceGroup;
+}
+
 export interface WhatsAppBroadcastGroupLink {
   id: string;
   name: string;
   inviteUrl?: string;
   audienceGroup?: BulkSmsAudienceGroup | 'all';
   notes?: string;
+  contacts?: WhatsAppGroupContact[];
+  contactCount?: number;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface BusinessWhatsappSettings {

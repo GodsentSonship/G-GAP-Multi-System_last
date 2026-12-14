@@ -59,6 +59,7 @@ import type {
   PrintJobStatus,
   RolePermissionConfig,
   WhatsAppBroadcastGroupLink,
+  WhatsAppGroupContact,
   SsnitPaymentRecord,
   StockCountItemLine,
   UserAccount,
@@ -2093,13 +2094,47 @@ async function sendSmsViaGateway(
 function sanitizeWhatsappExternalUrl(raw?: unknown): string {
   const s = String(raw || '').trim();
   if (!s || s.length > 500) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^https?:/i.test(s)) {
+    return '';
+  }
   try {
-    const parsed = new URL(s);
+    const withScheme = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+    const parsed = new URL(withScheme);
     if (parsed.protocol !== 'https:') return '';
     return parsed.toString();
   } catch {
     return '';
   }
+}
+
+function sanitizeWhatsappGroupContacts(raw: unknown): WhatsAppGroupContact[] {
+  if (!Array.isArray(raw)) return [];
+  const allowedGroups = new Set<BulkSmsAudienceGroup>([
+    'customers',
+    'debtors',
+    'suppliers',
+    'employees',
+  ]);
+  const seen = new Set<string>();
+  const out: WhatsAppGroupContact[] = [];
+  for (const entry of raw.slice(0, 1200)) {
+    const rec = (entry || {}) as Record<string, unknown>;
+    const phone = String(rec.phone || '').trim().slice(0, 32);
+    const norm = normalizeSmsPhoneKey(phone);
+    if (!norm || norm.length < 9 || seen.has(norm)) continue;
+    seen.add(norm);
+    const name = String(rec.name || 'Customer').trim().slice(0, 80) || 'Customer';
+    const rawKey = String(rec.key || `wa:${norm}`).trim().slice(0, 100);
+    const rawGroup = String(rec.group || '').trim().toLowerCase() as BulkSmsAudienceGroup;
+    out.push({
+      key: rawKey,
+      name,
+      phone,
+      ...(allowedGroups.has(rawGroup) ? { group: rawGroup } : {}),
+    });
+    if (out.length >= 1000) break;
+  }
+  return out;
 }
 
 async function sendWhatsappViaCloudApi(
@@ -5958,13 +5993,23 @@ async function startServer() {
             ? rawGroup
             : 'all') as NonNullable<WhatsAppBroadcastGroupLink['audienceGroup']>;
           const inviteUrl = sanitizeWhatsappExternalUrl(rec.inviteUrl);
+          const contacts = sanitizeWhatsappGroupContacts(rec.contacts);
+          const contactCount =
+            contacts.length > 0
+              ? contacts.length
+              : Number.isFinite(Number(rec.contactCount))
+                ? Math.max(0, Math.trunc(Number(rec.contactCount)))
+                : undefined;
           return {
             id: String(rec.id || `wbl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
             name,
             ...(inviteUrl ? { inviteUrl } : {}),
             audienceGroup,
             ...(rec.notes ? { notes: String(rec.notes).trim().slice(0, 160) } : {}),
+            ...(contacts.length > 0 ? { contacts } : {}),
+            ...(contactCount !== undefined ? { contactCount } : {}),
             createdAt: String(rec.createdAt || new Date().toISOString()),
+            ...(rec.updatedAt ? { updatedAt: String(rec.updatedAt) } : {}),
           };
         })
         .filter((x): x is WhatsAppBroadcastGroupLink => x !== null);
@@ -6374,6 +6419,164 @@ async function startServer() {
       return;
     }
     res.json(result);
+  });
+
+  app.post('/api/workspace/businesses/:id/whatsapp-groups', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (!isGlobalManager(user)) {
+      res.status(403).json({
+        error: 'Only CEO / Administrator or Business Manager can save WhatsApp broadcast groups.',
+      });
+      return;
+    }
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const name = String(body.name || '').trim().slice(0, 80);
+    if (!name) {
+      res.status(400).json({ error: 'Enter a name for this WhatsApp contact group.' });
+      return;
+    }
+
+    const rawUrl = String(body.inviteUrl || '').trim();
+    const inviteUrl = rawUrl ? sanitizeWhatsappExternalUrl(rawUrl) : '';
+    if (rawUrl && !inviteUrl) {
+      res.status(400).json({
+        error: 'WhatsApp link must be a valid https:// URL (e.g. https://chat.whatsapp.com/...).',
+      });
+      return;
+    }
+
+    const rawAudience = String(body.audienceGroup || 'all').trim().toLowerCase();
+    const audienceGroup = (['customers', 'debtors', 'suppliers', 'employees', 'all'].includes(rawAudience)
+      ? rawAudience
+      : 'all') as NonNullable<WhatsAppBroadcastGroupLink['audienceGroup']>;
+
+    const contacts = sanitizeWhatsappGroupContacts(body.contacts);
+    const notes = String(body.notes || '').trim().slice(0, 160);
+    const nowIso = new Date().toISOString();
+
+    const prevWa = biz.whatsappSettings;
+    const existingLists = Array.isArray(prevWa?.broadcastLists) ? [...prevWa.broadcastLists] : [];
+    const requestedId = String(body.groupId || '').trim();
+    const existingIdx = existingLists.findIndex(
+      (item) =>
+        (requestedId && item.id === requestedId) ||
+        item.name.trim().toLowerCase() === name.toLowerCase()
+    );
+
+    const savedGroup: WhatsAppBroadcastGroupLink = {
+      id:
+        existingIdx >= 0
+          ? existingLists[existingIdx].id
+          : `wbl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      ...(inviteUrl ? { inviteUrl } : {}),
+      audienceGroup,
+      ...(notes ? { notes } : {}),
+      ...(contacts.length > 0 ? { contacts, contactCount: contacts.length } : {}),
+      createdAt: existingIdx >= 0 ? existingLists[existingIdx].createdAt : nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (existingIdx >= 0) {
+      existingLists.splice(existingIdx, 1);
+    }
+    const nextLists = [savedGroup, ...existingLists].slice(0, 25);
+
+    const hasCloudCreds = Boolean(prevWa?.phoneNumberId && prevWa?.accessToken);
+    biz.whatsappSettings = {
+      enabled: true,
+      mode: hasCloudCreds && prevWa?.mode === 'cloud_api' ? 'cloud_api' : 'broadcast_list',
+      businessPhone: prevWa?.businessPhone || biz.phone || '',
+      wabaId: prevWa?.wabaId || '',
+      phoneNumberId: prevWa?.phoneNumberId || '',
+      accessToken: prevWa?.accessToken || '',
+      defaultTemplateName: prevWa?.defaultTemplateName || '',
+      defaultTemplateLang: prevWa?.defaultTemplateLang || 'en',
+      broadcastListName: name,
+      linkedBroadcastUrl: inviteUrl || prevWa?.linkedBroadcastUrl || '',
+      broadcastLists: nextLists,
+      lastTestedAt: prevWa?.lastTestedAt,
+      lastTestStatus: prevWa?.lastTestStatus,
+    };
+
+    const contactSummary =
+      contacts.length > 0 ? ` (${contacts.length} contact${contacts.length === 1 ? '' : 's'})` : '';
+    appendAudit(
+      db,
+      user,
+      'saved WhatsApp broadcast group',
+      biz.name,
+      `${name}${contactSummary}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', {
+      reason: 'whatsapp_group_saved',
+    });
+
+    const sanitized = sanitizeBusinessForClient(biz);
+    res.json({
+      ok: true,
+      group: savedGroup,
+      whatsappSettings: sanitized.whatsappSettings,
+      detail:
+        contacts.length > 0
+          ? `Saved ${contacts.length} contact(s) into WhatsApp group "${name}".`
+          : `Linked WhatsApp Broadcast group "${name}".`,
+    });
+  });
+
+  app.delete('/api/workspace/businesses/:id/whatsapp-groups/:groupId', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (!isGlobalManager(user)) {
+      res.status(403).json({
+        error: 'Only CEO / Administrator or Business Manager can remove WhatsApp broadcast groups.',
+      });
+      return;
+    }
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+
+    const groupId = String(req.params.groupId || '').trim();
+    const prevLists = biz.whatsappSettings?.broadcastLists || [];
+    const removed = prevLists.find((g) => g.id === groupId);
+    if (!removed) {
+      res.status(404).json({ error: 'WhatsApp group not found.' });
+      return;
+    }
+
+    const nextLists = prevLists.filter((g) => g.id !== groupId);
+    if (biz.whatsappSettings) {
+      biz.whatsappSettings.broadcastLists = nextLists;
+      if (biz.whatsappSettings.broadcastListName === removed.name) {
+        biz.whatsappSettings.broadcastListName = nextLists[0]?.name || '';
+        biz.whatsappSettings.linkedBroadcastUrl = nextLists[0]?.inviteUrl || '';
+      }
+    }
+
+    appendAudit(db, user, 'removed WhatsApp broadcast group', biz.name, removed.name);
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', {
+      reason: 'whatsapp_group_deleted',
+    });
+    res.json({
+      ok: true,
+      whatsappSettings: sanitizeBusinessForClient(biz).whatsappSettings,
+    });
   });
 
   app.post('/api/workspace/businesses/:id/send-sms', requireAuth, async (req: AuthedRequest, res) => {

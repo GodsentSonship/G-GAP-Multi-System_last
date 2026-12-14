@@ -113,6 +113,7 @@ import type {
   LargeFormatMaterial,
   PublicInquiry,
   Supplier,
+  WhatsAppBroadcastGroupLink,
 } from '../types/ggap';
 import { BlacklistInlineWarning, BlacklistedCustomerModal } from './BlacklistedCustomerAlert';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
@@ -9481,12 +9482,25 @@ export function CustomerMessagesPage() {
   const [waLinkUrl, setWaLinkUrl] = useState(waCfg?.linkedBroadcastUrl || '');
   const [waTemplateName, setWaTemplateName] = useState(waCfg?.defaultTemplateName || '');
   const [waTemplateLang, setWaTemplateLang] = useState(waCfg?.defaultTemplateLang || 'en');
+  const [activeWaGroupId, setActiveWaGroupId] = useState<string | null>(
+    waBroadcastLists[0]?.id || null
+  );
+  const [savingWaGroup, setSavingWaGroup] = useState(false);
+  const [pendingLoadedGroup, setPendingLoadedGroup] = useState<{
+    keys: Set<string>;
+    phones: Set<string>;
+    name: string;
+  } | null>(null);
+  const [waSenderCampaignId, setWaSenderCampaignId] = useState<string | null>(null);
+  const [waSenderRecipientKey, setWaSenderRecipientKey] = useState<string | null>(null);
+  const [waSenderSkippedKeys, setWaSenderSkippedKeys] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setWaLinkName(waCfg?.broadcastListName || waBroadcastLists[0]?.name || '');
     setWaLinkUrl(waCfg?.linkedBroadcastUrl || waBroadcastLists[0]?.inviteUrl || '');
     setWaTemplateName(waCfg?.defaultTemplateName || '');
     setWaTemplateLang(waCfg?.defaultTemplateLang || 'en');
+    setActiveWaGroupId(waBroadcastLists[0]?.id || null);
   }, [
     targetBusiness?.id,
     waCfg?.broadcastListName,
@@ -9766,6 +9780,42 @@ export function CustomerMessagesPage() {
     });
   }
 
+  const activePeriodMeta = BULK_SMS_CUSTOMER_PERIODS.find((p) => p.key === customerPeriod);
+
+  useEffect(() => {
+    if (!pendingLoadedGroup) return;
+    const nextExcluded: Record<string, boolean> = {};
+    let matchedCount = 0;
+    for (const r of poolAnalysis.validRecipients) {
+      const matchesKey = pendingLoadedGroup.keys.has(r.key);
+      const matchesPhone = pendingLoadedGroup.phones.has(r.normPhone);
+      if (matchesKey || matchesPhone) {
+        matchedCount += 1;
+      } else {
+        nextExcluded[r.key] = true;
+      }
+    }
+    setExcludedKeys(nextExcluded);
+    setPendingLoadedGroup(null);
+    toast(
+      `Loaded "${pendingLoadedGroup.name}" (${matchedCount} contact${matchedCount === 1 ? '' : 's'} selected).`
+    );
+  }, [pendingLoadedGroup, poolAnalysis.validRecipients]);
+
+  const suggestedWaGroupName = useMemo(() => {
+    const groupParts = audiences.map((g) => {
+      if (g === 'customers') {
+        return customerPeriod !== 'all'
+          ? `Customers (${activePeriodMeta?.label || customerPeriod})`
+          : 'Customers';
+      }
+      if (g === 'debtors') return 'Debtors';
+      if (g === 'suppliers') return 'Suppliers';
+      return 'Employees';
+    });
+    return groupParts.length > 0 ? groupParts.join(' & ') : 'WhatsApp Customers';
+  }, [audiences, customerPeriod, activePeriodMeta]);
+
   const trimmedMessage = message.trim();
   const smsSegments =
     trimmedMessage.length === 0
@@ -9815,6 +9865,79 @@ export function CustomerMessagesPage() {
     }
   }
 
+  async function saveSelectedContactsToWhatsappGroup(options?: {
+    silentToast?: boolean;
+  }): Promise<WhatsAppBroadcastGroupLink | null> {
+    if (!targetBusiness || !isCeo) return null;
+    if (poolAnalysis.selectedRecipients.length === 0) {
+      toast('Select at least one recipient with a valid phone number first.', 'error');
+      return null;
+    }
+    const cleanName = (waLinkName.trim() || suggestedWaGroupName).slice(0, 80);
+    const cleanUrl = waLinkUrl.trim() ? safeExternalUrl(waLinkUrl.trim()) : null;
+    if (waLinkUrl.trim() && !cleanUrl) {
+      toast('WhatsApp Group/Broadcast URL must be a valid https:// link.', 'error');
+      return null;
+    }
+    setSavingWaGroup(true);
+    try {
+      const existingMatch = waBroadcastLists.find(
+        (g) =>
+          (activeWaGroupId && g.id === activeWaGroupId) ||
+          g.name.trim().toLowerCase() === cleanName.toLowerCase()
+      );
+      const res = await api.saveWhatsappContactGroup(targetBusiness.id, {
+        groupId: existingMatch?.id,
+        name: cleanName,
+        ...(cleanUrl ? { inviteUrl: cleanUrl } : {}),
+        audienceGroup: audiences.length === 1 ? audiences[0] : 'all',
+        contacts: poolAnalysis.selectedRecipients.map((r) => ({
+          key: r.key,
+          name: r.name,
+          phone: r.rawPhone,
+          group: r.group,
+        })),
+      });
+      setActiveWaGroupId(res.group.id);
+      setWaLinkName(res.group.name);
+      if (res.group.inviteUrl) setWaLinkUrl(res.group.inviteUrl);
+      await refreshWorkspace({ silent: true });
+      if (!options?.silentToast) {
+        toast(res.detail);
+      }
+      return res.group;
+    } catch (err) {
+      toast((err as Error).message, 'error');
+      return null;
+    } finally {
+      setSavingWaGroup(false);
+    }
+  }
+
+  function loadSavedWaGroup(group: WhatsAppBroadcastGroupLink) {
+    setActiveWaGroupId(group.id);
+    setWaLinkName(group.name);
+    setWaLinkUrl(group.inviteUrl || '');
+    if (group.contacts && group.contacts.length > 0) {
+      setCustomerPeriod('all');
+      setAudiences(['customers', 'debtors', 'suppliers', 'employees']);
+      const keys = new Set<string>();
+      const phones = new Set<string>();
+      for (const c of group.contacts) {
+        if (c.key) keys.add(c.key);
+        const norm = normalizeSmsPhoneKey(c.phone);
+        if (norm) phones.add(norm);
+      }
+      setPendingLoadedGroup({ keys, phones, name: group.name });
+    } else if (group.audienceGroup && group.audienceGroup !== 'all') {
+      setExcludedKeys({});
+      setAudiences([group.audienceGroup]);
+      toast(`Selected WhatsApp link "${group.name}".`);
+    } else {
+      toast(`Selected WhatsApp link "${group.name}".`);
+    }
+  }
+
   async function executeWhatsappBulkStart() {
     if (!targetBusiness || !isCeo) return;
     const cleanUrl = waLinkUrl.trim() ? safeExternalUrl(waLinkUrl.trim()) : null;
@@ -9824,6 +9947,16 @@ export function CustomerMessagesPage() {
     }
     setSendingBulk(true);
     try {
+      let resolvedGroupName = waLinkName.trim() || suggestedWaGroupName;
+      let resolvedGroupUrl = cleanUrl || undefined;
+      if (!waCloudReady) {
+        const savedGroup = await saveSelectedContactsToWhatsappGroup({ silentToast: true });
+        if (savedGroup) {
+          resolvedGroupName = savedGroup.name;
+          if (savedGroup.inviteUrl) resolvedGroupUrl = savedGroup.inviteUrl;
+        }
+      }
+
       const hasExclusions = poolAnalysis.validRecipients.some((r) => excludedKeys[r.key]);
       const res = await api.createWhatsappBulkCampaign(targetBusiness.id, {
         audiences,
@@ -9839,8 +9972,8 @@ export function CustomerMessagesPage() {
         dispatchMode: waCloudReady ? 'cloud_api' : 'broadcast_list',
         ...(waCloudReady && waTemplateName.trim() ? { templateName: waTemplateName.trim() } : {}),
         ...(waCloudReady && waTemplateLang.trim() ? { templateLang: waTemplateLang.trim() } : {}),
-        ...(!waCloudReady && waLinkName.trim() ? { linkedBroadcastName: waLinkName.trim() } : {}),
-        ...(!waCloudReady && cleanUrl ? { linkedBroadcastUrl: cleanUrl } : {}),
+        ...(!waCloudReady && resolvedGroupName ? { linkedBroadcastName: resolvedGroupName } : {}),
+        ...(!waCloudReady && resolvedGroupUrl ? { linkedBroadcastUrl: resolvedGroupUrl } : {}),
       });
       setConfirmOpen(false);
       setMessage('');
@@ -9851,11 +9984,16 @@ export function CustomerMessagesPage() {
         setCampaignRecipientTab('failed');
       }
       await refreshWorkspace({ silent: true });
-      toast(
-        waCloudReady
-          ? res.detail
-          : 'Linked WhatsApp broadcast queue ready. Copy message, export contacts (.vcf), or send to recipients below.'
-      );
+      if (waCloudReady) {
+        toast(res.detail);
+      } else {
+        setWaSenderSkippedKeys({});
+        setWaSenderRecipientKey(res.campaign.recipients?.[0]?.key || null);
+        setWaSenderCampaignId(res.campaign.id);
+        toast(
+          `Saved "${resolvedGroupName}" (${res.campaign.totalTargets} contacts). Ready to send individually via WhatsApp!`
+        );
+      }
     } catch (err) {
       setConfirmOpen(false);
       setPendingExpandLatest(true);
@@ -10221,7 +10359,20 @@ export function CustomerMessagesPage() {
     });
   }, [campaigns, campaignFilter, thisWeekBounds]);
 
-  const activePeriodMeta = BULK_SMS_CUSTOMER_PERIODS.find((p) => p.key === customerPeriod);
+  const activeWaSenderCampaign = useMemo(
+    () => (waSenderCampaignId ? campaigns.find((c) => c.id === waSenderCampaignId) || null : null),
+    [campaigns, waSenderCampaignId]
+  );
+
+  const activeWaGroup = useMemo(
+    () =>
+      waBroadcastLists.find(
+        (g) =>
+          (activeWaGroupId && g.id === activeWaGroupId) ||
+          (waLinkName.trim() && g.name.trim().toLowerCase() === waLinkName.trim().toLowerCase())
+      ) || null,
+    [waBroadcastLists, activeWaGroupId, waLinkName]
+  );
 
   return (
     <div className="space-y-5">
@@ -10272,7 +10423,7 @@ export function CustomerMessagesPage() {
             <div className="space-y-3">
               <div
                 className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
-                  waCloudReady
+                  waCloudReady || waBroadcastLists.length > 0 || waCfg?.broadcastListName || waCfg?.linkedBroadcastUrl
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100'
                     : 'border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-100'
                 }`}
@@ -10289,14 +10440,15 @@ export function CustomerMessagesPage() {
                       </>
                     ) : waBroadcastLists.length > 0 || waCfg?.broadcastListName || waCfg?.linkedBroadcastUrl ? (
                       <>
-                        <strong>Linked WhatsApp Broadcast:</strong>{' '}
-                        <strong>{waCfg?.broadcastListName || waBroadcastLists[0]?.name}</strong>. Link{' '}
-                        <strong>WhatsApp Business Cloud API</strong> for 1-click automatic sending, or export contacts (.vcf) &amp; manage your linked broadcast below.
+                        <strong>WhatsApp Group Linked:</strong>{' '}
+                        <strong>{waLinkName || waCfg?.broadcastListName || waBroadcastLists[0]?.name}</strong>. Use{' '}
+                        <strong>1. Save Contacts to Group</strong> below, then click{' '}
+                        <strong>Send Bulk WhatsApp</strong> to send messages to each customer individually.
                       </>
                     ) : (
                       <>
-                        <strong>WhatsApp Not Linked Yet:</strong> Link your{' '}
-                        <strong>WhatsApp Business Cloud API</strong> for 1-click auto-bulk sending, or link an existing WhatsApp Broadcast List / Group.
+                        <strong>Step 1 &amp; 2 Ready:</strong> Save selected contacts into a WhatsApp group below, then click{' '}
+                        <strong>Send Bulk WhatsApp</strong> to message customers individually (or connect Meta Cloud API for automatic sending).
                       </>
                     )}
                   </span>
@@ -10719,41 +10871,50 @@ export function CustomerMessagesPage() {
                       </div>
                     </div>
                   ) : (
-                    <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2.5 text-xs">
+                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-3 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-semibold text-foreground flex items-center gap-1.5">
                           <Link2 className="size-3.5 text-emerald-600" />
-                          Link to WhatsApp Broadcast List / Group
+                          Step 1: Save Contacts into One Linked WhatsApp Group
                         </span>
                         <button
                           type="button"
                           onClick={() => setShowWaLinkSetup(true)}
                           className="text-[11px] font-semibold text-emerald-600 hover:underline cursor-pointer"
                         >
-                          Connect WhatsApp Cloud API for 1-click auto-send →
+                          Optional: Connect Meta Cloud API →
                         </button>
                       </div>
 
                       {waBroadcastLists.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[11px] text-muted-foreground">Saved links:</span>
+                          <span className="text-[11px] text-muted-foreground">Saved groups:</span>
                           {waBroadcastLists.map((bl) => {
-                            const selected = waLinkName === bl.name;
+                            const selected = activeWaGroup?.id === bl.id;
+                            const count = bl.contacts?.length || bl.contactCount || 0;
                             return (
                               <button
                                 key={bl.id}
                                 type="button"
-                                onClick={() => {
-                                  setWaLinkName(bl.name);
-                                  setWaLinkUrl(bl.inviteUrl || '');
-                                }}
-                                className={`rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                                onClick={() => loadSavedWaGroup(bl)}
+                                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
                                   selected
                                     ? 'border-emerald-600 bg-emerald-600 text-white'
                                     : 'border-border bg-background text-foreground hover:bg-muted/40'
                                 }`}
                               >
-                                {bl.name}
+                                <span>{bl.name}</span>
+                                {count > 0 && (
+                                  <span
+                                    className={`rounded px-1 text-[10px] tabular-nums ${
+                                      selected
+                                        ? 'bg-white/20 text-white'
+                                        : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                    }`}
+                                  >
+                                    {count}
+                                  </span>
+                                )}
                               </button>
                             );
                           })}
@@ -10761,22 +10922,59 @@ export function CustomerMessagesPage() {
                       )}
 
                       <div className="grid gap-2 sm:grid-cols-2">
-                        <input
-                          value={waLinkName}
-                          onChange={(e) => setWaLinkName(e.target.value)}
-                          placeholder="WhatsApp Broadcast List name (e.g. Customers List)"
-                          className="h-8 rounded border border-input bg-background px-2.5 text-xs"
-                        />
-                        <input
-                          value={waLinkUrl}
-                          onChange={(e) => setWaLinkUrl(e.target.value)}
-                          placeholder="Optional WhatsApp Group/Channel URL (https://...)"
-                          className="h-8 rounded border border-input bg-background px-2.5 text-xs font-mono"
-                        />
+                        <label className="block space-y-1">
+                          <span className="text-[11px] text-muted-foreground">
+                            Group / Broadcast Name
+                          </span>
+                          <input
+                            value={waLinkName}
+                            onChange={(e) => {
+                              setWaLinkName(e.target.value);
+                              setActiveWaGroupId(null);
+                            }}
+                            placeholder={suggestedWaGroupName}
+                            className="h-8 w-full rounded border border-input bg-background px-2.5 text-xs"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] text-muted-foreground">
+                            Optional WhatsApp Group Link (https://...)
+                          </span>
+                          <input
+                            value={waLinkUrl}
+                            onChange={(e) => setWaLinkUrl(e.target.value)}
+                            placeholder="https://chat.whatsapp.com/..."
+                            className="h-8 w-full rounded border border-input bg-background px-2.5 text-xs font-mono"
+                          />
+                        </label>
                       </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        Because consumer WhatsApp apps block external apps from auto-posting into phone Broadcast Lists, creating this linked queue lets you export matching customer contacts (<strong>.vcf</strong>), copy the broadcast text to your linked WhatsApp Broadcast, and send to any remaining contacts individually.
-                      </p>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] text-muted-foreground">
+                          {activeWaGroup && (activeWaGroup.contacts?.length || activeWaGroup.contactCount) ? (
+                            <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300">
+                              <CheckCircle2 className="size-3.5 shrink-0" />
+                              Linked group &quot;{activeWaGroup.name}&quot; saved with{' '}
+                              {activeWaGroup.contacts?.length || activeWaGroup.contactCount} contact(s).
+                            </span>
+                          ) : (
+                            <span>
+                              First save the {poolAnalysis.selectedRecipients.length} selected contact(s) into one group, then click <strong>Send Bulk WhatsApp</strong> to send to each customer individually.
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingWaGroup || poolAnalysis.selectedRecipients.length === 0}
+                          onClick={() => void saveSelectedContactsToWhatsappGroup()}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-600/50 bg-background px-3 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Users className="size-3.5" />
+                          {savingWaGroup
+                            ? 'Saving Group...'
+                            : `Save Contacts to Group (${poolAnalysis.selectedRecipients.length})`}
+                        </button>
+                      </div>
                     </div>
                   )
                 )}
@@ -10812,7 +11010,7 @@ export function CustomerMessagesPage() {
                               phone: r.rawPhone,
                               note: `${targetBusiness?.name || "G'GAP"} · ${r.group}`,
                             })),
-                            waLinkName || 'selected-customers'
+                            waLinkName || suggestedWaGroupName || 'selected-customers'
                           )
                         }
                         className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted/40 disabled:opacity-50 cursor-pointer"
@@ -10827,6 +11025,7 @@ export function CustomerMessagesPage() {
                         type="button"
                         disabled={
                           sendingBulk ||
+                          savingWaGroup ||
                           audiences.length === 0 ||
                           poolAnalysis.selectedRecipients.length === 0 ||
                           !trimmedMessage
@@ -10840,10 +11039,10 @@ export function CustomerMessagesPage() {
                         {sendingBulk
                           ? waCloudReady
                             ? 'Sending Bulk WhatsApp...'
-                            : 'Linking Broadcast Queue...'
+                            : 'Saving Group & Starting...'
                           : waCloudReady
                             ? `Send Bulk WhatsApp (${poolAnalysis.selectedRecipients.length})`
-                            : `Open Linked Broadcast & Queue (${poolAnalysis.selectedRecipients.length})`}
+                            : `Send Bulk WhatsApp (${poolAnalysis.selectedRecipients.length})`}
                       </button>
                     ) : (
                       <button
@@ -10989,6 +11188,18 @@ export function CustomerMessagesPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWaSenderSkippedKeys({});
+                      setWaSenderRecipientKey(activeUnsentRecipients[0]?.key || null);
+                      setWaSenderCampaignId(activeUnsentCampaign.id);
+                    }}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    <MessageCircle className="size-3.5" />
+                    Send Individually on WhatsApp ({activeUnsentRecipients.length})
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -11417,17 +11628,31 @@ export function CustomerMessagesPage() {
                                             : 'Copy to Composer'}
                                         </button>
                                         {c.failedCount > 0 && failedRecipients.length > 0 && (
-                                          <button
-                                            type="button"
-                                            disabled={Boolean(resendingKey) || Boolean(markingWhatsappKey) || !smsReady}
-                                            onClick={() => void handleResendFailed(c.id)}
-                                            className="inline-flex h-7 items-center gap-1.5 rounded bg-destructive px-2.5 text-[11px] font-semibold text-destructive-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                                          >
-                                            <RotateCcw className={`size-3 ${isRetryingCampaign ? 'animate-spin' : ''}`} />
-                                            {isRetryingCampaign
-                                              ? 'Resending Unsent...'
-                                              : `Resend Unsent via SMS (${failedRecipients.length})`}
-                                          </button>
+                                          <>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setWaSenderSkippedKeys({});
+                                                setWaSenderRecipientKey(failedRecipients[0]?.key || null);
+                                                setWaSenderCampaignId(c.id);
+                                              }}
+                                              className="inline-flex h-7 items-center gap-1.5 rounded bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                                            >
+                                              <MessageCircle className="size-3" />
+                                              Send Individually on WhatsApp ({failedRecipients.length})
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={Boolean(resendingKey) || Boolean(markingWhatsappKey) || !smsReady}
+                                              onClick={() => void handleResendFailed(c.id)}
+                                              className="inline-flex h-7 items-center gap-1.5 rounded bg-destructive px-2.5 text-[11px] font-semibold text-destructive-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                            >
+                                              <RotateCcw className={`size-3 ${isRetryingCampaign ? 'animate-spin' : ''}`} />
+                                              {isRetryingCampaign
+                                                ? 'Resending Unsent...'
+                                                : `Resend Unsent via SMS (${failedRecipients.length})`}
+                                            </button>
+                                          </>
                                         )}
                                       </div>
                                     </div>
@@ -11663,6 +11888,311 @@ export function CustomerMessagesPage() {
             }
             onCancel={() => !sendingBulk && setConfirmOpen(false)}
           />
+
+          {/* Guided Individual WhatsApp Bulk Sender Modal */}
+          {activeWaSenderCampaign && (() => {
+            const allList = activeWaSenderCampaign.recipients || [];
+            const pendingList = allList.filter((r) => r.status !== 'sent');
+            const sentTotal = allList.length - pendingList.length;
+            const currentRecipient =
+              pendingList.find((r) => r.key === waSenderRecipientKey) ||
+              pendingList.find((r) => !waSenderSkippedKeys[r.key]) ||
+              pendingList[0] ||
+              null;
+            const currentIdx = currentRecipient
+              ? allList.findIndex((r) => r.key === currentRecipient.key)
+              : -1;
+            const currentWaHref = currentRecipient
+              ? whatsappUrl(currentRecipient.phone, currentRecipient.renderedMessage)
+              : null;
+            const linkedUrlHref = safeExternalUrl(activeWaSenderCampaign.linkedBroadcastUrl);
+            const progressPct =
+              allList.length > 0 ? Math.round((sentTotal / allList.length) * 100) : 0;
+
+            const advanceToNextAfter = (excludeKey: string, skippedMap = waSenderSkippedKeys) => {
+              const nextPending =
+                pendingList.find((r) => r.key !== excludeKey && !skippedMap[r.key]) ||
+                pendingList.find((r) => r.key !== excludeKey) ||
+                null;
+              setWaSenderRecipientKey(nextPending ? nextPending.key : null);
+            };
+
+            return (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="wa-individual-sender-title"
+              >
+                <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl">
+                  <div className="flex items-start justify-between gap-3 border-b border-border bg-emerald-500/10 px-5 py-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <MessageCircle className="size-4 text-emerald-600 dark:text-emerald-300" />
+                        <h3
+                          id="wa-individual-sender-title"
+                          className="text-sm font-semibold text-foreground"
+                        >
+                          Send Bulk WhatsApp Individually
+                        </h3>
+                        {activeWaSenderCampaign.linkedBroadcastName && (
+                          <span className="rounded bg-emerald-600/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                            Group: {activeWaSenderCampaign.linkedBroadcastName}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        Each click opens that customer&apos;s private WhatsApp chat with their personalized message, marks them Sent, and moves to the next contact.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setWaSenderCampaignId(null)}
+                      aria-label="Close WhatsApp sender"
+                      className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                    >
+                      <X className="size-4" />
+                    </button>
+                  </div>
+
+                  {/* Progress Bar */}
+                  <div className="border-b border-border bg-muted/20 px-5 py-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs tabular-nums">
+                      <span className="font-medium text-foreground">
+                        {sentTotal} of {allList.length} sent ({pendingList.length} remaining)
+                      </span>
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-300">
+                        {progressPct}%
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full bg-emerald-600 transition-all duration-300"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
+                    {currentRecipient ? (
+                      <div className="rounded-xl border-2 border-emerald-500/40 bg-emerald-500/5 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                              Customer #{currentIdx + 1} of {allList.length}
+                            </span>
+                            <span className="text-sm font-semibold text-foreground">
+                              {currentRecipient.name}
+                            </span>
+                            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                              {currentRecipient.phone}
+                            </span>
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">
+                              {currentRecipient.group}
+                            </span>
+                          </div>
+                        </div>
+
+                        <p className="rounded-lg border border-border bg-background p-3 font-mono text-xs leading-relaxed text-foreground whitespace-pre-wrap break-words">
+                          {currentRecipient.renderedMessage}
+                        </p>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {currentWaHref ? (
+                              <a
+                                href={currentWaHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={() => {
+                                  if (markingWhatsappKey !== `${activeWaSenderCampaign.id}:${currentRecipient.key}`) {
+                                    void handleMarkWhatsappSent(activeWaSenderCampaign.id, [
+                                      currentRecipient.key,
+                                    ]);
+                                  }
+                                  advanceToNextAfter(currentRecipient.key);
+                                }}
+                                className="inline-flex h-10 items-center gap-2 rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 shadow-sm transition-colors"
+                              >
+                                <MessageCircle className="size-4" />
+                                Send to {currentRecipient.name} on WhatsApp
+                                <ExternalLink className="size-3.5 opacity-85" />
+                              </a>
+                            ) : (
+                              <span className="text-xs text-destructive">
+                                Invalid phone number for WhatsApp link.
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextSkipped = {
+                                  ...waSenderSkippedKeys,
+                                  [currentRecipient.key]: true,
+                                };
+                                setWaSenderSkippedKeys(nextSkipped);
+                                advanceToNextAfter(currentRecipient.key, nextSkipped);
+                              }}
+                              className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                            >
+                              Skip / Keep Unsent
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void copyBroadcastText(
+                                  currentRecipient.renderedMessage,
+                                  `message for ${currentRecipient.name}`
+                                )
+                              }
+                              className="inline-flex h-9 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                            >
+                              <Copy className="size-3" />
+                              Copy Text
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleExportVcf(
+                                  allList.map((r) => ({
+                                    name: r.name,
+                                    phone: r.phone,
+                                    note: `${targetBusiness?.name || "G'GAP"} · ${r.group}`,
+                                  })),
+                                  activeWaSenderCampaign.linkedBroadcastName || 'whatsapp-group'
+                                )
+                              }
+                              className="inline-flex h-9 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                            >
+                              <Download className="size-3" />
+                              .vcf Group
+                            </button>
+                            {linkedUrlHref && (
+                              <a
+                                href={linkedUrlHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex h-9 items-center gap-1 rounded-md border border-emerald-600/40 bg-emerald-500/10 px-2.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                              >
+                                <Link2 className="size-3" />
+                                Group Link
+                                <ExternalLink className="size-2.5" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-5 text-center space-y-2">
+                        <CheckCircle2 className="mx-auto size-8 text-emerald-600 dark:text-emerald-300" />
+                        <div className="text-sm font-semibold text-foreground">
+                          All {allList.length} WhatsApp messages sent individually!
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Every contact in this group has been marked as Delivered via WhatsApp.
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Full Batch Queue */}
+                    <div className="rounded-lg border border-border overflow-hidden">
+                      <div className="border-b border-border bg-muted/30 px-3 py-2 text-[11px] font-semibold text-muted-foreground">
+                        Group Recipients Queue ({allList.length})
+                      </div>
+                      <div className="max-h-56 overflow-y-auto divide-y divide-border bg-background">
+                        {allList.map((r, idx) => {
+                          const isCurrent = currentRecipient?.key === r.key;
+                          const isSent = r.status === 'sent';
+                          const rowHref = whatsappUrl(r.phone, r.renderedMessage);
+                          return (
+                            <div
+                              key={r.key}
+                              className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs ${
+                                isCurrent ? 'bg-emerald-500/10' : 'hover:bg-muted/20'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                <span className="w-5 text-[11px] text-muted-foreground tabular-nums">
+                                  {idx + 1}.
+                                </span>
+                                <span className="font-medium text-foreground truncate">
+                                  {r.name}
+                                </span>
+                                <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                                  {r.phone}
+                                </span>
+                                {isSent ? (
+                                  <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                    <CheckCircle2 className="size-2.5" />
+                                    Sent
+                                  </span>
+                                ) : isCurrent ? (
+                                  <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                    Next
+                                  </span>
+                                ) : (
+                                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                    Pending
+                                  </span>
+                                )}
+                              </div>
+
+                              {!isSent && (
+                                <div className="flex items-center gap-1.5">
+                                  {!isCurrent && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setWaSenderRecipientKey(r.key)}
+                                      className="rounded border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                                    >
+                                      Focus
+                                    </button>
+                                  )}
+                                  {rowHref && (
+                                    <a
+                                      href={rowHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={() => {
+                                        void handleMarkWhatsappSent(activeWaSenderCampaign.id, [r.key]);
+                                        if (isCurrent) advanceToNextAfter(r.key);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                                    >
+                                      Send
+                                      <ExternalLink className="size-2.5" />
+                                    </a>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-border bg-muted/20 px-5 py-3 text-xs">
+                    <span className="text-muted-foreground">
+                      {pendingList.length > 0
+                        ? 'Unsent contacts remain saved in your Unsent Messages panel so you can resume anytime.'
+                        : 'Batch complete!'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setWaSenderCampaignId(null)}
+                      className="rounded-md bg-primary px-4 py-1.5 font-semibold text-primary-foreground hover:opacity-90 cursor-pointer"
+                    >
+                      {pendingList.length === 0 ? 'Done' : 'Pause & Close'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       ) : inquiries.length === 0 ? (
         <div className="rounded-xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">

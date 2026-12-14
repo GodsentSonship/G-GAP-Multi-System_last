@@ -61,6 +61,9 @@ import type {
   SupplierPayment,
   UserAccount,
   Vacancy,
+  WhatsAppBroadcastGroupLink,
+  WhatsAppGroupContact,
+  BusinessWhatsappSettings,
 } from '../types/ggap';
 import type { BlacklistMatch } from './blacklist';
 
@@ -680,6 +683,34 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ recipientKeys }),
     }),
+  saveWhatsappContactGroup: (
+    businessId: string,
+    body: {
+      groupId?: string;
+      name: string;
+      inviteUrl?: string;
+      audienceGroup?: BulkSmsAudienceGroup | 'all';
+      notes?: string;
+      contacts?: WhatsAppGroupContact[];
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      group: WhatsAppBroadcastGroupLink;
+      whatsappSettings?: BusinessWhatsappSettings;
+      detail: string;
+    }>(`/api/workspace/businesses/${encodeURIComponent(businessId)}/whatsapp-groups`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteWhatsappContactGroup: (businessId: string, groupId: string) =>
+    request<{
+      ok: boolean;
+      whatsappSettings?: BusinessWhatsappSettings;
+    }>(
+      `/api/workspace/businesses/${encodeURIComponent(businessId)}/whatsapp-groups/${encodeURIComponent(groupId)}`,
+      { method: 'DELETE' }
+    ),
   sendDailyDebtorSms: (id: string, body?: { force?: boolean }) =>
     request<{
       ok: boolean;

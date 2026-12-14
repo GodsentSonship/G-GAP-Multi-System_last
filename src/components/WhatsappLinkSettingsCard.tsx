@@ -86,14 +86,17 @@ export function WhatsappLinkSettingsCard({
     form.mode === 'cloud_api' &&
     Boolean(form.phoneNumberId?.trim()) &&
     hasToken;
+  const hasBroadcastLinks =
+    Boolean(form.broadcastListName?.trim()) ||
+    Boolean(form.linkedBroadcastUrl?.trim()) ||
+    (form.broadcastLists?.length || 0) > 0;
   const isListLinked =
     form.enabled &&
-    form.mode === 'broadcast_list' &&
-    (Boolean(form.broadcastListName?.trim()) ||
-      Boolean(form.linkedBroadcastUrl?.trim()) ||
-      (form.broadcastLists?.length || 0) > 0);
+    !isCloudLinked &&
+    hasBroadcastLinks;
+  const [groupBusy, setGroupBusy] = useState(false);
 
-  function addBroadcastList() {
+  async function addBroadcastList() {
     const cleanName = newListName.trim();
     if (!cleanName) {
       toast('Enter a WhatsApp Broadcast List or Group name.', 'error');
@@ -104,29 +107,62 @@ export function WhatsappLinkSettingsCard({
       toast('Enter a valid https:// WhatsApp link (e.g. https://chat.whatsapp.com/...).', 'error');
       return;
     }
-    const nextItem: WhatsAppBroadcastGroupLink = {
-      id: `wbl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: cleanName,
-      ...(cleanUrl ? { inviteUrl: cleanUrl } : {}),
-      audienceGroup: newListGroup,
-      createdAt: new Date().toISOString(),
-    };
-    setForm((prev) => ({
-      ...prev,
-      enabled: true,
-      broadcastListName: prev.broadcastListName || cleanName,
-      linkedBroadcastUrl: prev.linkedBroadcastUrl || cleanUrl || '',
-      broadcastLists: [nextItem, ...(prev.broadcastLists || [])],
-    }));
-    setNewListName('');
-    setNewListUrl('');
+    setGroupBusy(true);
+    try {
+      const res = await api.saveWhatsappContactGroup(business.id, {
+        name: cleanName,
+        ...(cleanUrl ? { inviteUrl: cleanUrl } : {}),
+        audienceGroup: newListGroup,
+      });
+      setForm((prev) => ({
+        ...prev,
+        enabled: true,
+        mode: isCloudLinked ? 'cloud_api' : 'broadcast_list',
+        broadcastListName: res.whatsappSettings?.broadcastListName ?? cleanName,
+        linkedBroadcastUrl: res.whatsappSettings?.linkedBroadcastUrl ?? (cleanUrl || prev.linkedBroadcastUrl || ''),
+        broadcastLists: res.whatsappSettings?.broadcastLists ?? [
+          res.group,
+          ...(prev.broadcastLists || []),
+        ],
+      }));
+      setNewListName('');
+      setNewListUrl('');
+      await refreshWorkspace({ silent: true });
+      toast(res.detail);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setGroupBusy(false);
+    }
   }
 
-  function removeBroadcastList(id: string) {
-    setForm((prev) => ({
-      ...prev,
-      broadcastLists: (prev.broadcastLists || []).filter((item) => item.id !== id),
-    }));
+  async function removeBroadcastList(id: string) {
+    const existsOnServer = (business.whatsappSettings?.broadcastLists || []).some((x) => x.id === id);
+    if (!existsOnServer) {
+      setForm((prev) => ({
+        ...prev,
+        broadcastLists: (prev.broadcastLists || []).filter((item) => item.id !== id),
+      }));
+      return;
+    }
+    setGroupBusy(true);
+    try {
+      const res = await api.deleteWhatsappContactGroup(business.id, id);
+      setForm((prev) => ({
+        ...prev,
+        broadcastListName: res.whatsappSettings?.broadcastListName ?? prev.broadcastListName,
+        linkedBroadcastUrl: res.whatsappSettings?.linkedBroadcastUrl ?? prev.linkedBroadcastUrl,
+        broadcastLists:
+          res.whatsappSettings?.broadcastLists ??
+          (prev.broadcastLists || []).filter((item) => item.id !== id),
+      }));
+      await refreshWorkspace({ silent: true });
+      toast('WhatsApp broadcast group removed.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setGroupBusy(false);
+    }
   }
 
   async function save(e: React.FormEvent) {
@@ -221,7 +257,7 @@ export function WhatsappLinkSettingsCard({
             isCloudLinked
               ? 'Cloud API Linked'
               : isListLinked
-                ? 'Broadcast List Linked'
+                ? 'Broadcast Group Linked'
                 : form.enabled
                   ? 'Incomplete Setup'
                   : 'Not Linked'
@@ -534,11 +570,12 @@ export function WhatsappLinkSettingsCard({
             />
             <button
               type="button"
-              onClick={addBroadcastList}
-              className="inline-flex h-9 items-center gap-1 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-muted/40 cursor-pointer"
+              disabled={groupBusy}
+              onClick={() => void addBroadcastList()}
+              className="inline-flex h-9 items-center gap-1 rounded-md border border-emerald-600/40 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
             >
               <Plus className="size-3.5" />
-              Add Link
+              {groupBusy ? 'Saving...' : 'Save & Link'}
             </button>
           </div>
         )}
@@ -547,6 +584,7 @@ export function WhatsappLinkSettingsCard({
           <div className="divide-y divide-border rounded-md border border-border bg-background">
             {(form.broadcastLists || []).map((item) => {
               const safeHref = safeExternalUrl(item.inviteUrl);
+              const savedCount = item.contacts?.length || item.contactCount || 0;
               return (
                 <div
                   key={item.id}
@@ -557,6 +595,11 @@ export function WhatsappLinkSettingsCard({
                     <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">
                       {item.audienceGroup || 'all'}
                     </span>
+                    {savedCount > 0 && (
+                      <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                        {savedCount} contact{savedCount === 1 ? '' : 's'} saved
+                      </span>
+                    )}
                     {safeHref && (
                       <a
                         href={safeHref}
@@ -572,8 +615,9 @@ export function WhatsappLinkSettingsCard({
                   {!readOnly && (
                     <button
                       type="button"
-                      onClick={() => removeBroadcastList(item.id)}
-                      className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                      disabled={groupBusy}
+                      onClick={() => void removeBroadcastList(item.id)}
+                      className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive disabled:opacity-50 cursor-pointer"
                       aria-label={`Remove ${item.name}`}
                     >
                       <Trash2 className="size-3.5" />
