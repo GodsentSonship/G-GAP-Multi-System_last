@@ -36,6 +36,7 @@ import type {
   BulkSmsAudienceGroup,
   BulkSmsCampaign,
   BulkSmsCustomerPeriod,
+  BulkSmsRecipientResult,
   Business,
   Customer,
   DailyClosingBankReconciliation,
@@ -742,7 +743,8 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/branches') ||
     p.startsWith('/api/workspace/departments') ||
     p.startsWith('/api/workspace/inquiries') ||
-    p.startsWith('/api/workspace/sms')
+    p.startsWith('/api/workspace/sms') ||
+    p.startsWith('/api/workspace/bulk-sms')
   ) {
     return 'settings';
   }
@@ -838,7 +840,7 @@ function resolveWorkspaceItemPath(reqPath: string): string | null {
     return '/sales/invoices';
   }
   if (p.startsWith('/api/workspace/payments')) return '/sales/payments';
-  if (p.startsWith('/api/workspace/inquiries')) return '/sales/messages';
+  if (p.startsWith('/api/workspace/inquiries') || p.startsWith('/api/workspace/bulk-sms')) return '/sales/messages';
   // Inventory
   if (p.startsWith('/api/workspace/stock') || p.startsWith('/api/workspace/inventory')) return '/inventory/stock';
   if (p.startsWith('/api/workspace/purchases') || p.startsWith('/api/workspace/purchase-orders')) return '/inventory/purchases';
@@ -6348,6 +6350,7 @@ async function startServer() {
     let sentCount = 0;
     let failedCount = 0;
     const errorSet = new Set<string>();
+    const recipientLogs: BulkSmsRecipientResult[] = [];
 
     const formatPersonalizedMessage = (targetName: string): string => {
       const cleanName = targetName || 'Valued Partner';
@@ -6360,10 +6363,16 @@ async function startServer() {
     const CHUNK_SIZE = 8;
     for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
       const chunk = targets.slice(i, i + CHUNK_SIZE);
+      const renderedChunk = chunk.map((t) => ({
+        target: t,
+        text: formatPersonalizedMessage(t.name),
+      }));
       const results = await Promise.all(
-        chunk.map((t) => sendSmsViaGateway(biz, t.normPhone, formatPersonalizedMessage(t.name)))
+        renderedChunk.map(({ target, text }) => sendSmsViaGateway(biz, target.normPhone, text))
       );
-      for (const r of results) {
+      const batchIso = new Date().toISOString();
+      results.forEach((r, idx) => {
+        const { target, text } = renderedChunk[idx];
         if (r.ok) {
           sentCount += 1;
         } else {
@@ -6372,7 +6381,18 @@ async function startServer() {
             errorSet.add(r.detail);
           }
         }
-      }
+        recipientLogs.push({
+          key: target.key,
+          group: target.group,
+          name: target.name,
+          phone: target.rawPhone || target.normPhone,
+          renderedMessage: text,
+          status: r.ok ? 'sent' : 'failed',
+          detail: r.detail,
+          ...(r.messageId ? { messageId: r.messageId } : {}),
+          sentAt: batchIso,
+        });
+      });
     }
 
     const campaign: BulkSmsCampaign = {
@@ -6393,6 +6413,7 @@ async function startServer() {
       sentById: user.id,
       createdAt: new Date().toISOString(),
       ...(errorSet.size > 0 ? { sampleErrors: Array.from(errorSet) } : {}),
+      recipients: recipientLogs,
     };
 
     if (!Array.isArray(db.bulkSmsCampaigns)) db.bulkSmsCampaigns = [];
@@ -6422,6 +6443,119 @@ async function startServer() {
     }
 
     res.json({ ok: true, campaign, detail });
+  });
+
+  app.post('/api/workspace/bulk-sms/:id/resend-failed', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (user.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Only the CEO / Administrator can resend failed bulk SMS messages.',
+      });
+      return;
+    }
+    const campaignId = String(req.params.id || '').trim();
+    const campaign = (db.bulkSmsCampaigns || []).find((c) => c.id === campaignId);
+    if (!campaign) {
+      res.status(404).json({ error: 'Bulk SMS broadcast record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, user, campaign.businessId, res)) return;
+    const biz = db.businesses.find((b) => b.id === campaign.businessId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    if (!biz.smsSettings?.enabled || !biz.smsSettings?.apiKey) {
+      res.status(400).json({
+        error: `SMS Center is not activated for ${biz.name}. Open Businesses → SMS Settings to enter Sender ID and API key.`,
+      });
+      return;
+    }
+    if (!Array.isArray(campaign.recipients) || campaign.recipients.length === 0) {
+      res.status(400).json({
+        error: 'This earlier broadcast does not have per-recipient logs. Copy its message into the composer to resend.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const requestedKeys =
+      Array.isArray(body.recipientKeys) && body.recipientKeys.length > 0
+        ? new Set(body.recipientKeys.map((k) => String(k || '').trim()).filter(Boolean))
+        : null;
+
+    const toRetry = campaign.recipients.filter(
+      (r) => r.status === 'failed' && (!requestedKeys || requestedKeys.has(r.key))
+    );
+    if (toRetry.length === 0) {
+      res.status(400).json({ error: 'No failed messages left to resend for this broadcast.' });
+      return;
+    }
+
+    let retrySent = 0;
+    let retryFailed = 0;
+    const CHUNK_SIZE = 8;
+
+    for (let i = 0; i < toRetry.length; i += CHUNK_SIZE) {
+      const chunk = toRetry.slice(i, i + CHUNK_SIZE);
+      const results = await Promise.all(
+        chunk.map((item) =>
+          sendSmsViaGateway(biz, normalizeSmsPhoneKey(item.phone) || item.phone, item.renderedMessage)
+        )
+      );
+      const batchIso = new Date().toISOString();
+      results.forEach((r, idx) => {
+        const entry = chunk[idx];
+        entry.retryCount = (entry.retryCount || 0) + 1;
+        entry.sentAt = batchIso;
+        entry.detail = r.detail;
+        if (r.messageId) entry.messageId = r.messageId;
+        if (r.ok) {
+          entry.status = 'sent';
+          retrySent += 1;
+        } else {
+          entry.status = 'failed';
+          retryFailed += 1;
+        }
+      });
+    }
+
+    campaign.sentCount = campaign.recipients.filter((r) => r.status === 'sent').length;
+    campaign.failedCount = campaign.recipients.filter((r) => r.status === 'failed').length;
+    const remainingErrors = Array.from(
+      new Set(
+        campaign.recipients
+          .filter((r) => r.status === 'failed' && r.detail)
+          .map((r) => String(r.detail))
+      )
+    ).slice(0, 5);
+    if (remainingErrors.length > 0) {
+      campaign.sampleErrors = remainingErrors;
+    } else {
+      delete campaign.sampleErrors;
+    }
+    campaign.lastResentAt = new Date().toISOString();
+    campaign.resentBy = user.fullName;
+
+    const detail = `Resent ${retrySent}/${toRetry.length} previously failed SMS (${campaign.sentCount}/${campaign.totalTargets} total delivered${campaign.failedCount > 0 ? `, ${campaign.failedCount} still failed` : ''})`;
+    appendAudit(db, user, 'resent failed bulk SMS messages', `${biz.name} (${campaign.id})`, detail);
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', { reason: 'bulk_sms_resent' });
+
+    if (retrySent === 0 && retryFailed > 0) {
+      res.status(422).json({
+        ok: false,
+        campaign,
+        retrySent,
+        retryFailed,
+        detail,
+        error: remainingErrors[0] || `Resend failed for all ${retryFailed} recipient(s).`,
+      });
+      return;
+    }
+
+    res.json({ ok: true, campaign, retrySent, retryFailed, detail });
   });
 
   app.patch('/api/workspace/businesses/:id/debtor-sms-schedule', requireAuth, (req: AuthedRequest, res) => {

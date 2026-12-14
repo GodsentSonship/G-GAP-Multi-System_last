@@ -1338,6 +1338,19 @@ export type BulkSmsAudienceGroup = 'customers' | 'debtors' | 'suppliers' | 'empl
 
 export type BulkSmsCustomerPeriod = 'all' | 'day' | 'week' | 'month' | 'quarter';
 
+export interface BulkSmsRecipientResult {
+  key: string;
+  group: BulkSmsAudienceGroup;
+  name: string;
+  phone: string;
+  renderedMessage: string;
+  status: 'sent' | 'failed';
+  detail?: string;
+  messageId?: string;
+  sentAt?: string;
+  retryCount?: number;
+}
+
 export interface BulkSmsCampaign {
   id: string;
   businessId: string;
@@ -1355,7 +1368,10 @@ export interface BulkSmsCampaign {
   sentBy: string;
   sentById: string;
   createdAt: string;
+  lastResentAt?: string;
+  resentBy?: string;
   sampleErrors?: string[];
+  recipients?: BulkSmsRecipientResult[];
 }
 
 export interface AuditLogEntry {

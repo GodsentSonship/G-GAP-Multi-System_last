@@ -599,6 +599,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  resendFailedBulkSms: (campaignId: string, recipientKeys?: string[]) =>
+    request<{
+      ok: boolean;
+      campaign: BulkSmsCampaign;
+      retrySent: number;
+      retryFailed: number;
+      detail: string;
+    }>(`/api/workspace/bulk-sms/${encodeURIComponent(campaignId)}/resend-failed`, {
+      method: 'POST',
+      body: JSON.stringify(recipientKeys && recipientKeys.length > 0 ? { recipientKeys } : {}),
+    }),
   sendDailyDebtorSms: (id: string, body?: { force?: boolean }) =>
     request<{
       ok: boolean;

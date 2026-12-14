@@ -5,6 +5,8 @@ import {
   Calculator,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -22,6 +24,7 @@ import {
   QrCode,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldAlert,
@@ -94,6 +97,7 @@ import {
 import type {
   BlacklistReasonType,
   BulkSmsAudienceGroup,
+  BulkSmsCampaign,
   BulkSmsCustomerPeriod,
   CatalogCategory,
   CatalogItem,
@@ -9902,6 +9906,53 @@ export function CustomerMessagesPage() {
     }
   }
 
+  const [expandedCampaignId, setExpandedCampaignId] = useState<string | null>(null);
+  const [campaignRecipientTab, setCampaignRecipientTab] = useState<'all' | 'failed' | 'sent'>('all');
+  const [resendingKey, setResendingKey] = useState<string | null>(null);
+
+  function toggleExpandCampaign(c: BulkSmsCampaign) {
+    setExpandedCampaignId((prev) => {
+      if (prev === c.id) return null;
+      setCampaignRecipientTab(c.failedCount > 0 ? 'failed' : 'all');
+      return c.id;
+    });
+  }
+
+  async function copyBroadcastText(text: string, label = 'message') {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`Copied ${label} to clipboard.`);
+    } catch {
+      toast(`Could not copy ${label}.`, 'error');
+    }
+  }
+
+  function loadCampaignToComposer(c: BulkSmsCampaign) {
+    setScope(c.scope);
+    setAudiences(c.audiences.length > 0 ? c.audiences : ['customers']);
+    setCustomerPeriod(c.customerPeriod || 'all');
+    setExcludedKeys({});
+    setMessage(c.message);
+    toast('Loaded broadcast message and audience into composer.');
+  }
+
+  async function handleResendFailed(campaignId: string, recipientKeys?: string[]) {
+    const busyKey =
+      recipientKeys && recipientKeys.length === 1
+        ? `${campaignId}:${recipientKeys[0]}`
+        : `campaign:${campaignId}`;
+    setResendingKey(busyKey);
+    try {
+      const res = await api.resendFailedBulkSms(campaignId, recipientKeys);
+      await refreshWorkspace();
+      toast(res.detail);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setResendingKey(null);
+    }
+  }
+
   const campaigns = workspace?.bulkSmsCampaigns || [];
   const activePeriodMeta = BULK_SMS_CUSTOMER_PERIODS.find((p) => p.key === customerPeriod);
 
@@ -10381,8 +10432,13 @@ export function CustomerMessagesPage() {
 
           {/* Recent Bulk SMS Campaigns */}
           <div className="rounded-xl border border-border bg-card overflow-hidden">
-            <div className="border-b border-border px-4 py-3 flex items-center justify-between">
-              <h2 className="text-sm font-semibold">Recent Bulk SMS Broadcasts</h2>
+            <div className="border-b border-border px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold">Recent Bulk SMS Broadcasts</h2>
+                <p className="text-[11px] text-muted-foreground">
+                  Click the dropdown arrow on any broadcast to review sent messages, copy text, or resend failed deliveries.
+                </p>
+              </div>
               <span className="text-xs text-muted-foreground tabular-nums">{campaigns.length} sent</span>
             </div>
             {campaigns.length === 0 ? (
@@ -10394,6 +10450,7 @@ export function CustomerMessagesPage() {
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-border bg-muted/40 text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                      <th className="w-10 px-3 py-2.5" aria-label="Expand" />
                       <th className="px-4 py-2.5">Date</th>
                       <th className="px-4 py-2.5">Audiences</th>
                       <th className="px-4 py-2.5">Sender ID</th>
@@ -10406,37 +10463,285 @@ export function CustomerMessagesPage() {
                       const periodBadge = c.customerPeriod && c.customerPeriod !== 'all'
                         ? BULK_SMS_CUSTOMER_PERIODS.find((p) => p.key === c.customerPeriod)?.label || c.customerPeriod
                         : '';
+                      const isExpanded = expandedCampaignId === c.id;
+                      const recipientList = c.recipients || [];
+                      const failedRecipients = recipientList.filter((r) => r.status === 'failed');
+                      const sentRecipients = recipientList.filter((r) => r.status === 'sent');
+                      const visibleRecipients =
+                        campaignRecipientTab === 'failed'
+                          ? failedRecipients
+                          : campaignRecipientTab === 'sent'
+                            ? sentRecipients
+                            : recipientList;
+                      const isRetryingCampaign = resendingKey === `campaign:${c.id}`;
+
                       return (
-                        <tr key={c.id} className="hover:bg-muted/20">
-                          <td className="px-4 py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
-                            {formatDateTime(c.createdAt)}
-                          </td>
-                          <td className="px-4 py-2.5 capitalize whitespace-nowrap">
-                            <span className="font-medium text-foreground">{c.audiences.join(', ')}</span>
-                            {periodBadge && (
-                              <span className="block text-[11px] text-primary normal-case">
-                                Customers: {periodBadge}
+                        <React.Fragment key={c.id}>
+                          <tr
+                            onClick={() => toggleExpandCampaign(c)}
+                            className={`cursor-pointer transition-colors ${
+                              isExpanded ? 'bg-primary/5' : 'hover:bg-muted/20'
+                            }`}
+                          >
+                            <td className="px-3 py-2.5 text-center align-middle">
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                aria-label={isExpanded ? 'Collapse broadcast review' : 'Expand broadcast review'}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleExpandCampaign(c);
+                                }}
+                                className="inline-flex size-6 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:text-foreground hover:bg-muted/40 cursor-pointer"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="size-3.5" />
+                                ) : (
+                                  <ChevronRight className="size-3.5" />
+                                )}
+                              </button>
+                            </td>
+                            <td className="px-4 py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
+                              {formatDateTime(c.createdAt)}
+                            </td>
+                            <td className="px-4 py-2.5 capitalize whitespace-nowrap">
+                              <span className="font-medium text-foreground">{c.audiences.join(', ')}</span>
+                              {periodBadge && (
+                                <span className="block text-[11px] text-primary normal-case">
+                                  Customers: {periodBadge}
+                                </span>
+                              )}
+                              <span className="block text-[11px] text-muted-foreground">
+                                {c.scope === 'all_businesses' ? 'All businesses' : bizNameMap.get(c.businessId) || 'Business'}
                               </span>
-                            )}
-                            <span className="block text-[11px] text-muted-foreground">
-                              {c.scope === 'all_businesses' ? 'All businesses' : bizNameMap.get(c.businessId) || 'Business'}
-                            </span>
-                          </td>
-                          <td className="px-4 py-2.5 font-mono whitespace-nowrap">{c.senderId}</td>
-                          <td className="px-4 py-2.5 max-w-md">
-                            <p className="line-clamp-2 text-muted-foreground">{c.message}</p>
-                          </td>
-                          <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">
-                            <span className="font-semibold text-foreground">
-                              {c.sentCount}/{c.totalTargets}
-                            </span>
-                            {c.failedCount > 0 && (
-                              <span className="block text-[11px] text-destructive">
-                                {c.failedCount} failed
+                            </td>
+                            <td className="px-4 py-2.5 font-mono whitespace-nowrap">{c.senderId}</td>
+                            <td className="px-4 py-2.5 max-w-md">
+                              <p className="line-clamp-2 text-muted-foreground">{c.message}</p>
+                            </td>
+                            <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">
+                              <span className="font-semibold text-foreground">
+                                {c.sentCount}/{c.totalTargets}
                               </span>
-                            )}
-                          </td>
-                        </tr>
+                              {c.failedCount > 0 && (
+                                <span className="block text-[11px] font-medium text-destructive">
+                                  {c.failedCount} failed
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+
+                          {isExpanded && (
+                            <tr className="bg-muted/15">
+                              <td colSpan={6} className="px-4 py-4">
+                                <div className="space-y-4">
+                                  {/* Full Broadcast Message Review & Copy */}
+                                  <div className="rounded-lg border border-border bg-background p-3.5 space-y-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                                        <span className="font-semibold text-foreground">Broadcast Message</span>
+                                        <span>· Sent by {c.sentBy}</span>
+                                        <span>· Provider: <strong className="uppercase text-foreground">{c.provider}</strong></span>
+                                        {c.skippedNoPhone > 0 && <span>· {c.skippedNoPhone} missing phone</span>}
+                                        {c.skippedDuplicate > 0 && <span>· {c.skippedDuplicate} duplicate merged</span>}
+                                        {c.lastResentAt && (
+                                          <span>
+                                            · Last resent {formatDateTime(c.lastResentAt)}
+                                            {c.resentBy ? ` by ${c.resentBy}` : ''}
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => void copyBroadcastText(c.message, 'broadcast message')}
+                                          className="inline-flex h-7 items-center gap-1.5 rounded border border-border bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                                        >
+                                          <Copy className="size-3" />
+                                          Copy Message
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => loadCampaignToComposer(c)}
+                                          className="inline-flex h-7 items-center gap-1.5 rounded border border-border bg-card px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                                        >
+                                          <FilePenLine className="size-3" />
+                                          Copy to Composer
+                                        </button>
+                                        {c.failedCount > 0 && recipientList.length > 0 && (
+                                          <button
+                                            type="button"
+                                            disabled={Boolean(resendingKey)}
+                                            onClick={() => void handleResendFailed(c.id)}
+                                            className="inline-flex h-7 items-center gap-1.5 rounded bg-destructive px-2.5 text-[11px] font-semibold text-destructive-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                          >
+                                            <RotateCcw className={`size-3 ${isRetryingCampaign ? 'animate-spin' : ''}`} />
+                                            {isRetryingCampaign
+                                              ? 'Resending...'
+                                              : `Resend All Failed (${failedRecipients.length})`}
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    <p className="rounded border border-border bg-muted/30 p-3 font-mono text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-words">
+                                      {c.message}
+                                    </p>
+
+                                    {c.sampleErrors && c.sampleErrors.length > 0 && (
+                                      <div className="rounded border border-destructive/30 bg-destructive/5 px-3 py-2 text-[11px] text-destructive">
+                                        <strong>Gateway error:</strong> {c.sampleErrors.join(' · ')}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {/* Per-Recipient Delivery Review & Retry */}
+                                  {recipientList.length === 0 ? (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3.5 py-3 text-xs text-muted-foreground">
+                                      <span>
+                                        Per-recipient delivery breakdown is recorded on new broadcasts. Use <strong>Copy Message</strong> or <strong>Copy to Composer</strong> above to reuse or resend this broadcast.
+                                      </span>
+                                      {c.failedCount > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => loadCampaignToComposer(c)}
+                                          className="inline-flex h-7 items-center gap-1.5 rounded bg-primary px-2.5 text-[11px] font-semibold text-primary-foreground hover:opacity-90 cursor-pointer"
+                                        >
+                                          <RotateCcw className="size-3" />
+                                          Load into Composer to Resend
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="rounded-lg border border-border bg-background overflow-hidden">
+                                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          {(
+                                            [
+                                              { key: 'all' as const, label: 'All Recipients', count: recipientList.length },
+                                              { key: 'failed' as const, label: 'Did Not Go Through', count: failedRecipients.length },
+                                              { key: 'sent' as const, label: 'Delivered', count: sentRecipients.length },
+                                            ] as const
+                                          ).map((t) => {
+                                            const active = campaignRecipientTab === t.key;
+                                            return (
+                                              <button
+                                                key={t.key}
+                                                type="button"
+                                                onClick={() => setCampaignRecipientTab(t.key)}
+                                                className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                                                  active
+                                                    ? 'border-primary bg-primary text-primary-foreground'
+                                                    : 'border-border bg-background text-foreground hover:bg-muted/40'
+                                                }`}
+                                              >
+                                                <span>{t.label}</span>
+                                                <span
+                                                  className={`rounded px-1 text-[10px] tabular-nums ${
+                                                    active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
+                                                  }`}
+                                                >
+                                                  {t.count}
+                                                </span>
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                        <span className="text-[11px] text-muted-foreground">
+                                          Showing {visibleRecipients.length} of {recipientList.length}
+                                        </span>
+                                      </div>
+
+                                      {visibleRecipients.length === 0 ? (
+                                        <div className="p-4 text-center text-xs text-muted-foreground">
+                                          No recipients in this filter.
+                                        </div>
+                                      ) : (
+                                        <div className="max-h-72 overflow-y-auto divide-y divide-border">
+                                          {visibleRecipients.map((r) => {
+                                            const itemKey = `${c.id}:${r.key}`;
+                                            const isRetryingOne = resendingKey === itemKey;
+                                            return (
+                                              <div
+                                                key={r.key}
+                                                className="flex flex-col gap-2 px-3.5 py-2.5 text-xs hover:bg-muted/20"
+                                              >
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                                    <span className="font-semibold text-foreground">{r.name}</span>
+                                                    <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                                                      {r.phone}
+                                                    </span>
+                                                    <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">
+                                                      {r.group}
+                                                    </span>
+                                                    {r.status === 'sent' ? (
+                                                      <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                                        <CheckCircle2 className="size-2.5" />
+                                                        Delivered
+                                                      </span>
+                                                    ) : (
+                                                      <span className="inline-flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">
+                                                        <XCircle className="size-2.5" />
+                                                        Failed{r.retryCount ? ` (${r.retryCount}x retried)` : ''}
+                                                      </span>
+                                                    )}
+                                                  </div>
+
+                                                  <div className="flex items-center gap-2">
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        void copyBroadcastText(
+                                                          r.renderedMessage,
+                                                          `message for ${r.name}`
+                                                        )
+                                                      }
+                                                      className="inline-flex h-6 items-center gap-1 rounded border border-border bg-background px-2 text-[11px] font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                                                    >
+                                                      <Copy className="size-2.5" />
+                                                      Copy
+                                                    </button>
+                                                    {r.status === 'failed' && (
+                                                      <button
+                                                        type="button"
+                                                        disabled={Boolean(resendingKey)}
+                                                        onClick={() =>
+                                                          void handleResendFailed(c.id, [r.key])
+                                                        }
+                                                        className="inline-flex h-6 items-center gap-1 rounded bg-primary px-2 text-[11px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                                      >
+                                                        <RotateCcw
+                                                          className={`size-2.5 ${isRetryingOne ? 'animate-spin' : ''}`}
+                                                        />
+                                                        {isRetryingOne ? 'Sending...' : 'Resend'}
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                </div>
+
+                                                <p className="rounded bg-muted/30 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground whitespace-pre-wrap break-words">
+                                                  {r.renderedMessage}
+                                                </p>
+
+                                                {r.status === 'failed' && r.detail && (
+                                                  <div className="text-[11px] text-destructive">
+                                                    Reason: {r.detail}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
                       );
                     })}
                   </tbody>
