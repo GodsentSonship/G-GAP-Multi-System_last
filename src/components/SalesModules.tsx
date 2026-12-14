@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import {
   AlertTriangle,
   Calculator,
+  Calendar,
   CheckCircle2,
   Clock,
   Copy,
@@ -80,9 +81,17 @@ import {
   formatMoney,
   whatsappUrl,
 } from '../lib/format';
+import {
+  BULK_SMS_CUSTOMER_PERIODS,
+  buildCustomerActivityMap,
+  collectBulkSmsDebtors,
+  customerWorkedInPeriod,
+  normalizeSmsPhoneKey,
+} from '../lib/bulkSmsAudience';
 import type {
   BlacklistReasonType,
   BulkSmsAudienceGroup,
+  BulkSmsCustomerPeriod,
   CatalogCategory,
   CatalogItem,
   Customer,
@@ -9350,17 +9359,6 @@ export function StatementsPage() {
   );
 }
 
-function normalizeSmsPhoneKey(raw: string): string {
-  const cleaned = String(raw || '').replace(/[^\d+]/g, '');
-  if (!cleaned) return '';
-  if (cleaned.startsWith('+')) return cleaned.slice(1);
-  if (cleaned.startsWith('00')) return cleaned.slice(2);
-  if (cleaned.startsWith('0') && cleaned.length === 10) {
-    return `233${cleaned.slice(1)}`;
-  }
-  return cleaned;
-}
-
 const BULK_SMS_TEMPLATES: { label: string; text: string }[] = [
   {
     label: 'Announcement',
@@ -9369,6 +9367,10 @@ const BULK_SMS_TEMPLATES: { label: string; text: string }[] = [
   {
     label: 'Appreciation',
     text: 'Dear {name}, thank you for your valued partnership with us! We appreciate your business and look forward to serving you.',
+  },
+  {
+    label: 'Debtor Reminder',
+    text: 'Dear {name}, friendly reminder regarding your outstanding balance with us. Kindly arrange payment at your earliest convenience. Thank you.',
   },
   {
     label: 'Holiday / Hours',
@@ -9393,6 +9395,7 @@ export function CustomerMessagesPage() {
   const [tab, setTab] = useState<'broadcast' | 'inquiries'>(isCeo ? 'broadcast' : 'inquiries');
   const [scope, setScope] = useState<'active_business' | 'all_businesses'>('active_business');
   const [audiences, setAudiences] = useState<BulkSmsAudienceGroup[]>(['customers']);
+  const [customerPeriod, setCustomerPeriod] = useState<BulkSmsCustomerPeriod>('all');
   const [includeBlacklistedCustomers, setIncludeBlacklistedCustomers] = useState(false);
   const [activeEmployeesOnly, setActiveEmployeesOnly] = useState(true);
   const [recipientSearch, setRecipientSearch] = useState('');
@@ -9410,6 +9413,7 @@ export function CustomerMessagesPage() {
   const targetBusiness = activeBusiness || activeBusinesses[0] || workspace?.businesses?.[0];
   const smsCfg = targetBusiness?.smsSettings;
   const smsReady = Boolean(smsCfg?.enabled && smsCfg?.hasApiKey);
+  const currency = targetBusiness?.currency || 'GHS';
 
   const allowedBizIds = useMemo(() => {
     if (scope === 'all_businesses') {
@@ -9422,6 +9426,28 @@ export function CustomerMessagesPage() {
     () => new Map((workspace?.businesses || []).map((b) => [b.id, b.name])),
     [workspace?.businesses]
   );
+
+  const customerActivityMap = useMemo(
+    () =>
+      buildCustomerActivityMap({
+        allowedBizIds,
+        customers: workspace?.customers || [],
+        invoices: workspace?.invoices || [],
+        payments: workspace?.payments || [],
+        printJobs: workspace?.printJobs || [],
+        quotations: workspace?.quotations || [],
+      }),
+    [
+      allowedBizIds,
+      workspace?.customers,
+      workspace?.invoices,
+      workspace?.payments,
+      workspace?.printJobs,
+      workspace?.quotations,
+    ]
+  );
+
+  const tzOffsetMinutes = useMemo(() => new Date().getTimezoneOffset(), []);
 
   const poolAnalysis = useMemo(() => {
     type Candidate = {
@@ -9436,27 +9462,82 @@ export function CustomerMessagesPage() {
 
     const groupStats: Record<BulkSmsAudienceGroup, { total: number; valid: number }> = {
       customers: { total: 0, valid: 0 },
+      debtors: { total: 0, valid: 0 },
       suppliers: { total: 0, valid: 0 },
       employees: { total: 0, valid: 0 },
     };
 
+    const customerPeriodCounts: Record<BulkSmsCustomerPeriod, { total: number; valid: number }> = {
+      all: { total: 0, valid: 0 },
+      day: { total: 0, valid: 0 },
+      week: { total: 0, valid: 0 },
+      month: { total: 0, valid: 0 },
+      quarter: { total: 0, valid: 0 },
+    };
+
     const candidates: Candidate[] = [];
+    const now = new Date();
 
     for (const c of workspace?.customers || []) {
       if (!allowedBizIds.has(c.businessId)) continue;
       if (!includeBlacklistedCustomers && c.isBlacklisted) continue;
+      const activity = customerActivityMap.get(c.id);
+      const rawPhone = String(c.phone || '').trim();
+      const normPhone = normalizeSmsPhoneKey(rawPhone);
+      const hasPhone = normPhone.length >= 9;
+
+      for (const p of BULK_SMS_CUSTOMER_PERIODS) {
+        if (customerWorkedInPeriod(activity, p.key, tzOffsetMinutes, now)) {
+          customerPeriodCounts[p.key].total += 1;
+          if (hasPhone) customerPeriodCounts[p.key].valid += 1;
+        }
+      }
+
+      if (!customerWorkedInPeriod(activity, customerPeriod, tzOffsetMinutes, now)) {
+        continue;
+      }
+
       groupStats.customers.total += 1;
-      const normPhone = normalizeSmsPhoneKey(c.phone || '');
-      if (normPhone.length >= 9) groupStats.customers.valid += 1;
+      if (hasPhone) groupStats.customers.valid += 1;
       if (audiences.includes('customers')) {
+        const subParts = ['Customer'];
+        if (c.isBlacklisted) subParts.push('Blacklisted');
+        if (activity?.latestDate) subParts.push(`Active ${activity.latestDate}`);
         candidates.push({
           key: `customers:${c.id}`,
           group: 'customers',
           name: String(c.name || 'Customer').trim(),
-          rawPhone: String(c.phone || '').trim(),
+          rawPhone,
           normPhone,
           businessName: bizNameMap.get(c.businessId) || '',
-          subtitle: c.isBlacklisted ? 'Customer · Blacklisted' : 'Customer',
+          subtitle: subParts.join(' · '),
+        });
+      }
+    }
+
+    const debtors = collectBulkSmsDebtors({
+      allowedBizIds,
+      businesses: workspace?.businesses || [],
+      customers: workspace?.customers || [],
+      invoices: workspace?.invoices || [],
+    });
+    let totalDebtOwed = 0;
+    for (const d of debtors) {
+      groupStats.debtors.total += 1;
+      totalDebtOwed = Math.round((totalDebtOwed + d.totalOwed) * 100) / 100;
+      if (d.normPhone.length >= 9) groupStats.debtors.valid += 1;
+      if (audiences.includes('debtors')) {
+        const subParts = [`Debtor · Owes ${formatMoney(d.totalOwed, d.currency || currency)}`];
+        if (d.unpaidCount > 1) subParts.push(`${d.unpaidCount} unpaid`);
+        if (d.isBlacklisted) subParts.push('Blacklisted');
+        candidates.push({
+          key: d.key,
+          group: 'debtors',
+          name: d.name,
+          rawPhone: d.rawPhone,
+          normPhone: d.normPhone,
+          businessName: d.businessName,
+          subtitle: subParts.join(' · '),
         });
       }
     }
@@ -9521,6 +9602,7 @@ export function CustomerMessagesPage() {
     const selectedRecipients = validRecipients.filter((r) => !excludedKeys[r.key]);
     const selectedByGroup: Record<BulkSmsAudienceGroup, number> = {
       customers: 0,
+      debtors: 0,
       suppliers: 0,
       employees: 0,
     };
@@ -9530,6 +9612,8 @@ export function CustomerMessagesPage() {
 
     return {
       groupStats,
+      customerPeriodCounts,
+      totalDebtOwed,
       validRecipients,
       selectedRecipients,
       selectedByGroup,
@@ -9538,14 +9622,20 @@ export function CustomerMessagesPage() {
     };
   }, [
     workspace?.customers,
+    workspace?.businesses,
+    workspace?.invoices,
     workspace?.suppliers,
     workspace?.employees,
     allowedBizIds,
     audiences,
+    customerPeriod,
+    customerActivityMap,
+    tzOffsetMinutes,
     includeBlacklistedCustomers,
     activeEmployeesOnly,
     excludedKeys,
     bizNameMap,
+    currency,
   ]);
 
   const filteredRecipients = useMemo(() => {
@@ -9557,13 +9647,21 @@ export function CustomerMessagesPage() {
   }, [poolAnalysis.validRecipients, recipientSearch]);
 
   function toggleAudience(group: BulkSmsAudienceGroup) {
+    setExcludedKeys({});
     setAudiences((prev) =>
       prev.includes(group) ? prev.filter((g) => g !== group) : [...prev, group]
     );
   }
 
+  function selectCustomerPeriod(period: BulkSmsCustomerPeriod) {
+    setCustomerPeriod(period);
+    setExcludedKeys({});
+    setAudiences((prev) => (prev.includes('customers') ? prev : ['customers', ...prev]));
+  }
+
   function selectAllAudiences() {
-    setAudiences(['customers', 'suppliers', 'employees']);
+    setExcludedKeys({});
+    setAudiences(['customers', 'debtors', 'suppliers', 'employees']);
   }
 
   function toggleRecipient(key: string) {
@@ -9607,6 +9705,8 @@ export function CustomerMessagesPage() {
       const res = await api.sendBulkSms(targetBusiness.id, {
         audiences,
         scope,
+        customerPeriod: audiences.includes('customers') ? customerPeriod : 'all',
+        timezoneOffsetMinutes: tzOffsetMinutes,
         includeBlacklistedCustomers,
         employeeStatuses: activeEmployeesOnly ? 'active_only' : 'all',
         recipientKeys: hasExclusions
@@ -9637,6 +9737,7 @@ export function CustomerMessagesPage() {
   }
 
   const campaigns = workspace?.bulkSmsCampaigns || [];
+  const activePeriodMeta = BULK_SMS_CUSTOMER_PERIODS.find((p) => p.key === customerPeriod);
 
   return (
     <div className="space-y-5">
@@ -9645,7 +9746,7 @@ export function CustomerMessagesPage() {
           <h1 className="text-2xl font-semibold tracking-tight">Message Center</h1>
           <p className="text-sm text-muted-foreground">
             {isCeo
-              ? 'Send bulk SMS broadcasts to Customers, Suppliers, and Employees, or review website customer enquiries.'
+              ? 'Send bulk SMS broadcasts to Customers, Debtors, Suppliers, and Employees, or review website customer enquiries.'
               : 'Customer enquiries submitted from the public Contact page.'}
           </p>
         </div>
@@ -9735,7 +9836,7 @@ export function CustomerMessagesPage() {
                   <div>
                     <h2 className="text-sm font-semibold">1. Select Recipients</h2>
                     <p className="text-xs text-muted-foreground">
-                      Choose one, two, or all three contact groups. Duplicate phone numbers are merged automatically.
+                      Click any group (Customers, Debtors, Suppliers, Employees) or filter customers by activity period. Duplicate phone numbers are merged automatically.
                     </p>
                   </div>
                   <div className="flex items-center gap-1 rounded-md border border-border bg-muted/40 p-0.5 text-[11px]">
@@ -9772,8 +9873,8 @@ export function CustomerMessagesPage() {
                   </div>
                 </div>
 
-                {/* 3 Group Selector Cards */}
-                <div className="grid gap-3 sm:grid-cols-3">
+                {/* 4 Group Selector Cards */}
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                   {(
                     [
                       {
@@ -9781,18 +9882,34 @@ export function CustomerMessagesPage() {
                         label: 'Customers',
                         icon: Users,
                         stats: poolAnalysis.groupStats.customers,
+                        extra:
+                          customerPeriod !== 'all'
+                            ? activePeriodMeta?.label || ''
+                            : '',
+                      },
+                      {
+                        key: 'debtors' as const,
+                        label: 'Debtors',
+                        icon: Wallet,
+                        stats: poolAnalysis.groupStats.debtors,
+                        extra:
+                          poolAnalysis.totalDebtOwed > 0
+                            ? `Owes ${formatMoney(poolAnalysis.totalDebtOwed, currency)}`
+                            : '',
                       },
                       {
                         key: 'suppliers' as const,
                         label: 'Suppliers',
                         icon: Truck,
                         stats: poolAnalysis.groupStats.suppliers,
+                        extra: '',
                       },
                       {
                         key: 'employees' as const,
                         label: 'Employees',
                         icon: ShieldCheck,
                         stats: poolAnalysis.groupStats.employees,
+                        extra: '',
                       },
                     ] as const
                   ).map((g) => {
@@ -9824,9 +9941,58 @@ export function CustomerMessagesPage() {
                         <div className="text-[11px] text-muted-foreground tabular-nums">
                           <strong className="text-foreground">{g.stats.valid}</strong> with phone · {g.stats.total} total
                         </div>
+                        {g.extra && (
+                          <div className="text-[10px] font-medium text-primary truncate max-w-full">
+                            {g.extra}
+                          </div>
+                        )}
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Customer Activity Period Filter */}
+                <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <Calendar className="size-3.5 text-primary" />
+                      Filter Customers Who Worked With Business
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      Matches invoices, payments, print jobs & quotations
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {BULK_SMS_CUSTOMER_PERIODS.map((p) => {
+                      const active = customerPeriod === p.key && audiences.includes('customers');
+                      const stats = poolAnalysis.customerPeriodCounts[p.key];
+                      return (
+                        <button
+                          key={p.key}
+                          type="button"
+                          onClick={() => selectCustomerPeriod(p.key)}
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                            active
+                              ? 'border-primary bg-primary text-primary-foreground shadow-sm'
+                              : customerPeriod === p.key
+                                ? 'border-primary/50 bg-primary/10 text-primary'
+                                : 'border-border bg-background text-foreground hover:bg-muted/50'
+                          }`}
+                        >
+                          <span>{p.label}</span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] tabular-nums ${
+                              active
+                                ? 'bg-primary-foreground/20 text-primary-foreground'
+                                : 'bg-muted text-muted-foreground'
+                            }`}
+                          >
+                            {stats.valid}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-1">
@@ -9862,12 +10028,15 @@ export function CustomerMessagesPage() {
                       onClick={selectAllAudiences}
                       className="font-medium text-primary hover:underline cursor-pointer"
                     >
-                      Select all 3 groups
+                      Select all 4 groups
                     </button>
                     {audiences.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setAudiences([])}
+                        onClick={() => {
+                          setExcludedKeys({});
+                          setAudiences([]);
+                        }}
                         className="font-medium text-muted-foreground hover:text-foreground cursor-pointer"
                       >
                         Clear
@@ -9907,7 +10076,7 @@ export function CustomerMessagesPage() {
                   maxLength={800}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
-                  placeholder="Type your SMS broadcast here... Use {name} to personalize each message with the customer, supplier, or employee name."
+                  placeholder="Type your SMS broadcast here... Use {name} to personalize each message with the customer, debtor, supplier, or employee name."
                   className="w-full rounded-lg border border-input bg-background p-3 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-primary/30"
                 />
 
@@ -9964,12 +10133,15 @@ export function CustomerMessagesPage() {
             </div>
 
             {/* Right Column: Recipient Verification List */}
-            <div className="rounded-xl border border-border bg-card p-4 flex flex-col gap-3 lg:col-span-5 max-h-[600px]">
+            <div className="rounded-xl border border-border bg-card p-4 flex flex-col gap-3 lg:col-span-5 max-h-[650px]">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold">Recipient List</h2>
                   <p className="text-[11px] text-muted-foreground tabular-nums">
                     {poolAnalysis.selectedRecipients.length} of {poolAnalysis.validRecipients.length} selected
+                    {audiences.includes('customers') && customerPeriod !== 'all'
+                      ? ` · Customers: ${activePeriodMeta?.label}`
+                      : ''}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 text-[11px]">
@@ -10004,8 +10176,8 @@ export function CustomerMessagesPage() {
                 {filteredRecipients.length === 0 ? (
                   <div className="p-6 text-center text-xs text-muted-foreground">
                     {audiences.length === 0
-                      ? 'Select Customers, Suppliers, or Employees to load recipients.'
-                      : 'No matching recipients with valid phone numbers.'}
+                      ? 'Select Customers, Debtors, Suppliers, or Employees to load recipients.'
+                      : 'No matching recipients with valid phone numbers for this filter.'}
                   </div>
                 ) : (
                   filteredRecipients.map((r) => {
@@ -10064,33 +10236,43 @@ export function CustomerMessagesPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {campaigns.slice(0, 20).map((c) => (
-                      <tr key={c.id} className="hover:bg-muted/20">
-                        <td className="px-4 py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
-                          {formatDateTime(c.createdAt)}
-                        </td>
-                        <td className="px-4 py-2.5 capitalize whitespace-nowrap">
-                          <span className="font-medium text-foreground">{c.audiences.join(', ')}</span>
-                          <span className="block text-[11px] text-muted-foreground">
-                            {c.scope === 'all_businesses' ? 'All businesses' : bizNameMap.get(c.businessId) || 'Business'}
-                          </span>
-                        </td>
-                        <td className="px-4 py-2.5 font-mono whitespace-nowrap">{c.senderId}</td>
-                        <td className="px-4 py-2.5 max-w-md">
-                          <p className="line-clamp-2 text-muted-foreground">{c.message}</p>
-                        </td>
-                        <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">
-                          <span className="font-semibold text-foreground">
-                            {c.sentCount}/{c.totalTargets}
-                          </span>
-                          {c.failedCount > 0 && (
-                            <span className="block text-[11px] text-destructive">
-                              {c.failedCount} failed
+                    {campaigns.slice(0, 20).map((c) => {
+                      const periodBadge = c.customerPeriod && c.customerPeriod !== 'all'
+                        ? BULK_SMS_CUSTOMER_PERIODS.find((p) => p.key === c.customerPeriod)?.label || c.customerPeriod
+                        : '';
+                      return (
+                        <tr key={c.id} className="hover:bg-muted/20">
+                          <td className="px-4 py-2.5 whitespace-nowrap text-muted-foreground tabular-nums">
+                            {formatDateTime(c.createdAt)}
+                          </td>
+                          <td className="px-4 py-2.5 capitalize whitespace-nowrap">
+                            <span className="font-medium text-foreground">{c.audiences.join(', ')}</span>
+                            {periodBadge && (
+                              <span className="block text-[11px] text-primary normal-case">
+                                Customers: {periodBadge}
+                              </span>
+                            )}
+                            <span className="block text-[11px] text-muted-foreground">
+                              {c.scope === 'all_businesses' ? 'All businesses' : bizNameMap.get(c.businessId) || 'Business'}
                             </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono whitespace-nowrap">{c.senderId}</td>
+                          <td className="px-4 py-2.5 max-w-md">
+                            <p className="line-clamp-2 text-muted-foreground">{c.message}</p>
+                          </td>
+                          <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap">
+                            <span className="font-semibold text-foreground">
+                              {c.sentCount}/{c.totalTargets}
+                            </span>
+                            {c.failedCount > 0 && (
+                              <span className="block text-[11px] text-destructive">
+                                {c.failedCount} failed
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -10100,7 +10282,7 @@ export function CustomerMessagesPage() {
           <ConfirmDialog
             open={confirmOpen}
             title={`Send Bulk SMS to ${poolAnalysis.selectedRecipients.length} recipient(s)?`}
-            message={`Sending via ${targetBusiness?.name} (${smsCfg?.senderId || 'GGAP'}): ${poolAnalysis.selectedByGroup.customers} customer(s), ${poolAnalysis.selectedByGroup.suppliers} supplier(s), and ${poolAnalysis.selectedByGroup.employees} employee(s). Duplicate phone numbers and contacts missing valid phones are excluded automatically.`}
+            message={`Sending via ${targetBusiness?.name} (${smsCfg?.senderId || 'GGAP'}): ${poolAnalysis.selectedByGroup.customers} customer(s)${audiences.includes('customers') && customerPeriod !== 'all' ? ` (${activePeriodMeta?.label})` : ''}, ${poolAnalysis.selectedByGroup.debtors} debtor(s), ${poolAnalysis.selectedByGroup.suppliers} supplier(s), and ${poolAnalysis.selectedByGroup.employees} employee(s). Duplicate phone numbers and contacts missing valid phones are excluded automatically.`}
             confirmLabel="Send Bulk SMS Now"
             busy={sendingBulk}
             onConfirm={() => void executeBulkSend()}

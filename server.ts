@@ -35,6 +35,7 @@ import type {
   BoardMember,
   BulkSmsAudienceGroup,
   BulkSmsCampaign,
+  BulkSmsCustomerPeriod,
   Business,
   Customer,
   DailyClosingBankReconciliation,
@@ -76,6 +77,12 @@ import {
   sanitizeExternalMapUrl,
   sanitizeWebsiteLink,
 } from './src/lib/websiteDefaults.ts';
+import {
+  buildCustomerActivityMap,
+  collectBulkSmsDebtors,
+  customerWorkedInPeriod,
+  normalizeSmsPhoneKey,
+} from './src/lib/bulkSmsAudience.ts';
 
 const SAFE_RICHTEXT_TAGS = new Set([
   'b',
@@ -6127,7 +6134,12 @@ async function startServer() {
 
     const body = (req.body || {}) as Record<string, unknown>;
     const rawAudiences = Array.isArray(body.audiences) ? body.audiences : [];
-    const allowedGroups = new Set<BulkSmsAudienceGroup>(['customers', 'suppliers', 'employees']);
+    const allowedGroups = new Set<BulkSmsAudienceGroup>([
+      'customers',
+      'debtors',
+      'suppliers',
+      'employees',
+    ]);
     const audiences = Array.from(
       new Set(
         rawAudiences
@@ -6137,7 +6149,7 @@ async function startServer() {
     );
     if (audiences.length === 0) {
       res.status(400).json({
-        error: 'Select at least one recipient group: Customers, Suppliers, or Employees.',
+        error: 'Select at least one recipient group: Customers, Debtors, Suppliers, or Employees.',
       });
       return;
     }
@@ -6154,6 +6166,20 @@ async function startServer() {
 
     const scope: 'active_business' | 'all_businesses' =
       body.scope === 'all_businesses' ? 'all_businesses' : 'active_business';
+    const rawPeriod = String(body.customerPeriod || 'all').trim().toLowerCase();
+    const customerPeriod: BulkSmsCustomerPeriod =
+      rawPeriod === 'day' ||
+      rawPeriod === 'week' ||
+      rawPeriod === 'month' ||
+      rawPeriod === 'quarter'
+        ? rawPeriod
+        : 'all';
+    const rawTz = Number(body.timezoneOffsetMinutes);
+    const timezoneOffsetMinutes = Number.isFinite(rawTz)
+      ? Math.max(-840, Math.min(840, Math.trunc(rawTz)))
+      : Number.isFinite(Number(biz.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes))
+        ? Math.trunc(Number(biz.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes))
+        : 0;
     const includeBlacklistedCustomers = Boolean(body.includeBlacklistedCustomers);
     const employeeStatuses = body.employeeStatuses === 'all' ? 'all' : 'active_only';
     const selectedKeySet = Array.isArray(body.recipientKeys) && body.recipientKeys.length > 0
@@ -6177,17 +6203,55 @@ async function startServer() {
     const candidates: BulkTarget[] = [];
 
     if (audiences.includes('customers')) {
+      const activityMap =
+        customerPeriod !== 'all'
+          ? buildCustomerActivityMap({
+              allowedBizIds,
+              customers: db.customers || [],
+              invoices: db.invoices || [],
+              payments: db.payments || [],
+              printJobs: db.printJobs || [],
+              quotations: db.quotations || [],
+            })
+          : null;
+      const now = new Date();
       for (const c of db.customers || []) {
         if (!allowedBizIds.has(c.businessId)) continue;
         if (!includeBlacklistedCustomers && c.isBlacklisted) continue;
+        if (
+          activityMap &&
+          !customerWorkedInPeriod(activityMap.get(c.id), customerPeriod, timezoneOffsetMinutes, now)
+        ) {
+          continue;
+        }
         const key = `customers:${c.id}`;
         if (selectedKeySet && !selectedKeySet.has(key)) continue;
+        const rawPhone = String(c.phone || '').trim();
         candidates.push({
           key,
           group: 'customers',
           name: String(c.name || 'Customer').trim(),
-          rawPhone: String(c.phone || '').trim(),
-          normPhone: normalizeGhanaPhone(String(c.phone || '')),
+          rawPhone,
+          normPhone: normalizeSmsPhoneKey(rawPhone),
+        });
+      }
+    }
+
+    if (audiences.includes('debtors')) {
+      const debtors = collectBulkSmsDebtors({
+        allowedBizIds,
+        businesses: db.businesses || [],
+        customers: db.customers || [],
+        invoices: db.invoices || [],
+      });
+      for (const d of debtors) {
+        if (selectedKeySet && !selectedKeySet.has(d.key)) continue;
+        candidates.push({
+          key: d.key,
+          group: 'debtors',
+          name: d.name,
+          rawPhone: d.rawPhone,
+          normPhone: d.normPhone,
         });
       }
     }
@@ -6203,7 +6267,7 @@ async function startServer() {
           group: 'suppliers',
           name: String(s.name || s.contactPerson || 'Supplier').trim(),
           rawPhone,
-          normPhone: normalizeGhanaPhone(rawPhone),
+          normPhone: normalizeSmsPhoneKey(rawPhone),
         });
       }
     }
@@ -6220,7 +6284,7 @@ async function startServer() {
           group: 'employees',
           name: String(e.fullName || 'Team Member').trim(),
           rawPhone,
-          normPhone: normalizeGhanaPhone(rawPhone),
+          normPhone: normalizeSmsPhoneKey(rawPhone),
         });
       }
     }
@@ -6295,6 +6359,7 @@ async function startServer() {
       businessId: biz.id,
       scope,
       audiences,
+      ...(audiences.includes('customers') && customerPeriod !== 'all' ? { customerPeriod } : {}),
       message: messageTemplate,
       senderId: String(biz.smsSettings.senderId || 'GGAP').slice(0, 11),
       provider: String(biz.smsSettings.provider || 'arkesel'),
@@ -6315,7 +6380,11 @@ async function startServer() {
       db.bulkSmsCampaigns.length = 80;
     }
 
-    const audienceSummary = audiences.join(', ');
+    const periodTag =
+      audiences.includes('customers') && customerPeriod !== 'all'
+        ? ` (customers: ${customerPeriod})`
+        : '';
+    const audienceSummary = `${audiences.join(', ')}${periodTag}`;
     const detail = `Sent ${sentCount}/${targets.length} SMS to ${audienceSummary}${skippedNoPhone > 0 ? ` · ${skippedNoPhone} missing phone` : ''}${skippedDuplicate > 0 ? ` · ${skippedDuplicate} duplicate` : ''}${failedCount > 0 ? ` · ${failedCount} failed` : ''}`;
     appendAudit(db, user, 'sent bulk SMS broadcast', `${biz.name} (${scope})`, detail);
     saveDb(db);

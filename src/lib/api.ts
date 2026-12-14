@@ -573,6 +573,8 @@ export const api = {
     body: {
       audiences: BulkSmsAudienceGroup[];
       scope?: 'active_business' | 'all_businesses';
+      customerPeriod?: 'all' | 'day' | 'week' | 'month' | 'quarter';
+      timezoneOffsetMinutes?: number;
       includeBlacklistedCustomers?: boolean;
       employeeStatuses?: 'active_only' | 'all';
       recipientKeys?: string[];

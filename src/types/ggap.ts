@@ -1325,13 +1325,16 @@ export interface BusinessLoan {
   status: 'active' | 'settled';
 }
 
-export type BulkSmsAudienceGroup = 'customers' | 'suppliers' | 'employees';
+export type BulkSmsAudienceGroup = 'customers' | 'debtors' | 'suppliers' | 'employees';
+
+export type BulkSmsCustomerPeriod = 'all' | 'day' | 'week' | 'month' | 'quarter';
 
 export interface BulkSmsCampaign {
   id: string;
   businessId: string;
   scope: 'active_business' | 'all_businesses';
   audiences: BulkSmsAudienceGroup[];
+  customerPeriod?: BulkSmsCustomerPeriod;
   message: string;
   senderId: string;
   provider: string;
