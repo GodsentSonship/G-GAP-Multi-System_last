@@ -953,7 +953,15 @@ export function BoardPage() {
 
 export function ContactPage() {
   const { navigate, publicSite, toast } = useApp();
-  const [form, setForm] = useState({ name: '', phone: '', email: '', subject: '', message: '' });
+  const [form, setForm] = useState({
+    name: '',
+    phone: '',
+    email: '',
+    subject: '',
+    message: '',
+    onWhatsapp: true,
+    preferredChannel: 'whatsapp' as 'whatsapp' | 'call' | 'sms',
+  });
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const settings = publicSite?.settings;
@@ -968,7 +976,15 @@ export function ContactPage() {
       await api.submitInquiry(form);
       setSent(true);
       toast('Message sent! Our team will respond shortly.');
-      setForm({ name: '', phone: '', email: '', subject: '', message: '' });
+      setForm({
+        name: '',
+        phone: '',
+        email: '',
+        subject: '',
+        message: '',
+        onWhatsapp: true,
+        preferredChannel: 'whatsapp',
+      });
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -1032,6 +1048,56 @@ export function ContactPage() {
                     placeholder="024 000 0000"
                   />
                 </label>
+              </div>
+              <div className="space-y-2 text-sm">
+                <span className="font-medium block">Best way to reach you</span>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      {
+                        key: 'whatsapp' as const,
+                        label: 'WhatsApp',
+                        hint: 'Number is on WhatsApp',
+                        onWhatsapp: true,
+                      },
+                      {
+                        key: 'call' as const,
+                        label: 'Phone Call',
+                        hint: 'Not on WhatsApp — call me',
+                        onWhatsapp: false,
+                      },
+                      {
+                        key: 'sms' as const,
+                        label: 'SMS Text',
+                        hint: 'Not on WhatsApp — text me',
+                        onWhatsapp: false,
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = form.preferredChannel === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            onWhatsapp: opt.onWhatsapp,
+                            preferredChannel: opt.key,
+                          })
+                        }
+                        className={`rounded-md border px-3 py-2 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-primary bg-primary/10 text-foreground ring-1 ring-primary/30'
+                            : 'border-input bg-background text-muted-foreground hover:bg-muted/40'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold text-foreground">{opt.label}</div>
+                        <div className="text-[11px] leading-tight mt-0.5">{opt.hint}</div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
               <label className="block space-y-1.5 text-sm">
                 <span className="font-medium">Email</span>

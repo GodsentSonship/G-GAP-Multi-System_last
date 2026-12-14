@@ -45,6 +45,8 @@ import type {
   PriceSampleList,
   PrintJob,
   PublicInquiry,
+  InquiryContactChannel,
+  InquiryReplyChannel,
   PurchaseOrder,
   Quotation,
   ResignationRecord,
@@ -222,7 +224,15 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   getPublicSite: () => request<PublicSiteData>('/api/public/site'),
-  submitInquiry: (body: { name: string; phone: string; email: string; subject: string; message: string }) =>
+  submitInquiry: (body: {
+    name: string;
+    phone: string;
+    email: string;
+    subject: string;
+    message: string;
+    onWhatsapp?: boolean;
+    preferredChannel?: InquiryContactChannel;
+  }) =>
     request<PublicInquiry>('/api/public/inquiries', { method: 'POST', body: JSON.stringify(body) }),
   applyVacancy: (vacancyId: string, body: Record<string, unknown>) =>
     request<JobApplication>(`/api/public/vacancies/${encodeURIComponent(vacancyId)}/apply`, {
@@ -1171,10 +1181,39 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ members }),
     }),
-  updateInquiry: (id: string, status: 'new' | 'replied') =>
-    request<PublicInquiry>(`/api/workspace/inquiries/${id}`, {
+  updateInquiry: (
+    id: string,
+    payload:
+      | 'new'
+      | 'replied'
+      | {
+          status?: 'new' | 'replied';
+          onWhatsapp?: boolean;
+          preferredChannel?: InquiryContactChannel;
+          repliedVia?: InquiryReplyChannel;
+          followUpNotes?: string;
+        }
+  ) =>
+    request<PublicInquiry>(`/api/workspace/inquiries/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(typeof payload === 'string' ? { status: payload } : payload),
+    }),
+  sendInquirySms: (
+    id: string,
+    body: {
+      businessId: string;
+      phone?: string;
+      message: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      inquiry: PublicInquiry;
+      detail: string;
+      messageId?: string;
+    }>(`/api/workspace/inquiries/${encodeURIComponent(id)}/send-sms`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   createJobApplication: (body: Record<string, unknown>) =>
     request<JobApplication>('/api/workspace/job-applications', {

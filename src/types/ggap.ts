@@ -1133,6 +1133,9 @@ export interface ApprenticeshipApplication {
   submittedAt: string;
 }
 
+export type InquiryContactChannel = 'whatsapp' | 'call' | 'sms';
+export type InquiryReplyChannel = 'whatsapp' | 'call' | 'sms' | 'email' | 'manual';
+
 export interface PublicInquiry {
   id: string;
   name: string;
@@ -1140,7 +1143,13 @@ export interface PublicInquiry {
   email: string;
   subject: string;
   message: string;
+  onWhatsapp?: boolean;
+  preferredChannel?: InquiryContactChannel;
   status: 'new' | 'replied';
+  repliedVia?: InquiryReplyChannel;
+  repliedAt?: string;
+  repliedBy?: string;
+  followUpNotes?: string;
   createdAt: string;
 }
 

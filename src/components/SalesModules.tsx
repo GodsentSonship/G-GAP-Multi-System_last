@@ -11,9 +11,12 @@ import {
   ExternalLink,
   FilePenLine,
   FileSpreadsheet,
+  Mail,
+  MessageCircle,
   MessageSquare,
   Package,
   Pencil,
+  Phone,
   Plus,
   Printer,
   QrCode,
@@ -97,9 +100,11 @@ import type {
   Customer,
   DimensionUnit,
   IndustryKey,
+  InquiryReplyChannel,
   Invoice,
   InvoiceLine,
   LargeFormatMaterial,
+  PublicInquiry,
   Supplier,
 } from '../types/ggap';
 import { BlacklistInlineWarning, BlacklistedCustomerModal } from './BlacklistedCustomerAlert';
@@ -9726,13 +9731,174 @@ export function CustomerMessagesPage() {
     }
   }
 
-  async function markReplied(id: string) {
+  const [inquiryFilter, setInquiryFilter] = useState<
+    'all' | 'whatsapp' | 'non_whatsapp' | 'new' | 'replied'
+  >('all');
+  const [inquirySearch, setInquirySearch] = useState('');
+  const [inquiryAction, setInquiryAction] = useState<{
+    id: string;
+    mode: 'whatsapp' | 'sms' | 'call';
+    text: string;
+    smsBizId: string;
+  } | null>(null);
+  const [inquiryBusyId, setInquiryBusyId] = useState<string | null>(null);
+
+  const smsReadyBusinesses = useMemo(
+    () =>
+      activeBusinesses.filter((b) => Boolean(b.smsSettings?.enabled && b.smsSettings?.hasApiKey)),
+    [activeBusinesses]
+  );
+
+  const defaultInquirySmsBizId = useMemo(() => {
+    if (targetBusiness?.smsSettings?.enabled && targetBusiness?.smsSettings?.hasApiKey) {
+      return targetBusiness.id;
+    }
+    return smsReadyBusinesses[0]?.id || targetBusiness?.id || '';
+  }, [targetBusiness, smsReadyBusinesses]);
+
+  const inquiryStats = useMemo(() => {
+    let whatsapp = 0;
+    let nonWhatsapp = 0;
+    let pending = 0;
+    let replied = 0;
+    for (const inq of inquiries) {
+      const hasWa = inq.onWhatsapp !== false && Boolean(whatsappUrl(inq.phone, ''));
+      if (hasWa) whatsapp += 1;
+      if (inq.onWhatsapp === false) nonWhatsapp += 1;
+      if (inq.status === 'new') pending += 1;
+      else replied += 1;
+    }
+    return { total: inquiries.length, whatsapp, nonWhatsapp, pending, replied };
+  }, [inquiries]);
+
+  const filteredInquiries = useMemo(() => {
+    const q = inquirySearch.trim().toLowerCase();
+    return inquiries.filter((inq) => {
+      if (inquiryFilter === 'whatsapp') {
+        if (inq.onWhatsapp === false || !whatsappUrl(inq.phone, '')) return false;
+      } else if (inquiryFilter === 'non_whatsapp') {
+        if (inq.onWhatsapp !== false) return false;
+      } else if (inquiryFilter === 'new') {
+        if (inq.status !== 'new') return false;
+      } else if (inquiryFilter === 'replied') {
+        if (inq.status !== 'replied') return false;
+      }
+      if (!q) return true;
+      return `${inq.name} ${inq.phone} ${inq.email} ${inq.subject} ${inq.message}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [inquiries, inquiryFilter, inquirySearch]);
+
+  function openInquiryReplyPanel(inq: PublicInquiry, mode: 'whatsapp' | 'sms' | 'call') {
+    const bizLabel = targetBusiness?.name || "G'GAP";
+    const subj = inq.subject ? `"${inq.subject}"` : 'your enquiry';
+    const defaultText =
+      mode === 'whatsapp'
+        ? `Hello ${inq.name}, thank you for contacting ${bizLabel} regarding ${subj}. How can we assist you today?`
+        : mode === 'sms'
+          ? `Hello ${inq.name}, thank you for contacting ${bizLabel} regarding ${subj}. Please let us know how we can assist you or call ${targetBusiness?.phone || ''}.`.trim()
+          : '';
+    setInquiryAction({
+      id: inq.id,
+      mode,
+      text: defaultText,
+      smsBizId: defaultInquirySmsBizId,
+    });
+  }
+
+  async function markInquiryReplied(
+    id: string,
+    repliedVia: InquiryReplyChannel,
+    followUpNotes?: string,
+    toastMsg?: string
+  ) {
+    setInquiryBusyId(id);
     try {
-      await api.updateInquiry(id, 'replied');
+      await api.updateInquiry(id, {
+        status: 'replied',
+        repliedVia,
+        ...(followUpNotes !== undefined ? { followUpNotes } : {}),
+      });
       await refreshWorkspace();
-      toast('Marked as replied.');
+      if (inquiryAction?.id === id) setInquiryAction(null);
+      toast(toastMsg || `Marked as replied via ${repliedVia}.`);
     } catch (err) {
       toast((err as Error).message, 'error');
+    } finally {
+      setInquiryBusyId(null);
+    }
+  }
+
+  async function toggleInquiryWhatsapp(inq: PublicInquiry, onWhatsapp: boolean) {
+    setInquiryBusyId(inq.id);
+    try {
+      await api.updateInquiry(inq.id, {
+        onWhatsapp,
+        preferredChannel: onWhatsapp ? 'whatsapp' : 'call',
+      });
+      await refreshWorkspace();
+      setInquiryAction(null);
+      toast(
+        onWhatsapp
+          ? `${inq.name} marked as reachable on WhatsApp.`
+          : `${inq.name} marked as Not on WhatsApp — use Call or SMS to reach them.`
+      );
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setInquiryBusyId(null);
+    }
+  }
+
+  async function reopenInquiry(id: string) {
+    setInquiryBusyId(id);
+    try {
+      await api.updateInquiry(id, { status: 'new' });
+      await refreshWorkspace();
+      toast('Enquiry reopened as New.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setInquiryBusyId(null);
+    }
+  }
+
+  async function sendInquirySmsReply(inq: PublicInquiry) {
+    if (!inquiryAction || inquiryAction.id !== inq.id || inquiryAction.mode !== 'sms') return;
+    const msg = inquiryAction.text.trim();
+    if (!msg) {
+      toast('Enter an SMS reply message.', 'error');
+      return;
+    }
+    const smsBizId = inquiryAction.smsBizId || defaultInquirySmsBizId;
+    if (!smsBizId) {
+      toast('No active SMS gateway configured. Open Businesses → SMS Settings.', 'error');
+      return;
+    }
+    setInquiryBusyId(inq.id);
+    try {
+      const res = await api.sendInquirySms(inq.id, {
+        businessId: smsBizId,
+        phone: inq.phone,
+        message: msg,
+      });
+      await refreshWorkspace();
+      setInquiryAction(null);
+      toast(res.detail);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setInquiryBusyId(null);
+    }
+  }
+
+  async function copyInquiryPhone(phone: string) {
+    try {
+      await navigator.clipboard.writeText(phone);
+      toast(`Copied ${phone}`);
+    } catch {
+      toast('Could not copy phone number.', 'error');
     }
   }
 
@@ -10295,35 +10461,534 @@ export function CustomerMessagesPage() {
           No public enquiries yet. Submissions from the Contact page appear here immediately.
         </div>
       ) : (
-        <div className="space-y-3">
-          {inquiries.map((inq) => (
-            <div key={inq.id} className="rounded-xl border border-border bg-card p-5 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="font-semibold">{inq.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {' '}
-                    · {inq.phone} · {inq.email}
-                  </span>
-                </div>
-                <span className="text-xs text-muted-foreground">{formatDateTime(inq.createdAt)}</span>
-              </div>
-              <div className="text-sm font-medium text-primary">{inq.subject}</div>
-              <p className="text-sm text-muted-foreground">{inq.message}</p>
-              {inq.status === 'new' ? (
-                <button
-                  type="button"
-                  onClick={() => void markReplied(inq.id)}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline cursor-pointer"
-                >
-                  <CheckCircle2 className="size-3.5" />
-                  Mark as replied
-                </button>
-              ) : (
-                <span className="text-xs text-muted-foreground">Replied</span>
-              )}
+        <div className="space-y-4">
+          {/* Filter & Search Bar for Website Enquiries */}
+          <div className="rounded-xl border border-border bg-card p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { key: 'all' as const, label: 'All Enquiries', count: inquiryStats.total },
+                  { key: 'whatsapp' as const, label: 'WhatsApp Clients', count: inquiryStats.whatsapp },
+                  { key: 'non_whatsapp' as const, label: 'Call / SMS (No WhatsApp)', count: inquiryStats.nonWhatsapp },
+                  { key: 'new' as const, label: 'New', count: inquiryStats.pending },
+                  { key: 'replied' as const, label: 'Replied', count: inquiryStats.replied },
+                ] as const
+              ).map((f) => {
+                const active = inquiryFilter === f.key;
+                return (
+                  <button
+                    key={f.key}
+                    type="button"
+                    onClick={() => setInquiryFilter(f.key)}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                      active
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-background text-foreground hover:bg-muted/40'
+                    }`}
+                  >
+                    <span>{f.label}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] tabular-nums ${
+                        active ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
+                      }`}
+                    >
+                      {f.count}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-          ))}
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                value={inquirySearch}
+                onChange={(e) => setInquirySearch(e.target.value)}
+                placeholder="Search name, phone, subject..."
+                className="h-9 w-full rounded-md border border-input bg-background pl-8 pr-3 text-xs"
+              />
+            </div>
+          </div>
+
+          {filteredInquiries.length === 0 ? (
+            <div className="rounded-xl border border-border bg-card p-8 text-center text-xs text-muted-foreground">
+              No enquiries match the selected filter.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredInquiries.map((inq) => {
+                const cleanDigits = String(inq.phone || '').replace(/[^\d+]/g, '');
+                const telHref = cleanDigits.length >= 7 ? `tel:${cleanDigits}` : null;
+                const defaultWaText = `Hello ${inq.name}, thank you for contacting ${targetBusiness?.name || "G'GAP"} regarding "${inq.subject || 'your enquiry'}". How may we assist you?`;
+                const directWaHref = whatsappUrl(inq.phone, defaultWaText);
+                const hasPhone = Boolean(cleanDigits.length >= 7);
+                const isNotOnWhatsapp = inq.onWhatsapp === false;
+                const canWhatsapp = !isNotOnWhatsapp && Boolean(directWaHref);
+                const panel = inquiryAction?.id === inq.id ? inquiryAction : null;
+                const busy = inquiryBusyId === inq.id;
+                const panelWaHref =
+                  panel?.mode === 'whatsapp'
+                    ? whatsappUrl(inq.phone, panel.text.trim() || defaultWaText)
+                    : null;
+                const selectedSmsBiz =
+                  activeBusinesses.find((b) => b.id === (panel?.smsBizId || defaultInquirySmsBizId)) ||
+                  targetBusiness;
+                const selectedSmsReady = Boolean(
+                  selectedSmsBiz?.smsSettings?.enabled && selectedSmsBiz?.smsSettings?.hasApiKey
+                );
+
+                return (
+                  <div
+                    key={inq.id}
+                    className={`rounded-xl border bg-card p-5 space-y-3 ${
+                      isNotOnWhatsapp && inq.status === 'new'
+                        ? 'border-amber-500/40'
+                        : 'border-border'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-foreground">{inq.name}</span>
+                          {inq.status === 'new' ? (
+                            <span className="inline-flex items-center rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                              New
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                              <CheckCircle2 className="size-3" />
+                              Replied{inq.repliedVia ? ` via ${inq.repliedVia}` : ''}
+                            </span>
+                          )}
+                          {hasPhone ? (
+                            isNotOnWhatsapp ? (
+                              <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200">
+                                <Phone className="size-3" />
+                                Not on WhatsApp ·{' '}
+                                {inq.preferredChannel === 'sms' ? 'Prefers SMS' : 'Call or SMS'}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                                <MessageCircle className="size-3" />
+                                WhatsApp Client
+                              </span>
+                            )
+                          ) : (
+                            <span className="inline-flex items-center rounded border border-border bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                              No Phone Number
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                          {hasPhone && (
+                            <span className="inline-flex items-center gap-1.5 font-mono text-foreground">
+                              <Phone className="size-3 text-muted-foreground" />
+                              {inq.phone}
+                              <button
+                                type="button"
+                                onClick={() => void copyInquiryPhone(inq.phone)}
+                                title="Copy phone number"
+                                className="text-muted-foreground hover:text-foreground cursor-pointer"
+                              >
+                                <Copy className="size-3" />
+                              </button>
+                            </span>
+                          )}
+                          {inq.email && (
+                            <a
+                              href={`mailto:${inq.email}?subject=${encodeURIComponent(`Re: ${inq.subject || 'Your enquiry'}`)}`}
+                              className="inline-flex items-center gap-1 hover:text-foreground hover:underline"
+                            >
+                              <Mail className="size-3" />
+                              {inq.email}
+                            </a>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="text-right text-xs text-muted-foreground space-y-0.5">
+                        <div>{formatDateTime(inq.createdAt)}</div>
+                        {inq.repliedAt && (
+                          <div className="text-[11px]">
+                            Attended {formatDateTime(inq.repliedAt)}
+                            {inq.repliedBy ? ` by ${inq.repliedBy}` : ''}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-sm font-medium text-primary">{inq.subject}</div>
+                      <p className="text-sm text-muted-foreground whitespace-pre-wrap">{inq.message}</p>
+                    </div>
+
+                    {inq.followUpNotes && (
+                      <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                        <strong className="text-foreground">Follow-up note:</strong> {inq.followUpNotes}
+                      </div>
+                    )}
+
+                    {/* Action Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canWhatsapp && directWaHref && (
+                          <>
+                            <a
+                              href={directWaHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => {
+                                if (inq.status === 'new') {
+                                  void markInquiryReplied(
+                                    inq.id,
+                                    'whatsapp',
+                                    'Contacted client on WhatsApp',
+                                    `Opened WhatsApp chat with ${inq.name} and marked replied.`
+                                  );
+                                }
+                              }}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors"
+                            >
+                              <MessageCircle className="size-3.5" />
+                              Chat on WhatsApp
+                              <ExternalLink className="size-3 opacity-80" />
+                            </a>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                panel?.mode === 'whatsapp'
+                                  ? setInquiryAction(null)
+                                  : openInquiryReplyPanel(inq, 'whatsapp')
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                            >
+                              <Pencil className="size-3" />
+                              Custom WhatsApp Reply
+                            </button>
+                          </>
+                        )}
+
+                        {hasPhone && isNotOnWhatsapp && (
+                          <>
+                            {telHref && (
+                              <a
+                                href={telHref}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90"
+                              >
+                                <Phone className="size-3.5" />
+                                Call {inq.phone}
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                panel?.mode === 'call'
+                                  ? setInquiryAction(null)
+                                  : openInquiryReplyPanel(inq, 'call')
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-primary/40 bg-primary/5 px-2.5 text-xs font-semibold text-primary hover:bg-primary/10 cursor-pointer"
+                            >
+                              <CheckCircle2 className="size-3.5" />
+                              Log Call Reply
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                panel?.mode === 'sms'
+                                  ? setInquiryAction(null)
+                                  : openInquiryReplyPanel(inq, 'sms')
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-muted/40 cursor-pointer"
+                            >
+                              <Smartphone className="size-3.5 text-primary" />
+                              Send SMS
+                            </button>
+                          </>
+                        )}
+
+                        {/* Fallback Call & SMS buttons even when WhatsApp is enabled */}
+                        {hasPhone && !isNotOnWhatsapp && (
+                          <>
+                            {telHref && (
+                              <a
+                                href={telHref}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground hover:bg-muted/40"
+                              >
+                                <Phone className="size-3" />
+                                Call
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                panel?.mode === 'sms'
+                                  ? setInquiryAction(null)
+                                  : openInquiryReplyPanel(inq, 'sms')
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                            >
+                              <Smartphone className="size-3" />
+                              SMS
+                            </button>
+                          </>
+                        )}
+
+                        {!hasPhone && inq.email && (
+                          <a
+                            href={`mailto:${inq.email}?subject=${encodeURIComponent(`Re: ${inq.subject || 'Your enquiry'}`)}`}
+                            onClick={() => {
+                              if (inq.status === 'new') {
+                                void markInquiryReplied(
+                                  inq.id,
+                                  'email',
+                                  `Replied via email (${inq.email})`
+                                );
+                              }
+                            }}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90"
+                          >
+                            <Mail className="size-3.5" />
+                            Reply via Email
+                          </a>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        {hasPhone && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void toggleInquiryWhatsapp(inq, isNotOnWhatsapp)}
+                            className="font-medium text-muted-foreground hover:text-foreground underline cursor-pointer"
+                          >
+                            {isNotOnWhatsapp ? 'Client uses WhatsApp' : 'Not on WhatsApp?'}
+                          </button>
+                        )}
+                        {inq.status === 'new' ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void markInquiryReplied(inq.id, 'manual')}
+                            className="inline-flex items-center gap-1 font-medium text-primary hover:underline cursor-pointer"
+                          >
+                            <CheckCircle2 className="size-3.5" />
+                            Mark replied
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void reopenInquiry(inq.id)}
+                            className="font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                          >
+                            Reopen
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Inline WhatsApp Custom Message Composer */}
+                    {panel?.mode === 'whatsapp' && (
+                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-foreground inline-flex items-center gap-1.5">
+                            <MessageCircle className="size-3.5 text-emerald-600" />
+                            Compose WhatsApp Message to {inq.name} ({inq.phone})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setInquiryAction(null)}
+                            className="text-muted-foreground hover:text-foreground cursor-pointer"
+                          >
+                            <X className="size-4" />
+                          </button>
+                        </div>
+                        <textarea
+                          rows={3}
+                          value={panel.text}
+                          onChange={(e) =>
+                            setInquiryAction({ ...panel, text: e.target.value })
+                          }
+                          className="w-full rounded-md border border-input bg-background p-2.5 text-xs"
+                          placeholder="Type your WhatsApp reply..."
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-muted-foreground">
+                            Opens WhatsApp with your message prefilled and marks this enquiry replied.
+                          </span>
+                          {panelWaHref && (
+                            <a
+                              href={panelWaHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() =>
+                                void markInquiryReplied(
+                                  inq.id,
+                                  'whatsapp',
+                                  `WhatsApp message: ${panel.text.trim().slice(0, 180)}`,
+                                  `Sent to WhatsApp and marked ${inq.name} as replied.`
+                                )
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                            >
+                              <MessageCircle className="size-3.5" />
+                              Open WhatsApp & Mark Replied
+                              <ExternalLink className="size-3 opacity-80" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Call Outcome Logger */}
+                    {panel?.mode === 'call' && (
+                      <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-foreground inline-flex items-center gap-1.5">
+                            <Phone className="size-3.5 text-primary" />
+                            Log Phone Call Follow-up for {inq.name} ({inq.phone})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setInquiryAction(null)}
+                            className="text-muted-foreground hover:text-foreground cursor-pointer"
+                          >
+                            <X className="size-4" />
+                          </button>
+                        </div>
+                        <input
+                          value={panel.text}
+                          onChange={(e) =>
+                            setInquiryAction({ ...panel, text: e.target.value })
+                          }
+                          maxLength={400}
+                          placeholder="Optional call outcome note (e.g. Spoke with client, sent quotation / requested callback)..."
+                          className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          {telHref ? (
+                            <a
+                              href={telHref}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                            >
+                              <Phone className="size-3" />
+                              Dial {inq.phone}
+                            </a>
+                          ) : (
+                            <span />
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void markInquiryReplied(
+                                inq.id,
+                                'call',
+                                panel.text.trim() || `Called ${inq.phone} and attended to enquiry.`,
+                                `Logged phone call for ${inq.name} and marked replied.`
+                              )
+                            }
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                          >
+                            <CheckCircle2 className="size-3.5" />
+                            {busy ? 'Saving...' : 'Save Call & Mark Replied'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline SMS Composer for Non-WhatsApp / SMS Replies */}
+                    {panel?.mode === 'sms' && (
+                      <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-foreground inline-flex items-center gap-1.5">
+                            <Smartphone className="size-3.5 text-primary" />
+                            Send SMS Reply to {inq.name} ({inq.phone})
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {activeBusinesses.length > 1 && (
+                              <select
+                                value={panel.smsBizId}
+                                onChange={(e) =>
+                                  setInquiryAction({ ...panel, smsBizId: e.target.value })
+                                }
+                                className="h-7 rounded border border-input bg-background px-2 text-[11px]"
+                              >
+                                {activeBusinesses.map((b) => (
+                                  <option key={b.id} value={b.id}>
+                                    {b.name}
+                                    {b.smsSettings?.enabled && b.smsSettings?.hasApiKey
+                                      ? ` (${b.smsSettings.senderId || 'SMS'})`
+                                      : ' (SMS inactive)'}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setInquiryAction(null)}
+                              className="text-muted-foreground hover:text-foreground cursor-pointer"
+                            >
+                              <X className="size-4" />
+                            </button>
+                          </div>
+                        </div>
+                        {!selectedSmsReady && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+                            <span>
+                              SMS gateway is not activated for{' '}
+                              <strong>{selectedSmsBiz?.name || 'this business'}</strong>.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate(
+                                  selectedSmsBiz
+                                    ? `/businesses/${selectedSmsBiz.id}/settings`
+                                    : '/businesses'
+                                )
+                              }
+                              className="font-semibold underline cursor-pointer"
+                            >
+                              Open SMS Settings
+                            </button>
+                          </div>
+                        )}
+                        <textarea
+                          rows={3}
+                          maxLength={600}
+                          value={panel.text}
+                          onChange={(e) =>
+                            setInquiryAction({ ...panel, text: e.target.value })
+                          }
+                          placeholder="Type your SMS reply to this client..."
+                          className="w-full rounded-md border border-input bg-background p-2.5 text-xs"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                          <span className="tabular-nums">
+                            {panel.text.trim().length}/600 chars · Automatically marks enquiry replied
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy || !selectedSmsReady || !panel.text.trim()}
+                            onClick={() => void sendInquirySmsReply(inq)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Send className="size-3.5" />
+                            {busy ? 'Sending SMS...' : 'Send SMS & Mark Replied'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

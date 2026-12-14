@@ -2452,24 +2452,45 @@ async function startServer() {
   });
 
   app.post('/api/public/inquiries', publicSubmitRateLimiter, (req, res) => {
-    const { name, phone, email, subject, message } = req.body as Record<string, string>;
-    if (!name?.trim() || !message?.trim()) {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const name = String(body.name || '').trim();
+    const phone = String(body.phone || '').trim();
+    const email = String(body.email || '').trim();
+    const subject = String(body.subject || 'General enquiry').trim() || 'General enquiry';
+    const message = String(body.message || '').trim();
+    if (!name || !message) {
       res.status(400).json({ error: 'Name and message are required.' });
       return;
     }
+    const rawPreferred = String(body.preferredChannel || '').trim().toLowerCase();
+    const preferredChannel: 'whatsapp' | 'call' | 'sms' =
+      rawPreferred === 'call' || rawPreferred === 'sms' || rawPreferred === 'whatsapp'
+        ? rawPreferred
+        : body.onWhatsapp === false
+          ? 'call'
+          : 'whatsapp';
+    const onWhatsapp =
+      body.onWhatsapp === false || preferredChannel === 'call' || preferredChannel === 'sms'
+        ? false
+        : true;
     const db = getDb();
     const record = {
       id: `inq-${Date.now()}`,
-      name: name.trim(),
-      phone: (phone || '').trim(),
-      email: (email || '').trim(),
-      subject: (subject || 'General enquiry').trim(),
-      message: message.trim(),
+      name: name.slice(0, 140),
+      phone: phone.slice(0, 40),
+      email: email.slice(0, 140),
+      subject: subject.slice(0, 200),
+      message: message.slice(0, 2500),
+      onWhatsapp,
+      preferredChannel,
       status: 'new' as const,
       createdAt: new Date().toISOString(),
     };
     db.inquiries.unshift(record);
     saveDb(db);
+    broadcastWorkspaceEvent(db, db.businesses[0]?.id || '', 'workspace:updated', {
+      reason: 'inquiry_submitted',
+    });
     res.status(201).json(record);
   });
 
@@ -13812,7 +13833,8 @@ async function startServer() {
 
   app.patch('/api/workspace/inquiries/:id', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
-    if (!isGlobalManager(req.authUser!)) {
+    const user = req.authUser!;
+    if (!isGlobalManager(user)) {
       res.status(403).json({ error: 'Only management can update customer enquiries.' });
       return;
     }
@@ -13821,9 +13843,143 @@ async function startServer() {
       res.status(404).json({ error: 'Inquiry not found.' });
       return;
     }
-    inq.status = req.body.status === 'new' ? 'new' : 'replied';
+    const body = (req.body || {}) as Record<string, unknown>;
+
+    if (typeof body.onWhatsapp === 'boolean') {
+      inq.onWhatsapp = body.onWhatsapp;
+      if (body.onWhatsapp === false && (!inq.preferredChannel || inq.preferredChannel === 'whatsapp')) {
+        inq.preferredChannel = 'call';
+      } else if (body.onWhatsapp === true && (!inq.preferredChannel || inq.preferredChannel === 'call' || inq.preferredChannel === 'sms')) {
+        inq.preferredChannel = 'whatsapp';
+      }
+    }
+
+    if (
+      body.preferredChannel === 'whatsapp' ||
+      body.preferredChannel === 'call' ||
+      body.preferredChannel === 'sms'
+    ) {
+      inq.preferredChannel = body.preferredChannel;
+      inq.onWhatsapp = body.preferredChannel === 'whatsapp';
+    }
+
+    if (typeof body.followUpNotes === 'string') {
+      const cleanedNotes = body.followUpNotes.trim().slice(0, 500);
+      inq.followUpNotes = cleanedNotes || undefined;
+    }
+
+    if (body.status === 'new') {
+      inq.status = 'new';
+      delete inq.repliedVia;
+      delete inq.repliedAt;
+      delete inq.repliedBy;
+    } else if (body.status === 'replied' || body.repliedVia !== undefined) {
+      inq.status = 'replied';
+      const rawVia = String(body.repliedVia || '').trim().toLowerCase();
+      if (
+        rawVia === 'whatsapp' ||
+        rawVia === 'call' ||
+        rawVia === 'sms' ||
+        rawVia === 'email' ||
+        rawVia === 'manual'
+      ) {
+        inq.repliedVia = rawVia;
+      } else if (!inq.repliedVia) {
+        inq.repliedVia = 'manual';
+      }
+      inq.repliedAt = new Date().toISOString();
+      inq.repliedBy = user.fullName;
+      appendAudit(
+        db,
+        user,
+        `replied to website enquiry via ${inq.repliedVia}`,
+        inq.name,
+        inq.followUpNotes || inq.subject
+      );
+    }
+
     saveDb(db);
+    broadcastWorkspaceEvent(db, db.businesses[0]?.id || '', 'workspace:updated', {
+      reason: 'inquiry_updated',
+    });
     res.json(inq);
+  });
+
+  app.post('/api/workspace/inquiries/:id/send-sms', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (!isGlobalManager(user)) {
+      res.status(403).json({ error: 'Only management can reply to customer enquiries via SMS.' });
+      return;
+    }
+    const inq = db.inquiries.find((i) => i.id === req.params.id);
+    if (!inq) {
+      res.status(404).json({ error: 'Inquiry not found.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const bizId = String(body.businessId || db.businesses[0]?.id || '').trim();
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    if (!biz.smsSettings?.enabled || !biz.smsSettings?.apiKey) {
+      res.status(400).json({
+        error: `SMS Center is not activated for ${biz.name}. Open Businesses → SMS Settings to enter Sender ID and API key.`,
+      });
+      return;
+    }
+    const phone = String(body.phone || inq.phone || '').trim();
+    const message = String(body.message || '').trim();
+    if (!phone || !message) {
+      res.status(400).json({ error: 'Recipient phone number and SMS message are required.' });
+      return;
+    }
+    if (message.length > 600) {
+      res.status(400).json({ error: 'SMS reply cannot exceed 600 characters.' });
+      return;
+    }
+
+    const result = await sendSmsViaGateway(biz, phone, message);
+    if (!result.ok) {
+      appendAudit(
+        db,
+        user,
+        'failed website enquiry SMS reply',
+        `${inq.name} (${phone})`,
+        result.detail
+      );
+      saveDb(db);
+      res.status(502).json({ error: result.detail || 'SMS gateway rejected the message.' });
+      return;
+    }
+
+    inq.status = 'replied';
+    inq.repliedVia = 'sms';
+    inq.repliedAt = new Date().toISOString();
+    inq.repliedBy = user.fullName;
+    inq.followUpNotes = `SMS sent via ${biz.name}: ${message.slice(0, 180)}`;
+
+    appendAudit(
+      db,
+      user,
+      'replied to website enquiry via SMS',
+      `${inq.name} (${result.recipient})`,
+      `Sent via ${biz.name}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', {
+      reason: 'inquiry_sms_sent',
+    });
+
+    res.json({
+      ok: true,
+      inquiry: inq,
+      detail: `SMS reply sent to ${inq.name} (${result.recipient}) via ${biz.name}.`,
+      messageId: result.messageId,
+    });
   });
 
   app.post('/api/workspace/job-applications', requireAuth, (req: AuthedRequest, res) => {
