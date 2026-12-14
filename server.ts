@@ -86,6 +86,15 @@ import {
   customerWorkedInPeriod,
   normalizeSmsPhoneKey,
 } from './src/lib/bulkSmsAudience.ts';
+import {
+  checkNumbersOnWhatsapp,
+  disconnectWhatsappSession,
+  getWhatsappSessionStatus,
+  normalizeWhatsappDigits,
+  restoreSavedWhatsappSessions,
+  sendTextViaLinkedWhatsapp,
+  startWhatsappSession,
+} from './server/whatsappSession.ts';
 
 const SAFE_RICHTEXT_TAGS = new Set([
   'b',
@@ -5799,7 +5808,9 @@ async function startServer() {
       res.status(403).json({ error: 'Only CEO / Administrator or Business Manager can update business settings.' });
       return;
     }
-    const biz = db.businesses.find((b) => b.id === req.params.id);
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    const biz = db.businesses.find((b) => b.id === bizId);
     if (!biz) {
       res.status(404).json({ error: 'Business not found.' });
       return;
@@ -5967,8 +5978,12 @@ async function startServer() {
       const resolvedToken = wa.clearAccessToken
         ? ''
         : submittedToken || biz.whatsappSettings?.accessToken || '';
-      const mode: 'cloud_api' | 'broadcast_list' =
-        wa.mode === 'cloud_api' ? 'cloud_api' : 'broadcast_list';
+      const mode: 'cloud_api' | 'web_qr' | 'broadcast_list' =
+        wa.mode === 'cloud_api'
+          ? 'cloud_api'
+          : wa.mode === 'web_qr'
+            ? 'web_qr'
+            : 'broadcast_list';
       const phoneNumberId = String(
         wa.phoneNumberId ?? biz.whatsappSettings?.phoneNumberId ?? ''
       )
@@ -6026,6 +6041,9 @@ async function startServer() {
         businessPhone: String(wa.businessPhone ?? biz.whatsappSettings?.businessPhone ?? '')
           .trim()
           .slice(0, 32),
+        linkedPhone: biz.whatsappSettings?.linkedPhone,
+        linkedName: biz.whatsappSettings?.linkedName,
+        lastConnectedAt: biz.whatsappSettings?.lastConnectedAt,
         wabaId,
         phoneNumberId,
         accessToken: resolvedToken,
@@ -6376,11 +6394,125 @@ async function startServer() {
     res.json(result);
   });
 
+  app.get('/api/workspace/businesses/:id/whatsapp-session', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (!isGlobalManager(user)) {
+      res.status(403).json({ error: 'Only CEO / Administrator or Business Manager can view WhatsApp link status.' });
+      return;
+    }
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    res.json(getWhatsappSessionStatus(bizId));
+  });
+
+  app.post('/api/workspace/businesses/:id/whatsapp-session/connect', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (!isGlobalManager(user)) {
+      res.status(403).json({ error: 'Only CEO / Administrator or Business Manager can link WhatsApp.' });
+      return;
+    }
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const resetAuth = Boolean(body.resetAuth);
+    const pairPhone = typeof body.pairPhone === 'string' && body.pairPhone.trim()
+      ? body.pairPhone.trim()
+      : undefined;
+
+    try {
+      const status = await startWhatsappSession(biz.id, {
+        resetAuth,
+        pairPhone,
+        onConnected: (info) => {
+          const liveDb = getDb();
+          const liveBiz = liveDb.businesses.find((b) => b.id === biz.id);
+          if (!liveBiz) return;
+          const prev = liveBiz.whatsappSettings;
+          liveBiz.whatsappSettings = {
+            enabled: true,
+            mode: 'web_qr',
+            businessPhone: info.phone || prev?.businessPhone || liveBiz.phone || '',
+            linkedPhone: info.phone,
+            linkedName: info.name,
+            lastConnectedAt: new Date().toISOString(),
+            wabaId: prev?.wabaId || '',
+            phoneNumberId: prev?.phoneNumberId || '',
+            accessToken: prev?.accessToken || '',
+            defaultTemplateName: prev?.defaultTemplateName || '',
+            defaultTemplateLang: prev?.defaultTemplateLang || 'en',
+            broadcastListName: prev?.broadcastListName || '',
+            linkedBroadcastUrl: prev?.linkedBroadcastUrl || '',
+            broadcastLists: prev?.broadcastLists || [],
+            lastTestedAt: prev?.lastTestedAt,
+            lastTestStatus: prev?.lastTestStatus,
+          };
+          appendAudit(liveDb, user, 'linked WhatsApp device', liveBiz.name, info.phone || 'QR/Pairing');
+          saveDb(liveDb);
+          broadcastWorkspaceEvent(liveDb, liveBiz.id, 'workspace:updated', {
+            reason: 'whatsapp_device_connected',
+          });
+        },
+        onLoggedOut: () => {
+          const liveDb = getDb();
+          const liveBiz = liveDb.businesses.find((b) => b.id === biz.id);
+          if (!liveBiz?.whatsappSettings) return;
+          liveBiz.whatsappSettings.linkedPhone = undefined;
+          liveBiz.whatsappSettings.linkedName = undefined;
+          saveDb(liveDb);
+          broadcastWorkspaceEvent(liveDb, liveBiz.id, 'workspace:updated', {
+            reason: 'whatsapp_device_logged_out',
+          });
+        },
+      });
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message || 'Could not start WhatsApp linking session.' });
+    }
+  });
+
+  app.post('/api/workspace/businesses/:id/whatsapp-session/disconnect', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    if (!isGlobalManager(user)) {
+      res.status(403).json({ error: 'Only CEO / Administrator or Business Manager can unlink WhatsApp.' });
+      return;
+    }
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    const logout = Boolean((req.body as { logout?: boolean } | undefined)?.logout ?? true);
+    const status = await disconnectWhatsappSession(biz.id, logout);
+    if (logout && biz.whatsappSettings) {
+      biz.whatsappSettings.linkedPhone = undefined;
+      biz.whatsappSettings.linkedName = undefined;
+      if (biz.whatsappSettings.mode === 'web_qr') {
+        biz.whatsappSettings.mode = 'broadcast_list';
+      }
+      appendAudit(db, user, 'unlinked WhatsApp device', biz.name, 'Logged out session');
+      saveDb(db);
+      broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', {
+        reason: 'whatsapp_device_disconnected',
+      });
+    }
+    res.json(status);
+  });
+
   app.post('/api/workspace/businesses/:id/test-whatsapp', requireAuth, async (req: AuthedRequest, res) => {
     const db = getDb();
     const user = req.authUser!;
     if (!isGlobalManager(user)) {
-      res.status(403).json({ error: 'Only CEO / Administrator or Business Manager can test WhatsApp API settings.' });
+      res.status(403).json({ error: 'Only CEO / Administrator or Business Manager can test WhatsApp settings.' });
       return;
     }
     const biz = db.businesses.find((b) => b.id === req.params.id);
@@ -6389,18 +6521,27 @@ async function startServer() {
       return;
     }
     const b = (req.body || {}) as Record<string, string>;
-    const phone = String(b.phone || biz.whatsappSettings?.businessPhone || biz.phone || user.phone || '').trim();
+    const phone = String(
+      b.phone || biz.whatsappSettings?.linkedPhone || biz.whatsappSettings?.businessPhone || biz.phone || user.phone || ''
+    ).trim();
     const message = String(
       b.message ||
         `Test WhatsApp message from ${biz.name} via G'GAP Multi-System (${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}).`
     ).trim();
 
-    const result = await sendWhatsappViaCloudApi(biz, phone, message, {
-      phoneNumberId: b.phoneNumberId,
-      accessToken: b.accessToken,
-      templateName: b.templateName,
-      templateLang: b.templateLang,
-    });
+    const sessionStatus = getWhatsappSessionStatus(biz.id);
+    const preferLinked =
+      b.mode === 'web_qr' ||
+      (b.mode !== 'cloud_api' && !b.accessToken && sessionStatus.state === 'connected');
+
+    const result = preferLinked
+      ? await sendTextViaLinkedWhatsapp(biz.id, phone, message)
+      : await sendWhatsappViaCloudApi(biz, phone, message, {
+          phoneNumberId: b.phoneNumberId,
+          accessToken: b.accessToken,
+          templateName: b.templateName,
+          templateLang: b.templateLang,
+        });
 
     if (biz.whatsappSettings) {
       biz.whatsappSettings.lastTestedAt = new Date().toISOString();
@@ -6409,7 +6550,7 @@ async function startServer() {
     appendAudit(
       db,
       user,
-      'tested WhatsApp Cloud API',
+      preferLinked ? 'tested Linked WhatsApp device' : 'tested WhatsApp Cloud API',
       biz.name,
       `${result.recipient} (${result.ok ? 'Delivered' : 'Rejected'})`
     );
@@ -7138,14 +7279,21 @@ async function startServer() {
         biz.whatsappSettings?.phoneNumberId &&
         biz.whatsappSettings?.accessToken
     );
-    const requestedMode =
+    const waSessionStatus = getWhatsappSessionStatus(biz.id);
+    const waDeviceLinked = waSessionStatus.state === 'connected';
+
+    const requestedMode: 'cloud_api' | 'web_qr' | 'broadcast_list' =
       body.dispatchMode === 'cloud_api'
         ? 'cloud_api'
-        : body.dispatchMode === 'broadcast_list'
-          ? 'broadcast_list'
-          : waCloudLinked
-            ? 'cloud_api'
-            : 'broadcast_list';
+        : body.dispatchMode === 'web_qr'
+          ? 'web_qr'
+          : body.dispatchMode === 'broadcast_list'
+            ? 'broadcast_list'
+            : waDeviceLinked
+              ? 'web_qr'
+              : waCloudLinked
+                ? 'cloud_api'
+                : 'broadcast_list';
 
     if (requestedMode === 'cloud_api' && !waCloudLinked) {
       res.status(400).json({
@@ -7153,6 +7301,14 @@ async function startServer() {
       });
       return;
     }
+    if (requestedMode === 'web_qr' && !waDeviceLinked) {
+      res.status(400).json({
+        error: `WhatsApp device is not connected for ${biz.name}. Scan the QR code or enter the pairing code first.`,
+      });
+      return;
+    }
+    req.setTimeout?.(300000);
+    res.setTimeout?.(300000);
 
     const templateNameOverride =
       typeof body.templateName === 'string' ? body.templateName.trim().slice(0, 120) : undefined;
@@ -7318,7 +7474,56 @@ async function startServer() {
     let failedCount = 0;
     const errorSet = new Set<string>();
 
-    if (requestedMode === 'cloud_api') {
+    if (requestedMode === 'web_qr') {
+      const checkedMap = await checkNumbersOnWhatsapp(
+        biz.id,
+        targets.map((t) => t.normPhone || t.rawPhone)
+      );
+      for (let i = 0; i < targets.length; i += 1) {
+        const target = targets[i];
+        const text = formatPersonalizedMessage(target.name);
+        const digits = normalizeWhatsappDigits(target.normPhone || target.rawPhone);
+        const verified = checkedMap?.get(digits);
+
+        let r: { ok: boolean; messageId?: string; detail: string };
+        if (checkedMap && (!verified || !verified.exists)) {
+          r = {
+            ok: false,
+            detail: 'Number is not registered on WhatsApp (use Resend via SMS).',
+          };
+        } else {
+          r = await sendTextViaLinkedWhatsapp(
+            biz.id,
+            target.normPhone || target.rawPhone,
+            text,
+            verified?.jid
+          );
+        }
+
+        if (r.ok) {
+          sentCount += 1;
+        } else {
+          failedCount += 1;
+          if (errorSet.size < 5) errorSet.add(r.detail);
+        }
+        recipientLogs.push({
+          key: target.key,
+          group: target.group,
+          name: target.name,
+          phone: target.rawPhone || target.normPhone,
+          renderedMessage: text,
+          status: r.ok ? 'sent' : 'failed',
+          sentVia: 'whatsapp',
+          detail: r.detail,
+          ...(r.messageId ? { messageId: r.messageId } : {}),
+          sentAt: new Date().toISOString(),
+        });
+
+        if (i < targets.length - 1 && r.ok) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+    } else if (requestedMode === 'cloud_api') {
       const CHUNK_SIZE = 8;
       for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
         const chunk = targets.slice(i, i + CHUNK_SIZE);
@@ -7386,10 +7591,17 @@ async function startServer() {
       ...(audiences.includes('customers') && customerPeriod !== 'all' ? { customerPeriod } : {}),
       message: messageTemplate,
       senderId:
-        requestedMode === 'cloud_api'
-          ? String(biz.whatsappSettings?.businessPhone || 'WhatsApp API').slice(0, 32)
-          : String(linkedBroadcastName || 'WhatsApp List').slice(0, 32),
-      provider: requestedMode === 'cloud_api' ? 'whatsapp-cloud' : 'whatsapp',
+        requestedMode === 'web_qr'
+          ? String(waSessionStatus.linkedPhone || biz.whatsappSettings?.linkedPhone || 'Linked WhatsApp').slice(0, 32)
+          : requestedMode === 'cloud_api'
+            ? String(biz.whatsappSettings?.businessPhone || 'WhatsApp API').slice(0, 32)
+            : String(linkedBroadcastName || 'WhatsApp List').slice(0, 32),
+      provider:
+        requestedMode === 'web_qr'
+          ? 'whatsapp-linked'
+          : requestedMode === 'cloud_api'
+            ? 'whatsapp-cloud'
+            : 'whatsapp',
       totalTargets: targets.length,
       sentCount,
       failedCount,
@@ -7409,25 +7621,29 @@ async function startServer() {
     }
 
     const detail =
-      requestedMode === 'cloud_api'
-        ? `Sent ${sentCount}/${targets.length} WhatsApp messages via linked WhatsApp Business API (${audiences.join(', ')})${failedCount > 0 ? ` · ${failedCount} failed` : ''}`
-        : `Linked WhatsApp broadcast queue for ${targets.length} recipient(s)${linkedBroadcastName ? ` (${linkedBroadcastName})` : ''}`;
+      requestedMode === 'web_qr'
+        ? `Sent ${sentCount}/${targets.length} WhatsApp messages from linked device (${audiences.join(', ')})${failedCount > 0 ? ` · ${failedCount} unsent` : ''}`
+        : requestedMode === 'cloud_api'
+          ? `Sent ${sentCount}/${targets.length} WhatsApp messages via WhatsApp Cloud API (${audiences.join(', ')})${failedCount > 0 ? ` · ${failedCount} failed` : ''}`
+          : `Linked WhatsApp broadcast queue for ${targets.length} recipient(s)${linkedBroadcastName ? ` (${linkedBroadcastName})` : ''}`;
     appendAudit(
       db,
       user,
-      requestedMode === 'cloud_api' ? 'sent bulk WhatsApp broadcast' : 'created WhatsApp broadcast queue',
+      requestedMode === 'broadcast_list' ? 'created WhatsApp broadcast queue' : 'sent bulk WhatsApp broadcast',
       `${biz.name} (${scope})`,
       detail
     );
     saveDb(db);
     broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', { reason: 'whatsapp_bulk_created' });
 
-    if (requestedMode === 'cloud_api' && sentCount === 0 && failedCount > 0) {
+    if ((requestedMode === 'cloud_api' || requestedMode === 'web_qr') && sentCount === 0 && failedCount > 0) {
       res.status(422).json({
         ok: false,
         campaign,
         detail,
-        error: Array.from(errorSet)[0] || `WhatsApp Cloud API failed for all ${failedCount} recipient(s).`,
+        error:
+          Array.from(errorSet)[0] ||
+          `WhatsApp sending failed for all ${failedCount} recipient(s).`,
       });
       return;
     }
@@ -7456,14 +7672,17 @@ async function startServer() {
       res.status(404).json({ error: 'Business not found.' });
       return;
     }
-    if (
-      !biz.whatsappSettings?.enabled ||
-      biz.whatsappSettings?.mode !== 'cloud_api' ||
-      !biz.whatsappSettings?.phoneNumberId ||
-      !biz.whatsappSettings?.accessToken
-    ) {
+    const waDeviceLinked = getWhatsappSessionStatus(biz.id).state === 'connected';
+    const waCloudLinked = Boolean(
+      biz.whatsappSettings?.enabled &&
+        biz.whatsappSettings?.mode === 'cloud_api' &&
+        biz.whatsappSettings?.phoneNumberId &&
+        biz.whatsappSettings?.accessToken
+    );
+
+    if (!waDeviceLinked && !waCloudLinked) {
       res.status(400).json({
-        error: `WhatsApp Cloud API is not linked for ${biz.name}. Link Phone Number ID and Access Token in WhatsApp Settings first.`,
+        error: `No WhatsApp sender is linked for ${biz.name}. Connect your WhatsApp (QR / Pairing Code) or Cloud API first.`,
       });
       return;
     }
@@ -7503,29 +7722,38 @@ async function startServer() {
       return;
     }
 
+    req.setTimeout?.(300000);
+    res.setTimeout?.(300000);
+
     let retrySent = 0;
     let retryFailed = 0;
-    const CHUNK_SIZE = 8;
 
-    for (let i = 0; i < toRetry.length; i += CHUNK_SIZE) {
-      const chunk = toRetry.slice(i, i + CHUNK_SIZE);
-      const results = await Promise.all(
-        chunk.map((item) =>
-          sendWhatsappViaCloudApi(
-            biz,
-            normalizeSmsPhoneKey(item.phone) || item.phone,
-            item.renderedMessage,
-            { recipientName: item.name }
-          )
-        )
+    if (waDeviceLinked) {
+      const checkedMap = await checkNumbersOnWhatsapp(
+        biz.id,
+        toRetry.map((item) => normalizeSmsPhoneKey(item.phone) || item.phone)
       );
-      const batchIso = new Date().toISOString();
-      results.forEach((r, idx) => {
-        const entry = chunk[idx];
+      for (let i = 0; i < toRetry.length; i += 1) {
+        const entry = toRetry[i];
+        const digits = normalizeWhatsappDigits(normalizeSmsPhoneKey(entry.phone) || entry.phone);
+        const verified = checkedMap?.get(digits);
+        const r =
+          checkedMap && (!verified || !verified.exists)
+            ? {
+                ok: false,
+                detail: 'Number is not registered on WhatsApp (use Resend via SMS).',
+              }
+            : await sendTextViaLinkedWhatsapp(
+                biz.id,
+                normalizeSmsPhoneKey(entry.phone) || entry.phone,
+                entry.renderedMessage,
+                verified?.jid
+              );
+
         entry.retryCount = (entry.retryCount || 0) + 1;
-        entry.sentAt = batchIso;
+        entry.sentAt = new Date().toISOString();
         entry.detail = r.detail;
-        if (r.messageId) entry.messageId = r.messageId;
+        if ('messageId' in r && r.messageId) entry.messageId = r.messageId;
         if (r.ok) {
           entry.status = 'sent';
           entry.sentVia = 'whatsapp';
@@ -7534,7 +7762,41 @@ async function startServer() {
           entry.status = 'failed';
           retryFailed += 1;
         }
-      });
+        if (i < toRetry.length - 1 && r.ok) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      }
+    } else {
+      const CHUNK_SIZE = 8;
+      for (let i = 0; i < toRetry.length; i += CHUNK_SIZE) {
+        const chunk = toRetry.slice(i, i + CHUNK_SIZE);
+        const results = await Promise.all(
+          chunk.map((item) =>
+            sendWhatsappViaCloudApi(
+              biz,
+              normalizeSmsPhoneKey(item.phone) || item.phone,
+              item.renderedMessage,
+              { recipientName: item.name }
+            )
+          )
+        );
+        const batchIso = new Date().toISOString();
+        results.forEach((r, idx) => {
+          const entry = chunk[idx];
+          entry.retryCount = (entry.retryCount || 0) + 1;
+          entry.sentAt = batchIso;
+          entry.detail = r.detail;
+          if (r.messageId) entry.messageId = r.messageId;
+          if (r.ok) {
+            entry.status = 'sent';
+            entry.sentVia = 'whatsapp';
+            retrySent += 1;
+          } else {
+            entry.status = 'failed';
+            retryFailed += 1;
+          }
+        });
+      }
     }
 
     campaign.sentCount = campaign.recipients.filter((r) => r.status === 'sent').length;
@@ -7555,7 +7817,7 @@ async function startServer() {
     campaign.resentBy = user.fullName;
 
     const skippedAlreadySent = alreadySentEntries.length;
-    const detail = `Resent ${retrySent}/${toRetry.length} unsent via WhatsApp API${skippedAlreadySent > 0 ? ` (${skippedAlreadySent} already delivered skipped)` : ''} · ${campaign.sentCount}/${campaign.totalTargets} total delivered`;
+    const detail = `Resent ${retrySent}/${toRetry.length} unsent via WhatsApp${skippedAlreadySent > 0 ? ` (${skippedAlreadySent} already delivered skipped)` : ''} · ${campaign.sentCount}/${campaign.totalTargets} total delivered`;
     appendAudit(db, user, 'resent unsent bulk WhatsApp messages', `${biz.name} (${campaign.id})`, detail);
     saveDb(db);
     broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', { reason: 'bulk_whatsapp_resent' });
@@ -18362,6 +18624,35 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`G'GAP Multi-System running on http://0.0.0.0:${PORT}`);
+    // Restore any previously paired WhatsApp device sessions cleanly in background
+    setTimeout(() => {
+      const bootDb = getDb();
+      void restoreSavedWhatsappSessions(
+        (bootDb.businesses || []).map((b) => b.id),
+        {
+          onConnected: (bizId, info) => {
+            const liveDb = getDb();
+            const liveBiz = liveDb.businesses.find((b) => b.id === bizId);
+            if (!liveBiz) return;
+            if (liveBiz.whatsappSettings) {
+              liveBiz.whatsappSettings.linkedPhone = info.phone;
+              liveBiz.whatsappSettings.linkedName = info.name;
+              liveBiz.whatsappSettings.lastConnectedAt = new Date().toISOString();
+              saveDb(liveDb);
+            }
+          },
+          onLoggedOut: (bizId) => {
+            const liveDb = getDb();
+            const liveBiz = liveDb.businesses.find((b) => b.id === bizId);
+            if (liveBiz?.whatsappSettings) {
+              liveBiz.whatsappSettings.linkedPhone = undefined;
+              liveBiz.whatsappSettings.linkedName = undefined;
+              saveDb(liveDb);
+            }
+          },
+        }
+      );
+    }, 3_000);
     // Automatic daily debtor SMS reminder scheduler (checks every 60s + 15s after boot)
     setTimeout(() => {
       void runAutomaticDailyDebtorSmsScheduler();

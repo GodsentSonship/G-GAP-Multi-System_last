@@ -1,14 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
   Link2,
   MessageCircle,
   Plus,
+  QrCode,
+  RefreshCw,
   Send,
+  Smartphone,
   Trash2,
+  Unlink,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
@@ -17,7 +22,7 @@ import type {
   BulkSmsAudienceGroup,
   Business,
   BusinessWhatsappSettings,
-  WhatsAppBroadcastGroupLink,
+  WhatsappSessionStatus,
 } from '../types/ggap';
 import { StatusLabel } from './UiPrimitives';
 
@@ -25,18 +30,20 @@ interface WhatsappLinkSettingsCardProps {
   business: Business;
   readOnly?: boolean;
   onSaved?: () => void;
+  onSessionChange?: (session: WhatsappSessionStatus) => void;
 }
 
 export function WhatsappLinkSettingsCard({
   business,
   readOnly = false,
   onSaved,
+  onSessionChange,
 }: WhatsappLinkSettingsCardProps) {
   const { refreshWorkspace, toast } = useApp();
 
   const buildDefaults = (): BusinessWhatsappSettings => ({
     enabled: business.whatsappSettings?.enabled ?? false,
-    mode: business.whatsappSettings?.mode ?? 'cloud_api',
+    mode: business.whatsappSettings?.mode ?? 'web_qr',
     businessPhone: business.whatsappSettings?.businessPhone ?? business.phone ?? '',
     wabaId: business.whatsappSettings?.wabaId ?? '',
     phoneNumberId: business.whatsappSettings?.phoneNumberId ?? '',
@@ -49,6 +56,9 @@ export function WhatsappLinkSettingsCard({
     broadcastLists: business.whatsappSettings?.broadcastLists
       ? [...business.whatsappSettings.broadcastLists]
       : [],
+    linkedPhone: business.whatsappSettings?.linkedPhone,
+    linkedName: business.whatsappSettings?.linkedName,
+    lastConnectedAt: business.whatsappSettings?.lastConnectedAt,
     lastTestedAt: business.whatsappSettings?.lastTestedAt,
     lastTestStatus: business.whatsappSettings?.lastTestStatus,
   });
@@ -57,6 +67,13 @@ export function WhatsappLinkSettingsCard({
   const [tokenInput, setTokenInput] = useState('');
   const [showToken, setShowToken] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const [session, setSession] = useState<WhatsappSessionStatus | null>(null);
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [linkMethod, setLinkMethod] = useState<'qr' | 'code'>('qr');
+  const [pairPhone, setPairPhone] = useState(
+    business.whatsappSettings?.businessPhone || business.phone || ''
+  );
 
   const [newListName, setNewListName] = useState('');
   const [newListGroup, setNewListGroup] = useState<BulkSmsAudienceGroup | 'all'>('customers');
@@ -72,14 +89,62 @@ export function WhatsappLinkSettingsCard({
     detail: string;
     messageId?: string;
   } | null>(null);
+  const [groupBusy, setGroupBusy] = useState(false);
 
   useEffect(() => {
     setForm(buildDefaults());
     setTokenInput('');
-    setTestPhone(business.whatsappSettings?.businessPhone || business.phone || '');
+    const fallbackPhone = business.whatsappSettings?.businessPhone || business.phone || '';
+    setTestPhone(fallbackPhone);
+    setPairPhone(fallbackPhone);
     setTestResult(null);
   }, [business.id, business.whatsappSettings]);
 
+  useEffect(() => {
+    let cancelled = false;
+    async function loadSession() {
+      try {
+        const s = await api.getWhatsappSession(business.id);
+        if (!cancelled) {
+          setSession(s);
+          onSessionChange?.(s);
+        }
+      } catch {
+        // ignore session poll failure on mount
+      }
+    }
+    void loadSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [business.id]);
+
+  useEffect(() => {
+    if (!session || (session.state !== 'qr' && session.state !== 'connecting')) return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      void api
+        .getWhatsappSession(business.id)
+        .then((next) => {
+          if (cancelled) return;
+          setSession(next);
+          onSessionChange?.(next);
+          if (next.state === 'connected') {
+            toast(
+              `WhatsApp connected${next.linkedPhone ? ` (+${next.linkedPhone})` : ''}! 1-click bulk sending is now ready.`
+            );
+            void refreshWorkspace({ silent: true });
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [business.id, session?.state]);
+
+  const isDeviceLinked = session?.state === 'connected';
   const hasToken = Boolean(tokenInput.trim()) || Boolean(form.hasAccessToken);
   const isCloudLinked =
     form.enabled &&
@@ -90,11 +155,99 @@ export function WhatsappLinkSettingsCard({
     Boolean(form.broadcastListName?.trim()) ||
     Boolean(form.linkedBroadcastUrl?.trim()) ||
     (form.broadcastLists?.length || 0) > 0;
-  const isListLinked =
-    form.enabled &&
-    !isCloudLinked &&
-    hasBroadcastLinks;
-  const [groupBusy, setGroupBusy] = useState(false);
+  const isListLinked = form.enabled && !isCloudLinked && !isDeviceLinked && hasBroadcastLinks;
+
+  async function startQrLink(resetAuth = true) {
+    setLinkMethod('qr');
+    setSessionBusy(true);
+    try {
+      const next = await api.connectWhatsappSession(business.id, { resetAuth });
+      setSession(next);
+      onSessionChange?.(next);
+      setForm((prev) => ({ ...prev, enabled: true, mode: 'web_qr' }));
+      if (next.state === 'connected') {
+        toast(`WhatsApp connected (+${next.linkedPhone || 'linked'}).`);
+        await refreshWorkspace({ silent: true });
+      } else if (next.qrCodeDataUrl) {
+        toast('QR code ready — scan it with WhatsApp on your phone.');
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+
+  async function startPairingCodeLink() {
+    const cleanPhone = pairPhone.trim();
+    if (!cleanPhone) {
+      toast('Enter the WhatsApp phone number on your phone first.', 'error');
+      return;
+    }
+    setLinkMethod('code');
+    setSessionBusy(true);
+    try {
+      const next = await api.connectWhatsappSession(business.id, {
+        resetAuth: true,
+        pairPhone: cleanPhone,
+      });
+      setSession(next);
+      onSessionChange?.(next);
+      setForm((prev) => ({ ...prev, enabled: true, mode: 'web_qr' }));
+      if (next.pairingCode) {
+        toast(`Pairing code ${next.pairingCode} generated. Enter it in WhatsApp → Linked Devices.`);
+      } else if (next.state === 'connected') {
+        toast(`WhatsApp connected (+${next.linkedPhone || 'linked'}).`);
+        await refreshWorkspace({ silent: true });
+      } else if (next.lastError) {
+        toast(next.lastError, 'error');
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+
+  async function refreshSessionStatus() {
+    setSessionBusy(true);
+    try {
+      const next = await api.getWhatsappSession(business.id);
+      setSession(next);
+      onSessionChange?.(next);
+      if (next.state === 'connected') {
+        await refreshWorkspace({ silent: true });
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+
+  async function unlinkDevice() {
+    setSessionBusy(true);
+    try {
+      const next = await api.disconnectWhatsappSession(business.id, true);
+      setSession(next);
+      onSessionChange?.(next);
+      await refreshWorkspace({ silent: true });
+      toast('WhatsApp device unlinked.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+
+  async function copyPairingCode(code: string) {
+    try {
+      await navigator.clipboard.writeText(code.replace(/-/g, ''));
+      toast(`Copied pairing code ${code}`);
+    } catch {
+      toast('Could not copy pairing code.', 'error');
+    }
+  }
 
   async function addBroadcastList() {
     const cleanName = newListName.trim();
@@ -117,7 +270,7 @@ export function WhatsappLinkSettingsCard({
       setForm((prev) => ({
         ...prev,
         enabled: true,
-        mode: isCloudLinked ? 'cloud_api' : 'broadcast_list',
+        mode: isDeviceLinked ? 'web_qr' : isCloudLinked ? 'cloud_api' : 'broadcast_list',
         broadcastListName: res.whatsappSettings?.broadcastListName ?? cleanName,
         linkedBroadcastUrl: res.whatsappSettings?.linkedBroadcastUrl ?? (cleanUrl || prev.linkedBroadcastUrl || ''),
         broadcastLists: res.whatsappSettings?.broadcastLists ?? [
@@ -186,6 +339,9 @@ export function WhatsappLinkSettingsCard({
           ? safeExternalUrl(form.linkedBroadcastUrl.trim()) || ''
           : '',
         broadcastLists: form.broadcastLists || [],
+        linkedPhone: session?.linkedPhone || form.linkedPhone,
+        linkedName: session?.linkedName || form.linkedName,
+        lastConnectedAt: session?.lastConnectedAt || form.lastConnectedAt,
       };
       if (tokenInput.trim()) {
         payload.accessToken = tokenInput.trim();
@@ -193,7 +349,7 @@ export function WhatsappLinkSettingsCard({
       await api.updateBusiness(business.id, { whatsappSettings: payload });
       setTokenInput('');
       await refreshWorkspace({ silent: true });
-      toast('WhatsApp link & broadcast settings saved.');
+      toast('WhatsApp link settings saved.');
       onSaved?.();
     } catch (err) {
       toast((err as Error).message, 'error');
@@ -202,7 +358,7 @@ export function WhatsappLinkSettingsCard({
     }
   }
 
-  async function runWhatsappTest() {
+  async function runWhatsappTest(modeOverride?: 'web_qr' | 'cloud_api') {
     if (!testPhone.trim()) {
       toast('Enter a WhatsApp phone number to test.', 'error');
       return;
@@ -210,15 +366,21 @@ export function WhatsappLinkSettingsCard({
     setTestingWa(true);
     setTestResult(null);
     try {
+      const useMode = modeOverride || (form.mode === 'cloud_api' ? 'cloud_api' : 'web_qr');
       const res = await api.testBusinessWhatsapp(business.id, {
         phone: testPhone.trim(),
+        mode: useMode,
         message:
           testMessage.trim() ||
-          `Test WhatsApp message from ${business.name}. Your WhatsApp Cloud API link is working!`,
-        phoneNumberId: form.phoneNumberId?.trim() || undefined,
-        accessToken: tokenInput.trim() || undefined,
-        templateName: form.defaultTemplateName?.trim() || undefined,
-        templateLang: form.defaultTemplateLang?.trim() || undefined,
+          `Test WhatsApp message from ${business.name}. Your WhatsApp 1-click bulk sender is connected!`,
+        ...(useMode === 'cloud_api'
+          ? {
+              phoneNumberId: form.phoneNumberId?.trim() || undefined,
+              accessToken: tokenInput.trim() || undefined,
+              templateName: form.defaultTemplateName?.trim() || undefined,
+              templateLang: form.defaultTemplateLang?.trim() || undefined,
+            }
+          : {}),
       });
       setTestResult({ ok: true, detail: res.detail, messageId: res.messageId });
       toast('Test WhatsApp message delivered!');
@@ -232,6 +394,27 @@ export function WhatsappLinkSettingsCard({
     }
   }
 
+  const statusTone: 'active' | 'pending' | 'inactive' =
+    isDeviceLinked || isCloudLinked || isListLinked
+      ? 'active'
+      : session?.state === 'qr' || session?.state === 'connecting' || form.enabled
+        ? 'pending'
+        : 'inactive';
+
+  const statusLabel = isDeviceLinked
+    ? `Connected (+${session?.linkedPhone || 'WhatsApp'})`
+    : isCloudLinked
+      ? 'Cloud API Linked'
+      : session?.state === 'qr'
+        ? 'Waiting for Scan / Code'
+        : session?.state === 'connecting'
+          ? 'Connecting...'
+          : isListLinked
+            ? 'Group Saved'
+            : form.enabled
+              ? 'Incomplete Setup'
+              : 'Not Linked';
+
   return (
     <form
       onSubmit={save}
@@ -244,45 +427,42 @@ export function WhatsappLinkSettingsCard({
           </span>
           <div>
             <h2 className="text-base sm:text-lg font-semibold">
-              WhatsApp Business &amp; Broadcast Link
+              WhatsApp 1-Click Connection &amp; Broadcast Link
             </h2>
             <p className="text-xs text-muted-foreground">
-              Link WhatsApp Business Cloud API for 1-click bulk sending, or link your WhatsApp Broadcast Lists &amp; Groups.
+              Link your phone&apos;s WhatsApp via QR Code or 8-digit Pairing Code to send bulk WhatsApp messages directly in 1 click.
             </p>
           </div>
         </div>
-        <StatusLabel
-          status={isCloudLinked || isListLinked ? 'active' : form.enabled ? 'pending' : 'inactive'}
-          label={
-            isCloudLinked
-              ? 'Cloud API Linked'
-              : isListLinked
-                ? 'Broadcast Group Linked'
-                : form.enabled
-                  ? 'Incomplete Setup'
-                  : 'Not Linked'
-          }
-        />
+        <StatusLabel status={statusTone} label={statusLabel} />
       </div>
 
-      <label className="flex items-center justify-between rounded-lg border border-border bg-muted/30 p-3.5 cursor-pointer">
-        <div>
-          <div className="text-sm font-semibold">Enable Linked WhatsApp Integration</div>
-          <div className="text-xs text-muted-foreground">
-            Connect {business.name} with WhatsApp for bulk customer messaging in Message Center.
-          </div>
-        </div>
-        <input
-          disabled={readOnly}
-          type="checkbox"
-          checked={form.enabled}
-          onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-          className="size-4 accent-emerald-600"
-        />
-      </label>
-
       {/* Mode Selection */}
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-3">
+        <button
+          type="button"
+          disabled={readOnly}
+          onClick={() => setForm({ ...form, mode: 'web_qr', enabled: true })}
+          className={`flex flex-col items-start gap-1.5 rounded-lg border p-3.5 text-left transition-colors cursor-pointer ${
+            form.mode === 'web_qr'
+              ? 'border-emerald-600 bg-emerald-500/10 ring-1 ring-emerald-500/30'
+              : 'border-border bg-background hover:bg-muted/30'
+          }`}
+        >
+          <div className="flex w-full items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <QrCode className="size-3.5 text-emerald-600 shrink-0" />
+              1. Link WhatsApp Device (Recommended)
+            </span>
+            {form.mode === 'web_qr' && (
+              <CheckCircle2 className="size-4 text-emerald-600 shrink-0" />
+            )}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Scan a QR code or enter an 8-digit pairing code with your own WhatsApp. Sends bulk messages directly in 1 click without Meta API fees.
+          </p>
+        </button>
+
         <button
           type="button"
           disabled={readOnly}
@@ -295,14 +475,14 @@ export function WhatsappLinkSettingsCard({
         >
           <div className="flex w-full items-center justify-between gap-2">
             <span className="text-xs font-semibold text-foreground">
-              1. WhatsApp Business Cloud API (Recommended)
+              2. Meta Cloud API (Optional)
             </span>
             {form.mode === 'cloud_api' && (
               <CheckCircle2 className="size-4 text-emerald-600 shrink-0" />
             )}
           </div>
           <p className="text-[11px] text-muted-foreground">
-            True 1-click bulk sending directly from this app to all selected customers using Meta Cloud API. Tracks Sent vs Unsent automatically.
+            Official Meta Graph API credentials (Phone Number ID + Access Token) for high-volume template broadcasts.
           </p>
         </button>
 
@@ -318,19 +498,285 @@ export function WhatsappLinkSettingsCard({
         >
           <div className="flex w-full items-center justify-between gap-2">
             <span className="text-xs font-semibold text-foreground">
-              2. Linked WhatsApp Broadcast List / Group
+              3. Saved Contact Groups
             </span>
             {form.mode === 'broadcast_list' && (
               <CheckCircle2 className="size-4 text-emerald-600 shrink-0" />
             )}
           </div>
           <p className="text-[11px] text-muted-foreground">
-            Link your phone&apos;s WhatsApp Broadcast List or Group URL. Exports matching customer contacts (.vcf), copies the message, and tracks follow-ups.
+            Save selected customers into reusable groups, export contacts (.vcf), and send manually when offline.
           </p>
         </button>
       </div>
 
-      {form.mode === 'cloud_api' ? (
+      {form.mode === 'web_qr' ? (
+        <div className="space-y-4">
+          {isDeviceLinked ? (
+            <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <span className="grid size-10 place-items-center rounded-full bg-emerald-600 text-white shrink-0">
+                    <CheckCircle2 className="size-5" />
+                  </span>
+                  <div>
+                    <div className="text-sm font-semibold text-emerald-950 dark:text-emerald-100">
+                      WhatsApp Device Connected
+                    </div>
+                    <div className="text-xs text-emerald-800 dark:text-emerald-200 tabular-nums">
+                      Linked Account: <strong>+{session?.linkedPhone || form.linkedPhone}</strong>
+                      {session?.linkedName ? ` (${session.linkedName})` : ''}
+                      {session?.lastConnectedAt ? ` · Connected ${formatDateTime(session.lastConnectedAt)}` : ''}
+                    </div>
+                  </div>
+                </div>
+                {!readOnly && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={sessionBusy}
+                      onClick={() => void refreshSessionStatus()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-600/40 bg-background px-3 text-xs font-medium text-foreground hover:bg-muted/40 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`size-3.5 ${sessionBusy ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sessionBusy}
+                      onClick={() => void unlinkDevice()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-3 text-xs font-semibold text-destructive hover:bg-destructive/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Unlink className="size-3.5" />
+                      Unlink Device
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Live Test */}
+              <div className="rounded-lg border border-border bg-background/90 p-3.5 space-y-2.5">
+                <div className="text-xs font-semibold text-foreground">
+                  Send a Quick Test Message from Your Linked WhatsApp
+                </div>
+                <div className="grid gap-2 sm:grid-cols-[1fr_1.5fr_auto] items-end">
+                  <label className="block space-y-1 text-[11px] font-medium">
+                    <span>Recipient WhatsApp Number</span>
+                    <input
+                      disabled={readOnly}
+                      value={testPhone}
+                      onChange={(e) => setTestPhone(e.target.value)}
+                      placeholder="0556804408"
+                      className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs font-mono"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-[11px] font-medium">
+                    <span>Test Message</span>
+                    <input
+                      disabled={readOnly}
+                      value={testMessage}
+                      onChange={(e) => setTestMessage(e.target.value)}
+                      placeholder={`Test WhatsApp from ${business.name}`}
+                      className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                    />
+                  </label>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      disabled={testingWa}
+                      onClick={() => void runWhatsappTest('web_qr')}
+                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Send className="size-3.5" />
+                      {testingWa ? 'Sending...' : 'Test Send'}
+                    </button>
+                  )}
+                </div>
+                {testResult && (
+                  <div
+                    className={`rounded border p-2.5 text-[11px] ${
+                      testResult.ok
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                        : 'border-destructive/40 bg-destructive/10 text-destructive'
+                    }`}
+                  >
+                    <strong>{testResult.ok ? 'Delivered' : 'Test Failed'}</strong> — {testResult.detail}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-border bg-muted/20 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg border border-border bg-background p-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setLinkMethod('qr')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                      linkMethod === 'qr'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <QrCode className="size-3.5" />
+                    Scan QR Code (Desktop / 2nd Phone)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLinkMethod('code')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium cursor-pointer transition-colors ${
+                      linkMethod === 'code'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <Smartphone className="size-3.5" />
+                    8-Digit Pairing Code (Same Phone)
+                  </button>
+                </div>
+
+                {!readOnly && session?.hasSavedAuth && session.state === 'disconnected' && (
+                  <button
+                    type="button"
+                    disabled={sessionBusy}
+                    onClick={() => void startQrLink(false)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-600/40 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`size-3.5 ${sessionBusy ? 'animate-spin' : ''}`} />
+                    Reconnect Saved Device
+                  </button>
+                )}
+              </div>
+
+              {session?.lastError && (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  {session.lastError}
+                </div>
+              )}
+
+              {linkMethod === 'qr' ? (
+                <div className="grid gap-4 sm:grid-cols-[auto_1fr] items-center">
+                  <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-white p-3 min-w-[220px] min-h-[220px]">
+                    {session?.qrCodeDataUrl ? (
+                      <img
+                        src={session.qrCodeDataUrl}
+                        alt="WhatsApp Link QR Code"
+                        className="size-48 object-contain"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center gap-2 text-center text-slate-600 px-3">
+                        <QrCode className="size-10 text-emerald-600 opacity-80" />
+                        <span className="text-xs font-medium">
+                          {session?.state === 'connecting' || sessionBusy
+                            ? 'Generating QR Code...'
+                            : 'Click "Generate QR Code" to link your WhatsApp'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="space-y-3 text-xs">
+                    <div className="font-semibold text-foreground text-sm">
+                      How to Link with QR Code:
+                    </div>
+                    <ol className="list-decimal pl-4 space-y-1 text-muted-foreground">
+                      <li>Click <strong>Generate QR Code</strong> below.</li>
+                      <li>Open <strong>WhatsApp</strong> on your phone and tap <strong>Menu (⋮) / Settings</strong>.</li>
+                      <li>Tap <strong>Linked Devices → Link a Device</strong>.</li>
+                      <li>Point your phone camera at the QR code on the left.</li>
+                    </ol>
+                    {!readOnly && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={sessionBusy}
+                          onClick={() => void startQrLink(true)}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                        >
+                          <QrCode className="size-3.5" />
+                          {sessionBusy
+                            ? 'Generating...'
+                            : session?.qrCodeDataUrl
+                              ? 'Refresh QR Code'
+                              : 'Generate QR Code'}
+                        </button>
+                        {(session?.state === 'qr' || session?.state === 'connecting') && (
+                          <button
+                            type="button"
+                            disabled={sessionBusy}
+                            onClick={() => void refreshSessionStatus()}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-muted/40 disabled:opacity-50 cursor-pointer"
+                          >
+                            <RefreshCw className={`size-3.5 ${sessionBusy ? 'animate-spin' : ''}`} />
+                            Check Connection
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3 text-xs">
+                  <div className="font-semibold text-foreground text-sm">
+                    Link Without Scanning QR (Best if you are using this app on your phone)
+                  </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label className="block space-y-1 flex-1 min-w-[200px]">
+                      <span className="text-[11px] font-medium text-foreground">
+                        Your WhatsApp Phone Number (e.g. 0551234567 or 233551234567)
+                      </span>
+                      <input
+                        disabled={readOnly}
+                        value={pairPhone}
+                        onChange={(e) => setPairPhone(e.target.value)}
+                        placeholder="0551234567"
+                        className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs font-mono"
+                      />
+                    </label>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        disabled={sessionBusy}
+                        onClick={() => void startPairingCodeLink()}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Smartphone className="size-3.5" />
+                        {sessionBusy ? 'Requesting Code...' : 'Get 8-Digit Code'}
+                      </button>
+                    )}
+                  </div>
+
+                  {session?.pairingCode && (
+                    <div className="rounded-xl border-2 border-emerald-500/40 bg-emerald-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                          Your WhatsApp Pairing Code
+                        </div>
+                        <div className="font-mono text-2xl font-bold tracking-widest text-foreground">
+                          {session.pairingCode}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void copyPairingCode(session.pairingCode!)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-md border border-emerald-600/40 bg-background px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 cursor-pointer"
+                      >
+                        <Copy className="size-3.5" />
+                        Copy Code
+                      </button>
+                    </div>
+                  )}
+
+                  <ol className="list-decimal pl-4 space-y-1 text-muted-foreground">
+                    <li>Enter your WhatsApp phone number above and click <strong>Get 8-Digit Code</strong>.</li>
+                    <li>Open <strong>WhatsApp</strong> on your phone → <strong>Linked Devices → Link a Device</strong>.</li>
+                    <li>Tap <strong>&ldquo;Link with phone number instead&rdquo;</strong> at the bottom and enter the code.</li>
+                  </ol>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : form.mode === 'cloud_api' ? (
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block space-y-1 text-xs">
@@ -428,9 +874,6 @@ export function WhatsappLinkSettingsCard({
               />
             </label>
           </div>
-          <p className="text-[11px] text-muted-foreground">
-            Meta requires an approved template (with 1 body variable <code className="font-mono">{'{{1}}'}</code> for your custom text, or <code className="font-mono">hello_world</code> to test) when messaging customers who have not chatted with your business in the past 24 hours.
-          </p>
 
           {/* Test Cloud API */}
           <div className="rounded-lg border border-border bg-muted/20 p-3.5 space-y-3">
@@ -472,7 +915,7 @@ export function WhatsappLinkSettingsCard({
                 <button
                   type="button"
                   disabled={testingWa}
-                  onClick={() => void runWhatsappTest()}
+                  onClick={() => void runWhatsappTest('cloud_api')}
                   className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-emerald-600/40 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
                 >
                   <Send className="size-3.5" />
@@ -496,18 +939,14 @@ export function WhatsappLinkSettingsCard({
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-[11px] text-amber-900 dark:text-amber-200">
-            Standard WhatsApp mobile/desktop Broadcast Lists cannot be triggered automatically by external websites. Linking your Broadcast List or Group below lets Message Center open your WhatsApp link, copy the broadcast message, and export a <strong>.vcf</strong> contact file for selected customers in one place. For 1-click automatic bulk sending without manual steps, choose <strong>WhatsApp Business Cloud API</strong> above.
-          </div>
-
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block space-y-1 text-xs">
-              <span className="font-medium text-foreground">Default WhatsApp Broadcast Name</span>
+              <span className="font-medium text-foreground">Default WhatsApp Group Name</span>
               <input
                 disabled={readOnly}
                 value={form.broadcastListName || ''}
                 onChange={(e) => setForm({ ...form, broadcastListName: e.target.value })}
-                placeholder="e.g. Valued Customers Broadcast"
+                placeholder="e.g. Valued Customers Group"
                 className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
               />
             </label>
@@ -527,16 +966,16 @@ export function WhatsappLinkSettingsCard({
         </div>
       )}
 
-      {/* Linked Broadcast Lists & Groups Directory (available in both modes) */}
+      {/* Saved Contact Groups Directory */}
       <div className="rounded-lg border border-border bg-muted/20 p-3.5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold flex items-center gap-1.5">
               <Link2 className="size-3.5 text-emerald-600" />
-              Linked WhatsApp Broadcast Lists &amp; Groups ({form.broadcastLists?.length || 0})
+              Saved WhatsApp Contact Groups ({form.broadcastLists?.length || 0})
             </div>
             <div className="text-[11px] text-muted-foreground">
-              Save named WhatsApp Broadcast Lists or Group/Channel links so you can pick them when broadcasting.
+              Save named customer contact groups so you can reload or message them in 1 click.
             </div>
           </div>
         </div>
@@ -546,7 +985,7 @@ export function WhatsappLinkSettingsCard({
             <input
               value={newListName}
               onChange={(e) => setNewListName(e.target.value)}
-              placeholder="Broadcast name (e.g. Weekly Customers)"
+              placeholder="Group name (e.g. Weekly Customers)"
               className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
             />
             <select
@@ -630,7 +1069,7 @@ export function WhatsappLinkSettingsCard({
         )}
       </div>
 
-      {!readOnly && (
+      {!readOnly && form.mode !== 'web_qr' && (
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <button
             type="submit"
@@ -644,3 +1083,4 @@ export function WhatsappLinkSettingsCard({
     </form>
   );
 }
+

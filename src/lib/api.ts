@@ -64,6 +64,7 @@ import type {
   WhatsAppBroadcastGroupLink,
   WhatsAppGroupContact,
   BusinessWhatsappSettings,
+  WhatsappSessionStatus,
 } from '../types/ggap';
 import type { BlacklistMatch } from './blacklist';
 
@@ -614,11 +615,35 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(recipientKeys && recipientKeys.length > 0 ? { recipientKeys } : {}),
     }),
+  getWhatsappSession: (id: string) =>
+    request<WhatsappSessionStatus>(
+      `/api/workspace/businesses/${encodeURIComponent(id)}/whatsapp-session`
+    ),
+  connectWhatsappSession: (
+    id: string,
+    body?: { resetAuth?: boolean; pairPhone?: string }
+  ) =>
+    request<WhatsappSessionStatus>(
+      `/api/workspace/businesses/${encodeURIComponent(id)}/whatsapp-session/connect`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body || {}),
+      }
+    ),
+  disconnectWhatsappSession: (id: string, logout = true) =>
+    request<WhatsappSessionStatus>(
+      `/api/workspace/businesses/${encodeURIComponent(id)}/whatsapp-session/disconnect`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ logout }),
+      }
+    ),
   testBusinessWhatsapp: (
     id: string,
     body: {
       phone: string;
       message?: string;
+      mode?: 'cloud_api' | 'web_qr';
       phoneNumberId?: string;
       accessToken?: string;
       templateName?: string;
@@ -646,7 +671,7 @@ export const api = {
       employeeStatuses?: 'active_only' | 'all';
       recipientKeys?: string[];
       message: string;
-      dispatchMode?: 'cloud_api' | 'broadcast_list';
+      dispatchMode?: 'cloud_api' | 'web_qr' | 'broadcast_list';
       templateName?: string;
       templateLang?: string;
       linkedBroadcastName?: string;

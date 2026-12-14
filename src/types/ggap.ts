@@ -103,10 +103,25 @@ export interface WhatsAppBroadcastGroupLink {
   updatedAt?: string;
 }
 
+export interface WhatsappSessionStatus {
+  businessId: string;
+  state: 'disconnected' | 'connecting' | 'qr' | 'connected' | 'logged_out' | 'error';
+  qrCodeDataUrl?: string | null;
+  pairingCode?: string | null;
+  linkedPhone?: string;
+  linkedName?: string;
+  lastConnectedAt?: string;
+  lastError?: string;
+  hasSavedAuth: boolean;
+}
+
 export interface BusinessWhatsappSettings {
   enabled: boolean;
-  mode: 'cloud_api' | 'broadcast_list';
+  mode: 'cloud_api' | 'web_qr' | 'broadcast_list';
   businessPhone?: string;
+  linkedPhone?: string;
+  linkedName?: string;
+  lastConnectedAt?: string;
   wabaId?: string;
   phoneNumberId?: string;
   accessToken?: string;
@@ -1394,7 +1409,7 @@ export interface BulkSmsCampaign {
   id: string;
   businessId: string;
   channel?: 'sms' | 'whatsapp';
-  dispatchMode?: 'cloud_api' | 'broadcast_list';
+  dispatchMode?: 'cloud_api' | 'web_qr' | 'broadcast_list';
   linkedBroadcastName?: string;
   linkedBroadcastUrl?: string;
   scope: 'active_business' | 'all_businesses';
