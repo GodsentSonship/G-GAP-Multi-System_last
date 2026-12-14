@@ -611,6 +611,27 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(recipientKeys && recipientKeys.length > 0 ? { recipientKeys } : {}),
     }),
+  testBusinessWhatsapp: (
+    id: string,
+    body: {
+      phone: string;
+      message?: string;
+      phoneNumberId?: string;
+      accessToken?: string;
+      templateName?: string;
+      templateLang?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      provider: string;
+      recipient: string;
+      messageId?: string;
+      detail: string;
+    }>(`/api/workspace/businesses/${encodeURIComponent(id)}/test-whatsapp`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   createWhatsappBulkCampaign: (
     id: string,
     body: {
@@ -622,6 +643,11 @@ export const api = {
       employeeStatuses?: 'active_only' | 'all';
       recipientKeys?: string[];
       message: string;
+      dispatchMode?: 'cloud_api' | 'broadcast_list';
+      templateName?: string;
+      templateLang?: string;
+      linkedBroadcastName?: string;
+      linkedBroadcastUrl?: string;
     }
   ) =>
     request<{
@@ -631,6 +657,18 @@ export const api = {
     }>(`/api/workspace/businesses/${encodeURIComponent(id)}/whatsapp-bulk`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  resendFailedWhatsapp: (campaignId: string, recipientKeys?: string[]) =>
+    request<{
+      ok: boolean;
+      campaign: BulkSmsCampaign;
+      retrySent: number;
+      retryFailed: number;
+      skippedAlreadySent?: number;
+      detail: string;
+    }>(`/api/workspace/bulk-sms/${encodeURIComponent(campaignId)}/resend-whatsapp`, {
+      method: 'POST',
+      body: JSON.stringify(recipientKeys && recipientKeys.length > 0 ? { recipientKeys } : {}),
     }),
   markBulkRecipientsWhatsappSent: (campaignId: string, recipientKeys: string[]) =>
     request<{

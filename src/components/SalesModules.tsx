@@ -13,6 +13,7 @@ import {
   ExternalLink,
   FilePenLine,
   FileSpreadsheet,
+  Link2,
   Mail,
   MessageCircle,
   MessageSquare,
@@ -85,6 +86,7 @@ import {
   formatDate,
   formatDateTime,
   formatMoney,
+  safeExternalUrl,
   whatsappUrl,
 } from '../lib/format';
 import {
@@ -114,6 +116,7 @@ import type {
 } from '../types/ggap';
 import { BlacklistInlineWarning, BlacklistedCustomerModal } from './BlacklistedCustomerAlert';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
+import { WhatsappLinkSettingsCard } from './WhatsappLinkSettingsCard';
 
 export function CustomersPage() {
   const { workspace, activeBusiness, isAdmin, refreshWorkspace, toast } = useApp();
@@ -9392,6 +9395,44 @@ const BULK_SMS_TEMPLATES: { label: string; text: string }[] = [
   },
 ];
 
+function downloadWhatsappContactsVcf(
+  filename: string,
+  contacts: { name: string; phone: string; note?: string }[]
+): boolean {
+  const toE164 = (raw: string) => {
+    let digits = raw.replace(/\D/g, '');
+    if (digits.startsWith('0')) digits = `233${digits.slice(1)}`;
+    return digits.length >= 9 ? `+${digits}` : '';
+  };
+  const cards = contacts
+    .map((c) => {
+      const tel = toE164(c.phone);
+      if (!tel) return '';
+      const safeName = String(c.name || 'Customer').replace(/[\r\n;]/g, ' ').trim();
+      const safeNote = String(c.note || '').replace(/[\r\n;]/g, ' ').trim();
+      return [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        `FN:${safeName}`,
+        `TEL;TYPE=CELL:${tel}`,
+        ...(safeNote ? [`NOTE:${safeNote}`] : []),
+        'END:VCARD',
+      ].join('\r\n');
+    })
+    .filter(Boolean);
+  if (cards.length === 0) return false;
+  const blob = new Blob([cards.join('\r\n')], { type: 'text/vcard;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return true;
+}
+
 export function CustomerMessagesPage() {
   const { workspace, user, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const isCeo = user?.role === 'ceo';
@@ -9415,6 +9456,7 @@ export function CustomerMessagesPage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sendingBulk, setSendingBulk] = useState(false);
   const [pendingExpandLatest, setPendingExpandLatest] = useState(false);
+  const [showWaLinkSetup, setShowWaLinkSetup] = useState(false);
 
   useEffect(() => {
     if (!isCeo && tab === 'broadcast') {
@@ -9425,7 +9467,33 @@ export function CustomerMessagesPage() {
   const targetBusiness = activeBusiness || activeBusinesses[0] || workspace?.businesses?.[0];
   const smsCfg = targetBusiness?.smsSettings;
   const smsReady = Boolean(smsCfg?.enabled && smsCfg?.hasApiKey);
+  const waCfg = targetBusiness?.whatsappSettings;
+  const waCloudReady = Boolean(
+    waCfg?.enabled &&
+      waCfg?.mode === 'cloud_api' &&
+      waCfg?.phoneNumberId &&
+      waCfg?.hasAccessToken
+  );
+  const waBroadcastLists = waCfg?.broadcastLists || [];
   const currency = targetBusiness?.currency || 'GHS';
+
+  const [waLinkName, setWaLinkName] = useState(waCfg?.broadcastListName || '');
+  const [waLinkUrl, setWaLinkUrl] = useState(waCfg?.linkedBroadcastUrl || '');
+  const [waTemplateName, setWaTemplateName] = useState(waCfg?.defaultTemplateName || '');
+  const [waTemplateLang, setWaTemplateLang] = useState(waCfg?.defaultTemplateLang || 'en');
+
+  useEffect(() => {
+    setWaLinkName(waCfg?.broadcastListName || waBroadcastLists[0]?.name || '');
+    setWaLinkUrl(waCfg?.linkedBroadcastUrl || waBroadcastLists[0]?.inviteUrl || '');
+    setWaTemplateName(waCfg?.defaultTemplateName || '');
+    setWaTemplateLang(waCfg?.defaultTemplateLang || 'en');
+  }, [
+    targetBusiness?.id,
+    waCfg?.broadcastListName,
+    waCfg?.linkedBroadcastUrl,
+    waCfg?.defaultTemplateName,
+    waCfg?.defaultTemplateLang,
+  ]);
 
   const allowedBizIds = useMemo(() => {
     if (scope === 'all_businesses') {
@@ -9749,6 +9817,11 @@ export function CustomerMessagesPage() {
 
   async function executeWhatsappBulkStart() {
     if (!targetBusiness || !isCeo) return;
+    const cleanUrl = waLinkUrl.trim() ? safeExternalUrl(waLinkUrl.trim()) : null;
+    if (!waCloudReady && waLinkUrl.trim() && !cleanUrl) {
+      toast('Linked WhatsApp Broadcast URL must start with https://', 'error');
+      return;
+    }
     setSendingBulk(true);
     try {
       const hasExclusions = poolAnalysis.validRecipients.some((r) => excludedKeys[r.key]);
@@ -9763,15 +9836,30 @@ export function CustomerMessagesPage() {
           ? poolAnalysis.selectedRecipients.map((r) => r.key)
           : undefined,
         message: trimmedMessage,
+        dispatchMode: waCloudReady ? 'cloud_api' : 'broadcast_list',
+        ...(waCloudReady && waTemplateName.trim() ? { templateName: waTemplateName.trim() } : {}),
+        ...(waCloudReady && waTemplateLang.trim() ? { templateLang: waTemplateLang.trim() } : {}),
+        ...(!waCloudReady && waLinkName.trim() ? { linkedBroadcastName: waLinkName.trim() } : {}),
+        ...(!waCloudReady && cleanUrl ? { linkedBroadcastUrl: cleanUrl } : {}),
       });
+      setConfirmOpen(false);
       setMessage('');
       setExcludedKeys({});
-      setUnsentCampaignId(res.campaign.id);
-      setExpandedCampaignId(res.campaign.id);
-      setCampaignRecipientTab('failed');
+      if (res.campaign?.failedCount > 0) {
+        setUnsentCampaignId(res.campaign.id);
+        setExpandedCampaignId(res.campaign.id);
+        setCampaignRecipientTab('failed');
+      }
       await refreshWorkspace({ silent: true });
-      toast('WhatsApp broadcast queue ready. Click "Send on WhatsApp" next to each customer.');
+      toast(
+        waCloudReady
+          ? res.detail
+          : 'Linked WhatsApp broadcast queue ready. Copy message, export contacts (.vcf), or send to recipients below.'
+      );
     } catch (err) {
+      setConfirmOpen(false);
+      setPendingExpandLatest(true);
+      await refreshWorkspace({ silent: true });
       toast((err as Error).message, 'error');
     } finally {
       setSendingBulk(false);
@@ -10026,6 +10114,23 @@ export function CustomerMessagesPage() {
     }
   }
 
+  async function handleResendWhatsappFailed(campaignId: string, recipientKeys?: string[]) {
+    const busyKey =
+      recipientKeys && recipientKeys.length === 1
+        ? `wa:${campaignId}:${recipientKeys[0]}`
+        : `wa-campaign:${campaignId}`;
+    setResendingKey(busyKey);
+    try {
+      const res = await api.resendFailedWhatsapp(campaignId, recipientKeys);
+      toast(res.detail);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      await refreshWorkspace({ silent: true });
+      setResendingKey(null);
+    }
+  }
+
   async function handleMarkWhatsappSent(campaignId: string, recipientKeys: string[]) {
     if (recipientKeys.length === 0) return;
     const busyKey =
@@ -10039,6 +10144,21 @@ export function CustomerMessagesPage() {
       toast((err as Error).message, 'error');
     } finally {
       setMarkingWhatsappKey(null);
+    }
+  }
+
+  function handleExportVcf(
+    contacts: { name: string; phone: string; note?: string }[],
+    label: string
+  ) {
+    const ok = downloadWhatsappContactsVcf(
+      `whatsapp-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.vcf`,
+      contacts
+    );
+    if (ok) {
+      toast(`Downloaded ${contacts.length} contact(s) (.vcf) — import to sync with your WhatsApp Broadcast List.`);
+    } else {
+      toast('No valid phone numbers available to export.', 'error');
     }
   }
 
@@ -10147,27 +10267,72 @@ export function CustomerMessagesPage() {
 
       {tab === 'broadcast' && isCeo ? (
         <div className="space-y-5">
-          {/* Gateway Readiness Banner */}
+          {/* Gateway / WhatsApp Readiness Banner */}
           {broadcastChannel === 'whatsapp' ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-900 dark:text-emerald-200">
-              <div className="flex items-center gap-2">
-                <MessageCircle className="size-4 shrink-0 text-emerald-600 dark:text-emerald-300" />
-                <span>
-                  <strong>WhatsApp Bulk Mode</strong> — prepares personalized messages for every selected contact so you can send via WhatsApp and track who is still pending. No SMS gateway needed.
-                </span>
+            <div className="space-y-3">
+              <div
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                  waCloudReady
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-100'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <MessageCircle className="size-4 shrink-0 text-emerald-600 dark:text-emerald-300" />
+                  <span>
+                    {waCloudReady ? (
+                      <>
+                        <strong>WhatsApp Business Cloud API Linked</strong> for{' '}
+                        <strong>{targetBusiness?.name}</strong>
+                        {waCfg?.businessPhone ? ` (${waCfg.businessPhone})` : ''}. Clicking{' '}
+                        <strong>Send Bulk WhatsApp</strong> below dispatches directly to all selected customers in bulk.
+                      </>
+                    ) : waBroadcastLists.length > 0 || waCfg?.broadcastListName || waCfg?.linkedBroadcastUrl ? (
+                      <>
+                        <strong>Linked WhatsApp Broadcast:</strong>{' '}
+                        <strong>{waCfg?.broadcastListName || waBroadcastLists[0]?.name}</strong>. Link{' '}
+                        <strong>WhatsApp Business Cloud API</strong> for 1-click automatic sending, or export contacts (.vcf) &amp; manage your linked broadcast below.
+                      </>
+                    ) : (
+                      <>
+                        <strong>WhatsApp Not Linked Yet:</strong> Link your{' '}
+                        <strong>WhatsApp Business Cloud API</strong> for 1-click auto-bulk sending, or link an existing WhatsApp Broadcast List / Group.
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowWaLinkSetup((v) => !v)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    <Link2 className="size-3.5" />
+                    {showWaLinkSetup
+                      ? 'Hide WhatsApp Link Setup'
+                      : waCloudReady
+                        ? 'Manage WhatsApp Link'
+                        : 'Link WhatsApp Account / Broadcast'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate(
+                        targetBusiness ? `/businesses/${targetBusiness.id}/sms` : '/businesses'
+                      )
+                    }
+                    className="font-medium underline hover:opacity-80 cursor-pointer"
+                  >
+                    Business Settings
+                  </button>
+                </div>
               </div>
-              {!smsReady && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    navigate(
-                      targetBusiness ? `/businesses/${targetBusiness.id}/settings` : '/businesses'
-                    )
-                  }
-                  className="font-semibold underline hover:opacity-80 cursor-pointer whitespace-nowrap"
-                >
-                  Configure SMS Gateway
-                </button>
+
+              {showWaLinkSetup && targetBusiness && (
+                <WhatsappLinkSettingsCard
+                  business={targetBusiness}
+                  onSaved={() => setShowWaLinkSetup(false)}
+                />
               )}
             </div>
           ) : !smsReady ? (
@@ -10182,12 +10347,12 @@ export function CustomerMessagesPage() {
                 type="button"
                 onClick={() =>
                   navigate(
-                    targetBusiness ? `/businesses/${targetBusiness.id}/settings` : '/businesses'
+                    targetBusiness ? `/businesses/${targetBusiness.id}/sms` : '/businesses'
                   )
                 }
                 className="font-semibold underline hover:opacity-80 cursor-pointer whitespace-nowrap"
               >
-                Open SMS Settings
+                Open SMS &amp; WhatsApp Settings
               </button>
             </div>
           ) : (
@@ -10204,12 +10369,12 @@ export function CustomerMessagesPage() {
                 type="button"
                 onClick={() =>
                   navigate(
-                    targetBusiness ? `/businesses/${targetBusiness.id}/settings` : '/businesses'
+                    targetBusiness ? `/businesses/${targetBusiness.id}/sms` : '/businesses'
                   )
                 }
                 className="font-medium text-primary hover:underline cursor-pointer"
               >
-                Change SMS Settings
+                Change SMS &amp; WhatsApp Settings
               </button>
             </div>
           )}
@@ -10501,9 +10666,12 @@ export function CustomerMessagesPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
                   {broadcastChannel === 'whatsapp' ? (
                     <>
-                      <span>{trimmedMessage.length}/1500 characters · Personalized WhatsApp queue</span>
                       <span>
-                        Opens individual WhatsApp chats and tracks <strong className="text-foreground">Sent vs Unsent</strong>
+                        {trimmedMessage.length}/1500 characters ·{' '}
+                        {waCloudReady ? 'Auto-bulk via WhatsApp Cloud API' : 'Linked WhatsApp Broadcast Queue'}
+                      </span>
+                      <span>
+                        Tracks <strong className="text-foreground">Sent vs Unsent</strong> per customer
                       </span>
                     </>
                   ) : (
@@ -10520,6 +10688,98 @@ export function CustomerMessagesPage() {
                     </>
                   )}
                 </div>
+
+                {broadcastChannel === 'whatsapp' && (
+                  waCloudReady ? (
+                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2 text-xs">
+                      <div className="font-semibold text-foreground">
+                        WhatsApp Cloud API Dispatch Options
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        <label className="block space-y-1 sm:col-span-2">
+                          <span className="text-[11px] text-muted-foreground">
+                            Approved Template Name (optional — blank sends direct text)
+                          </span>
+                          <input
+                            value={waTemplateName}
+                            onChange={(e) => setWaTemplateName(e.target.value)}
+                            placeholder="e.g. customer_update or blank for 24h direct text"
+                            className="h-8 w-full rounded border border-input bg-background px-2.5 text-xs font-mono"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] text-muted-foreground">Language</span>
+                          <input
+                            value={waTemplateLang}
+                            onChange={(e) => setWaTemplateLang(e.target.value)}
+                            placeholder="en"
+                            className="h-8 w-full rounded border border-input bg-background px-2.5 text-xs font-mono"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-foreground flex items-center gap-1.5">
+                          <Link2 className="size-3.5 text-emerald-600" />
+                          Link to WhatsApp Broadcast List / Group
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowWaLinkSetup(true)}
+                          className="text-[11px] font-semibold text-emerald-600 hover:underline cursor-pointer"
+                        >
+                          Connect WhatsApp Cloud API for 1-click auto-send →
+                        </button>
+                      </div>
+
+                      {waBroadcastLists.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-muted-foreground">Saved links:</span>
+                          {waBroadcastLists.map((bl) => {
+                            const selected = waLinkName === bl.name;
+                            return (
+                              <button
+                                key={bl.id}
+                                type="button"
+                                onClick={() => {
+                                  setWaLinkName(bl.name);
+                                  setWaLinkUrl(bl.inviteUrl || '');
+                                }}
+                                className={`rounded border px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                                  selected
+                                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                                    : 'border-border bg-background text-foreground hover:bg-muted/40'
+                                }`}
+                              >
+                                {bl.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <input
+                          value={waLinkName}
+                          onChange={(e) => setWaLinkName(e.target.value)}
+                          placeholder="WhatsApp Broadcast List name (e.g. Customers List)"
+                          className="h-8 rounded border border-input bg-background px-2.5 text-xs"
+                        />
+                        <input
+                          value={waLinkUrl}
+                          onChange={(e) => setWaLinkUrl(e.target.value)}
+                          placeholder="Optional WhatsApp Group/Channel URL (https://...)"
+                          className="h-8 rounded border border-input bg-background px-2.5 text-xs font-mono"
+                        />
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        Because consumer WhatsApp apps block external apps from auto-posting into phone Broadcast Lists, creating this linked queue lets you export matching customer contacts (<strong>.vcf</strong>), copy the broadcast text to your linked WhatsApp Broadcast, and send to any remaining contacts individually.
+                      </p>
+                    </div>
+                  )
+                )}
 
                 {trimmedMessage && (
                   <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs space-y-1">
@@ -10540,42 +10800,71 @@ export function CustomerMessagesPage() {
                     {poolAnalysis.missingPhone > 0 && ` · ${poolAnalysis.missingPhone} missing phone`}
                     {poolAnalysis.duplicates > 0 && ` · ${poolAnalysis.duplicates} duplicate merged`}
                   </div>
-                  {broadcastChannel === 'whatsapp' ? (
-                    <button
-                      type="button"
-                      disabled={
-                        sendingBulk ||
-                        audiences.length === 0 ||
-                        poolAnalysis.selectedRecipients.length === 0 ||
-                        !trimmedMessage
-                      }
-                      onClick={() => void executeWhatsappBulkStart()}
-                      className="inline-flex h-10 items-center gap-2 rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-                    >
-                      <MessageCircle className="size-3.5" />
-                      {sendingBulk
-                        ? 'Preparing WhatsApp Queue...'
-                        : `Start WhatsApp Broadcast (${poolAnalysis.selectedRecipients.length})`}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={
-                        sendingBulk ||
-                        !smsReady ||
-                        audiences.length === 0 ||
-                        poolAnalysis.selectedRecipients.length === 0 ||
-                        !trimmedMessage
-                      }
-                      onClick={() => setConfirmOpen(true)}
-                      className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                    >
-                      <Send className="size-3.5" />
-                      {sendingBulk
-                        ? 'Sending Bulk SMS...'
-                        : `Send Bulk SMS (${poolAnalysis.selectedRecipients.length})`}
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {broadcastChannel === 'whatsapp' && (
+                      <button
+                        type="button"
+                        disabled={poolAnalysis.selectedRecipients.length === 0}
+                        onClick={() =>
+                          handleExportVcf(
+                            poolAnalysis.selectedRecipients.map((r) => ({
+                              name: r.name,
+                              phone: r.rawPhone,
+                              note: `${targetBusiness?.name || "G'GAP"} · ${r.group}`,
+                            })),
+                            waLinkName || 'selected-customers'
+                          )
+                        }
+                        className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted/40 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Download className="size-3.5" />
+                        Contacts (.vcf)
+                      </button>
+                    )}
+
+                    {broadcastChannel === 'whatsapp' ? (
+                      <button
+                        type="button"
+                        disabled={
+                          sendingBulk ||
+                          audiences.length === 0 ||
+                          poolAnalysis.selectedRecipients.length === 0 ||
+                          !trimmedMessage
+                        }
+                        onClick={() =>
+                          waCloudReady ? setConfirmOpen(true) : void executeWhatsappBulkStart()
+                        }
+                        className="inline-flex h-10 items-center gap-2 rounded-md bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        <MessageCircle className="size-3.5" />
+                        {sendingBulk
+                          ? waCloudReady
+                            ? 'Sending Bulk WhatsApp...'
+                            : 'Linking Broadcast Queue...'
+                          : waCloudReady
+                            ? `Send Bulk WhatsApp (${poolAnalysis.selectedRecipients.length})`
+                            : `Open Linked Broadcast & Queue (${poolAnalysis.selectedRecipients.length})`}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={
+                          sendingBulk ||
+                          !smsReady ||
+                          audiences.length === 0 ||
+                          poolAnalysis.selectedRecipients.length === 0 ||
+                          !trimmedMessage
+                        }
+                        onClick={() => setConfirmOpen(true)}
+                        className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Send className="size-3.5" />
+                        {sendingBulk
+                          ? 'Sending Bulk SMS...'
+                          : `Send Bulk SMS (${poolAnalysis.selectedRecipients.length})`}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -10680,7 +10969,9 @@ export function CustomerMessagesPage() {
                     )}
                     <h2 className="text-sm font-semibold text-foreground">
                       {activeUnsentCampaign.channel === 'whatsapp'
-                        ? `WhatsApp Bulk Queue — ${activeUnsentRecipients.length} Customer(s) Pending`
+                        ? activeUnsentCampaign.dispatchMode === 'cloud_api'
+                          ? `WhatsApp Unsent Messages — ${activeUnsentRecipients.length} Customer(s) Did Not Receive Message`
+                          : `Linked WhatsApp Broadcast Queue${activeUnsentCampaign.linkedBroadcastName ? `: ${activeUnsentCampaign.linkedBroadcastName}` : ''} — ${activeUnsentRecipients.length} Pending`
                         : `Unsent Messages — ${activeUnsentRecipients.length} Customer(s) Did Not Receive Message`}
                     </h2>
                     <span className="rounded border border-border bg-background px-2 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums">
@@ -10690,7 +10981,9 @@ export function CustomerMessagesPage() {
                   </div>
                   <p className="text-[11px] text-muted-foreground">
                     {activeUnsentCampaign.channel === 'whatsapp'
-                      ? 'Click "Send on WhatsApp" next to each customer to open their personalized WhatsApp chat and mark them sent. You can also send via SMS Gateway.'
+                      ? activeUnsentCampaign.dispatchMode === 'cloud_api'
+                        ? 'Resend failed WhatsApp messages via your linked Cloud API, send individually via WhatsApp chat, or fall back to SMS.'
+                        : 'Copy your message to paste into your linked WhatsApp Broadcast List, download contacts (.vcf), or send to each customer below.'
                       : 'Resend failed SMS messages below or follow up via WhatsApp. Delivered customers are skipped automatically.'}
                   </p>
                 </div>
@@ -10706,6 +10999,23 @@ export function CustomerMessagesPage() {
                   >
                     View in Broadcast Log
                   </button>
+                  {waCloudReady && (
+                    <button
+                      type="button"
+                      disabled={Boolean(resendingKey) || Boolean(markingWhatsappKey)}
+                      onClick={() => void handleResendWhatsappFailed(activeUnsentCampaign.id)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw
+                        className={`size-3 ${
+                          resendingKey === `wa-campaign:${activeUnsentCampaign.id}` ? 'animate-spin' : ''
+                        }`}
+                      />
+                      {resendingKey === `wa-campaign:${activeUnsentCampaign.id}`
+                        ? 'Sending via WhatsApp API...'
+                        : `Resend All via WhatsApp API (${activeUnsentRecipients.length})`}
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={Boolean(resendingKey) || Boolean(markingWhatsappKey) || !smsReady}
@@ -10723,6 +11033,68 @@ export function CustomerMessagesPage() {
                   </button>
                 </div>
               </div>
+
+              {activeUnsentCampaign.channel === 'whatsapp' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-4 py-2.5 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-foreground">
+                      Linked Broadcast Tools:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyBroadcastText(activeUnsentCampaign.message, 'broadcast message')
+                      }
+                      className="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2.5 font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                    >
+                      <Copy className="size-3" />
+                      Copy Broadcast Message
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleExportVcf(
+                          activeUnsentRecipients.map((r) => ({
+                            name: r.name,
+                            phone: r.phone,
+                            note: `${targetBusiness?.name || "G'GAP"} · ${r.group}`,
+                          })),
+                          activeUnsentCampaign.linkedBroadcastName || 'unsent-customers'
+                        )
+                      }
+                      className="inline-flex h-7 items-center gap-1 rounded border border-border bg-card px-2.5 font-medium text-foreground hover:bg-muted/40 cursor-pointer"
+                    >
+                      <Download className="size-3" />
+                      Download Unsent Contacts (.vcf)
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {safeExternalUrl(activeUnsentCampaign.linkedBroadcastUrl) ? (
+                      <a
+                        href={safeExternalUrl(activeUnsentCampaign.linkedBroadcastUrl)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-7 items-center gap-1.5 rounded bg-emerald-600 px-3 font-semibold text-white hover:bg-emerald-700"
+                      >
+                        <Link2 className="size-3" />
+                        Open Linked WhatsApp Broadcast
+                        <ExternalLink className="size-2.5 opacity-80" />
+                      </a>
+                    ) : (
+                      <a
+                        href="https://web.whatsapp.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-7 items-center gap-1.5 rounded border border-emerald-600/40 bg-emerald-500/10 px-3 font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                      >
+                        <MessageCircle className="size-3" />
+                        Open WhatsApp Web
+                        <ExternalLink className="size-2.5 opacity-80" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {campaignsWithUnsent.length > 1 && (
                 <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-background/60 px-4 py-2 text-[11px]">
@@ -10761,6 +11133,7 @@ export function CustomerMessagesPage() {
                 {activeUnsentRecipients.map((r) => {
                   const itemKey = `${activeUnsentCampaign.id}:${r.key}`;
                   const isRetryingOne = resendingKey === itemKey;
+                  const isRetryingWaOne = resendingKey === `wa:${itemKey}`;
                   const isMarkingWa = markingWhatsappKey === itemKey;
                   const waHref = whatsappUrl(r.phone, r.renderedMessage);
                   return (
@@ -10779,7 +11152,8 @@ export function CustomerMessagesPage() {
                           </span>
                           <span className="inline-flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">
                             <XCircle className="size-2.5" />
-                            {activeUnsentCampaign.channel === 'whatsapp'
+                            {activeUnsentCampaign.channel === 'whatsapp' &&
+                            activeUnsentCampaign.dispatchMode !== 'cloud_api'
                               ? 'Pending WhatsApp'
                               : `Unsent${r.retryCount ? ` (${r.retryCount}x retried)` : ''}`}
                           </span>
@@ -10808,6 +11182,19 @@ export function CustomerMessagesPage() {
                             <RotateCcw className={`size-3 ${isRetryingOne ? 'animate-spin' : ''}`} />
                             {isRetryingOne ? 'Sending SMS...' : 'Resend SMS'}
                           </button>
+                          {waCloudReady && (
+                            <button
+                              type="button"
+                              disabled={Boolean(resendingKey) || Boolean(markingWhatsappKey)}
+                              onClick={() =>
+                                void handleResendWhatsappFailed(activeUnsentCampaign.id, [r.key])
+                              }
+                              className="inline-flex h-7 items-center gap-1 rounded border border-emerald-600/40 bg-emerald-500/10 px-2.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
+                            >
+                              <RotateCcw className={`size-3 ${isRetryingWaOne ? 'animate-spin' : ''}`} />
+                              {isRetryingWaOne ? 'Sending...' : 'Resend WA API'}
+                            </button>
+                          )}
                           {waHref && (
                             <a
                               href={waHref}
@@ -11189,6 +11576,23 @@ export function CustomerMessagesPage() {
                                                           />
                                                           {isRetryingOne ? 'Sending...' : 'Resend SMS'}
                                                         </button>
+                                                        {waCloudReady && (
+                                                          <button
+                                                            type="button"
+                                                            disabled={Boolean(resendingKey) || Boolean(markingWhatsappKey)}
+                                                            onClick={() =>
+                                                              void handleResendWhatsappFailed(c.id, [r.key])
+                                                            }
+                                                            className="inline-flex h-6 items-center gap-1 rounded border border-emerald-600/40 bg-emerald-500/10 px-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
+                                                          >
+                                                            <RotateCcw
+                                                              className={`size-2.5 ${
+                                                                resendingKey === `wa:${itemKey}` ? 'animate-spin' : ''
+                                                              }`}
+                                                            />
+                                                            {resendingKey === `wa:${itemKey}` ? 'Sending...' : 'Resend WA API'}
+                                                          </button>
+                                                        )}
                                                         {waHref && (
                                                           <a
                                                             href={waHref}
@@ -11242,11 +11646,21 @@ export function CustomerMessagesPage() {
 
           <ConfirmDialog
             open={confirmOpen}
-            title={`Send Bulk SMS to ${poolAnalysis.selectedRecipients.length} recipient(s)?`}
-            message={`Sending via ${targetBusiness?.name} (${smsCfg?.senderId || 'GGAP'}): ${poolAnalysis.selectedByGroup.customers} customer(s)${audiences.includes('customers') && customerPeriod !== 'all' ? ` (${activePeriodMeta?.label})` : ''}, ${poolAnalysis.selectedByGroup.debtors} debtor(s), ${poolAnalysis.selectedByGroup.suppliers} supplier(s), and ${poolAnalysis.selectedByGroup.employees} employee(s). Duplicate phone numbers and contacts missing valid phones are excluded automatically.`}
-            confirmLabel="Send Bulk SMS Now"
+            title={
+              broadcastChannel === 'whatsapp'
+                ? `Send Bulk WhatsApp to ${poolAnalysis.selectedRecipients.length} recipient(s)?`
+                : `Send Bulk SMS to ${poolAnalysis.selectedRecipients.length} recipient(s)?`
+            }
+            message={
+              broadcastChannel === 'whatsapp'
+                ? `Sending via linked WhatsApp Cloud API for ${targetBusiness?.name}${waTemplateName.trim() ? ` (template: ${waTemplateName.trim()})` : ''}: ${poolAnalysis.selectedByGroup.customers} customer(s)${audiences.includes('customers') && customerPeriod !== 'all' ? ` (${activePeriodMeta?.label})` : ''}, ${poolAnalysis.selectedByGroup.debtors} debtor(s), ${poolAnalysis.selectedByGroup.suppliers} supplier(s), and ${poolAnalysis.selectedByGroup.employees} employee(s).`
+                : `Sending via ${targetBusiness?.name} (${smsCfg?.senderId || 'GGAP'}): ${poolAnalysis.selectedByGroup.customers} customer(s)${audiences.includes('customers') && customerPeriod !== 'all' ? ` (${activePeriodMeta?.label})` : ''}, ${poolAnalysis.selectedByGroup.debtors} debtor(s), ${poolAnalysis.selectedByGroup.suppliers} supplier(s), and ${poolAnalysis.selectedByGroup.employees} employee(s). Duplicate phone numbers and contacts missing valid phones are excluded automatically.`
+            }
+            confirmLabel={broadcastChannel === 'whatsapp' ? 'Send Bulk WhatsApp Now' : 'Send Bulk SMS Now'}
             busy={sendingBulk}
-            onConfirm={() => void executeBulkSend()}
+            onConfirm={() =>
+              void (broadcastChannel === 'whatsapp' ? executeWhatsappBulkStart() : executeBulkSend())
+            }
             onCancel={() => !sendingBulk && setConfirmOpen(false)}
           />
         </div>
@@ -11744,7 +12158,7 @@ export function CustomerMessagesPage() {
                               onClick={() =>
                                 navigate(
                                   selectedSmsBiz
-                                    ? `/businesses/${selectedSmsBiz.id}/settings`
+                                    ? `/businesses/${selectedSmsBiz.id}/sms`
                                     : '/businesses'
                                 )
                               }

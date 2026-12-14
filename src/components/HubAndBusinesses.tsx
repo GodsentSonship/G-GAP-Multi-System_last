@@ -46,6 +46,7 @@ import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitive
 import { BankAndMomoPanel } from './BankAndMomoPanel';
 import { ClockTimerSettingsPanel } from './ClockTimerSettingsPanel';
 import { LoansManagementPanel } from './LoansManagementPanel';
+import { WhatsappLinkSettingsCard } from './WhatsappLinkSettingsCard';
 
 const GHANA_REGIONS = [
   'Ahafo',
@@ -1404,7 +1405,7 @@ export function BusinessDetailPage({
                   { id: 'loans' as BusinessTabId, label: `Loans (${loans.length})` },
                   { id: 'production' as BusinessTabId, label: 'Production cost' },
                   { id: 'settings' as BusinessTabId, label: 'Settings' },
-                  { id: 'sms' as BusinessTabId, label: 'SMS settings' },
+                  { id: 'sms' as BusinessTabId, label: 'SMS & WhatsApp' },
                   { id: 'payment' as BusinessTabId, label: 'Payment settings' },
                   { id: 'clock' as BusinessTabId, label: 'Time Clock' },
                 ]
@@ -2248,7 +2249,8 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
   }
 
   return (
-    <form onSubmit={save} className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-5 max-w-3xl">
+    <div className="space-y-6 max-w-3xl">
+    <form onSubmit={save} className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
         <div className="flex items-center gap-2">
           <MessageSquare className="size-5 text-primary" />
@@ -2590,6 +2592,9 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
         </div>
       )}
     </form>
+
+    <WhatsappLinkSettingsCard business={business} readOnly={readOnly} />
+    </div>
   );
 }
 

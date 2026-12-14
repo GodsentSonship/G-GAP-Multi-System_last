@@ -84,6 +84,33 @@ export interface BusinessSmsSettings {
   debtorSmsScheduleUpdatedBy?: string;
 }
 
+export interface WhatsAppBroadcastGroupLink {
+  id: string;
+  name: string;
+  inviteUrl?: string;
+  audienceGroup?: BulkSmsAudienceGroup | 'all';
+  notes?: string;
+  createdAt: string;
+}
+
+export interface BusinessWhatsappSettings {
+  enabled: boolean;
+  mode: 'cloud_api' | 'broadcast_list';
+  businessPhone?: string;
+  wabaId?: string;
+  phoneNumberId?: string;
+  accessToken?: string;
+  hasAccessToken?: boolean;
+  accessTokenMasked?: string;
+  defaultTemplateName?: string;
+  defaultTemplateLang?: string;
+  broadcastListName?: string;
+  linkedBroadcastUrl?: string;
+  broadcastLists?: WhatsAppBroadcastGroupLink[];
+  lastTestedAt?: string;
+  lastTestStatus?: string;
+}
+
 export interface BusinessPaymentSettings {
   acceptCash: boolean;
   acceptMomo: boolean;
@@ -166,6 +193,7 @@ export interface Business {
   productionCostBreakdown: ProductionCostSlice[];
   debtLimit: number;
   smsSettings?: BusinessSmsSettings;
+  whatsappSettings?: BusinessWhatsappSettings;
   paymentSettings?: BusinessPaymentSettings;
   taxSettings?: BusinessTaxSettings;
   clockTimerSettings?: BusinessClockTimerSettings;
@@ -1356,6 +1384,9 @@ export interface BulkSmsCampaign {
   id: string;
   businessId: string;
   channel?: 'sms' | 'whatsapp';
+  dispatchMode?: 'cloud_api' | 'broadcast_list';
+  linkedBroadcastName?: string;
+  linkedBroadcastUrl?: string;
   scope: 'active_business' | 'all_businesses';
   audiences: BulkSmsAudienceGroup[];
   customerPeriod?: BulkSmsCustomerPeriod;
