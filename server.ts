@@ -10071,6 +10071,7 @@ async function startServer() {
     const businessId = String(body.businessId || '').trim();
     if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
 
+    const pricingTier = (body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
     const rawItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
     const normalizedItems: PriceSampleItem[] = [];
     for (const raw of rawItems) {
@@ -10078,7 +10079,10 @@ async function startServer() {
       const unitPrice = Number(raw.unitPrice);
       if (!name || !Number.isFinite(unitPrice) || unitPrice < 0) continue;
       const designerRaw =
-        raw.designerUnitPrice !== undefined && raw.designerUnitPrice !== '' && raw.designerUnitPrice !== null
+        pricingTier === 'designer' &&
+        raw.designerUnitPrice !== undefined &&
+        raw.designerUnitPrice !== '' &&
+        raw.designerUnitPrice !== null
           ? Number(raw.designerUnitPrice)
           : undefined;
       normalizedItems.push({
@@ -10099,8 +10103,6 @@ async function startServer() {
       res.status(400).json({ error: 'Select or add at least one sample item with a valid price.' });
       return;
     }
-
-    const pricingTier = (body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
     const psNewCust = (body.newCustomer || {}) as Record<string, unknown>;
     if (
       !assertNotBlacklisted(

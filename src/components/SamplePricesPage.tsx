@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calculator,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   FileText,
   MessageSquare,
@@ -31,6 +32,7 @@ import { formatDate, formatDateTime, formatMoney, whatsappUrl } from '../lib/for
 import type {
   CatalogCategory,
   CatalogItem,
+  Customer,
   DimensionUnit,
   LargeFormatMaterial,
   PriceSampleItem,
@@ -43,6 +45,348 @@ interface DraftSampleLine extends PriceSampleItem {
   localKey: string;
   isCustom?: boolean;
   designerUnitPrice?: number;
+}
+
+const DESIGNER_ELIGIBLE_CATEGORIES: CatalogCategory[] = ['Large Format Printing', 'Labels'];
+
+function hasDesignerRate(item: CatalogItem): boolean {
+  return (
+    isLargeFormatCategory(item.category) ||
+    (typeof item.designerUnitPrice === 'number' && !Number.isNaN(item.designerUnitPrice)) ||
+    (typeof item.designerPricePerSqft === 'number' && !Number.isNaN(item.designerPricePerSqft))
+  );
+}
+
+function getTierSamplePrice(item: CatalogItem, pricingTier: 'standard' | 'designer'): number {
+  if (pricingTier === 'designer') {
+    const des = item.designerUnitPrice ?? item.designerPricePerSqft;
+    if (typeof des === 'number' && !Number.isNaN(des) && des >= 0) {
+      return des;
+    }
+    return getEffectiveItemPrice(item, 'designer');
+  }
+  return Number(item.unitPrice || 0);
+}
+
+interface CustomerSearchSelectProps {
+  customers: Customer[];
+  value: string;
+  onChange: (nextCustomerId: string, matchedCustomer?: Customer) => void;
+  onCreateWithName?: (prefillName: string) => void;
+}
+
+function CustomerSearchSelect({
+  customers,
+  value,
+  onChange,
+  onCreateWithName,
+}: CustomerSearchSelectProps) {
+  const selectedCustomer = useMemo(
+    () => customers.find((c) => c.id === value),
+    [customers, value]
+  );
+
+  const displayLabel = useMemo(() => {
+    if (value === 'walk-in') return 'Walk-in / Prospective Customer';
+    if (value === 'new-inline') return '+ Enter new customer (auto-save to customer list)';
+    if (selectedCustomer) {
+      return `${selectedCustomer.name}${selectedCustomer.phone ? ` (${selectedCustomer.phone})` : ''}`;
+    }
+    return '';
+  }, [value, selectedCustomer]);
+
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState(displayLabel);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setQuery(displayLabel);
+    }
+  }, [displayLabel, open]);
+
+  useEffect(() => {
+    function handleOutside(e: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const searchTerm = open && query === displayLabel ? '' : query.trim();
+
+  const matchingCustomers = useMemo(() => {
+    const q = searchTerm.toLowerCase();
+    if (!q) return customers.slice(0, 50);
+    const terms = q.split(/\s+/).filter(Boolean);
+    return customers
+      .filter((c) => {
+        const haystack = `${c.name} ${c.phone || ''} ${c.email || ''} ${c.customerType || ''}`.toLowerCase();
+        return terms.every((t) => haystack.includes(t));
+      })
+      .sort((a, b) => {
+        const aName = a.name.toLowerCase();
+        const bName = b.name.toLowerCase();
+        const aScore = aName.startsWith(q) ? 0 : aName.includes(q) ? 1 : 2;
+        const bScore = bName.startsWith(q) ? 0 : bName.includes(q) ? 1 : 2;
+        if (aScore !== bScore) return aScore - bScore;
+        return aName.localeCompare(bName);
+      })
+      .slice(0, 50);
+  }, [customers, searchTerm]);
+
+  type OptionEntry =
+    | { kind: 'special'; id: 'walk-in' | 'new-inline'; label: string; sub: string }
+    | { kind: 'customer'; customer: Customer };
+
+  const options = useMemo<OptionEntry[]>(() => {
+    const list: OptionEntry[] = [];
+    const qLower = searchTerm.toLowerCase();
+    if (!qLower || 'walk-in prospective customer'.includes(qLower)) {
+      list.push({
+        kind: 'special',
+        id: 'walk-in',
+        label: 'Walk-in / Prospective Customer',
+        sub: 'One-off sample price list without saving to directory',
+      });
+    }
+    if (!qLower) {
+      list.push({
+        kind: 'special',
+        id: 'new-inline',
+        label: '+ Enter new customer (auto-save to customer list)',
+        sub: 'Fill customer details below',
+      });
+    }
+    for (const c of matchingCustomers) {
+      list.push({ kind: 'customer', customer: c });
+    }
+    return list;
+  }, [matchingCustomers, searchTerm]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [searchTerm, open]);
+
+  function pickOption(opt: OptionEntry) {
+    if (opt.kind === 'special') {
+      onChange(opt.id);
+      setOpen(false);
+    } else {
+      onChange(opt.customer.id, opt.customer);
+      setOpen(false);
+    }
+  }
+
+  function handleClear() {
+    setQuery('');
+    setOpen(true);
+    setActiveIdx(0);
+    inputRef.current?.focus();
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (!open && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+      setOpen(true);
+      return;
+    }
+    if (!open) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIdx((prev) => (options.length ? (prev + 1) % options.length : 0));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIdx((prev) =>
+        options.length ? (prev - 1 + options.length) % options.length : 0
+      );
+    } else if (e.key === 'Enter') {
+      if (options[activeIdx]) {
+        e.preventDefault();
+        pickOption(options[activeIdx]);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setOpen(false);
+      setQuery(displayLabel);
+    }
+  }
+
+  return (
+    <div ref={containerRef} className="relative w-full">
+      <div className="relative flex items-center">
+        <Search className="pointer-events-none absolute left-3 size-3.5 text-muted-foreground" />
+        <input
+          ref={inputRef}
+          type="text"
+          role="combobox"
+          aria-expanded={open}
+          aria-autocomplete="list"
+          placeholder="Type customer name or phone to search..."
+          value={open ? (query === displayLabel ? '' : query) : query}
+          onFocus={() => {
+            setQuery('');
+            setOpen(true);
+          }}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            if (!open) setOpen(true);
+          }}
+          onKeyDown={handleKeyDown}
+          className="h-10 w-full rounded-md border border-input bg-background pl-9 pr-14 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+        />
+        <div className="absolute right-1.5 flex items-center gap-0.5">
+          {(open ? query : value !== 'walk-in') && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleClear}
+              aria-label="Clear customer search"
+              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (open) {
+                setOpen(false);
+              } else {
+                setQuery('');
+                setOpen(true);
+                inputRef.current?.focus();
+              }
+            }}
+            aria-label="Toggle customer list"
+            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+          >
+            <ChevronDown
+              className={`size-4 transition-transform ${open ? 'rotate-180' : ''}`}
+            />
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div
+          role="listbox"
+          className="absolute left-0 right-0 top-full z-50 mt-1 max-h-72 overflow-y-auto rounded-md border border-border bg-popover text-popover-foreground shadow-lg"
+        >
+          {options.length === 0 ? (
+            <div className="px-3 py-3 text-center text-xs text-muted-foreground space-y-2">
+              <p>No customer matching &ldquo;{searchTerm}&rdquo;.</p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {onCreateWithName && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      const typed = searchTerm;
+                      setOpen(false);
+                      onCreateWithName(typed);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/15 cursor-pointer"
+                  >
+                    <UserPlus className="size-3" />
+                    Create &ldquo;{searchTerm}&rdquo;
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    onChange('walk-in');
+                    setOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs font-medium hover:bg-muted cursor-pointer"
+                >
+                  Use Walk-in
+                </button>
+              </div>
+            </div>
+          ) : (
+            <ul className="py-1">
+              {options.map((opt, idx) => {
+                const isHighlighted = idx === activeIdx;
+                if (opt.kind === 'special') {
+                  const isSelected = value === opt.id;
+                  return (
+                    <li key={opt.id} role="option" aria-selected={isSelected}>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onMouseEnter={() => setActiveIdx(idx)}
+                        onClick={() => pickOption(opt)}
+                        className={`flex w-full items-center justify-between gap-2 border-b border-border/50 px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                          isHighlighted
+                            ? 'bg-primary/10 text-foreground'
+                            : isSelected
+                            ? 'bg-muted/70 text-foreground'
+                            : 'hover:bg-muted/60 text-foreground'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-primary">{opt.label}</div>
+                          <div className="text-[11px] text-muted-foreground">{opt.sub}</div>
+                        </div>
+                        {isSelected && <Check className="size-3.5 shrink-0 text-primary" />}
+                      </button>
+                    </li>
+                  );
+                }
+
+                const c = opt.customer;
+                const isSelected = value === c.id;
+                const isDesignerCust = c.customerType?.toLowerCase() === 'designer';
+                return (
+                  <li key={c.id} role="option" aria-selected={isSelected}>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setActiveIdx(idx)}
+                      onClick={() => pickOption(opt)}
+                      className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                        isHighlighted
+                          ? 'bg-primary/10 text-foreground'
+                          : isSelected
+                          ? 'bg-muted/70 text-foreground'
+                          : 'hover:bg-muted/60 text-foreground'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium truncate">{c.name}</span>
+                          {isDesignerCust && (
+                            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                              Designer
+                            </span>
+                          )}
+                          {c.isBlacklisted && (
+                            <span className="rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">
+                              BLACKLISTED
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground truncate">
+                          {[c.phone, c.email].filter(Boolean).join(' · ') || 'No phone on file'}
+                        </div>
+                      </div>
+                      {isSelected && <Check className="size-3.5 shrink-0 text-primary" />}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function buildSampleShareMessage(
@@ -363,16 +707,33 @@ export function NewSamplePriceListPage() {
     [selectedLines]
   );
 
+  const tierEligibleCatalog = useMemo(() => {
+    if (pricingTier === 'designer') {
+      return catalogItems.filter((i) => hasDesignerRate(i));
+    }
+    return catalogItems;
+  }, [catalogItems, pricingTier]);
+
+  const availableCategories = useMemo(() => {
+    if (pricingTier === 'designer') {
+      const cats = Array.from(
+        new Set(tierEligibleCatalog.map((i) => i.category || 'Others'))
+      );
+      return cats.length > 0 ? cats : DESIGNER_ELIGIBLE_CATEGORIES;
+    }
+    return CATALOG_CATEGORIES;
+  }, [pricingTier, tierEligibleCatalog]);
+
   const filteredCatalog = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
-    return catalogItems
+    return tierEligibleCatalog
       .filter((i) => categoryFilter === 'all' || (i.category || 'Others') === categoryFilter)
       .filter(
         (i) =>
           !q ||
           `${i.name} ${i.code} ${i.category || ''} ${i.unit}`.toLowerCase().includes(q)
       );
-  }, [catalogItems, itemSearch, categoryFilter]);
+  }, [tierEligibleCatalog, itemSearch, categoryFilter]);
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === customerId),
@@ -482,18 +843,40 @@ export function NewSamplePriceListPage() {
 
   function handleTierChange(nextTier: 'standard' | 'designer') {
     setPricingTier(nextTier);
-    setSelectedLines((prev) =>
-      prev.map((line) => {
-        if (!line.itemId) return line;
+    if (nextTier === 'designer' && categoryFilter !== 'all' && !DESIGNER_ELIGIBLE_CATEGORIES.includes(categoryFilter as CatalogCategory)) {
+      setCategoryFilter('all');
+    }
+    let droppedCount = 0;
+    setSelectedLines((prev) => {
+      const nextLines: DraftSampleLine[] = [];
+      for (const line of prev) {
+        if (!line.itemId) {
+          nextLines.push({
+            ...line,
+            ...(nextTier === 'standard' ? { designerUnitPrice: undefined } : {}),
+          });
+          continue;
+        }
         const matched = catalogItems.find((i) => i.id === line.itemId);
-        if (!matched) return line;
-        return {
+        if (!matched) {
+          nextLines.push(line);
+          continue;
+        }
+        if (nextTier === 'designer' && !hasDesignerRate(matched)) {
+          droppedCount += 1;
+          continue;
+        }
+        nextLines.push({
           ...line,
-          unitPrice: getEffectiveItemPrice(matched, nextTier),
-          designerUnitPrice: matched.designerUnitPrice,
-        };
-      })
-    );
+          unitPrice: getTierSamplePrice(matched, nextTier),
+          designerUnitPrice: nextTier === 'designer' ? getTierSamplePrice(matched, 'designer') : undefined,
+        });
+      }
+      return nextLines;
+    });
+    if (droppedCount > 0) {
+      toast(`Removed ${droppedCount} non-designer item${droppedCount === 1 ? '' : 's'} not on the Designer price tier.`);
+    }
   }
 
   function addCatalogItemToSamples(item: CatalogItem) {
@@ -501,6 +884,7 @@ export function NewSamplePriceListPage() {
       if (prev.some((l) => l.itemId === item.id)) {
         return prev.filter((l) => l.itemId !== item.id);
       }
+      const tierPrice = getTierSamplePrice(item, pricingTier);
       const next: DraftSampleLine = {
         localKey: `cat-${item.id}`,
         itemId: item.id,
@@ -508,8 +892,8 @@ export function NewSamplePriceListPage() {
         name: item.name,
         category: item.category || 'Others',
         unit: item.unit || 'piece',
-        unitPrice: getEffectiveItemPrice(item, pricingTier),
-        designerUnitPrice: item.designerUnitPrice,
+        unitPrice: tierPrice,
+        designerUnitPrice: pricingTier === 'designer' ? tierPrice : undefined,
         notes: '',
       };
       return [...prev, next];
@@ -522,6 +906,7 @@ export function NewSamplePriceListPage() {
       const additions: DraftSampleLine[] = [];
       for (const item of filteredCatalog) {
         if (!existingIds.has(item.id)) {
+          const tierPrice = getTierSamplePrice(item, pricingTier);
           additions.push({
             localKey: `cat-${item.id}`,
             itemId: item.id,
@@ -529,8 +914,8 @@ export function NewSamplePriceListPage() {
             name: item.name,
             category: item.category || 'Others',
             unit: item.unit || 'piece',
-            unitPrice: getEffectiveItemPrice(item, pricingTier),
-            designerUnitPrice: item.designerUnitPrice,
+            unitPrice: tierPrice,
+            designerUnitPrice: pricingTier === 'designer' ? tierPrice : undefined,
             notes: '',
           });
         }
@@ -547,8 +932,8 @@ export function NewSamplePriceListPage() {
         itemId: null,
         isCustom: true,
         name: '',
-        category: 'General Printing',
-        unit: 'piece',
+        category: pricingTier === 'designer' ? 'Large Format Printing' : 'General Printing',
+        unit: pricingTier === 'designer' ? 'ft' : 'piece',
         unitPrice: 0,
         notes: '',
       },
@@ -600,7 +985,7 @@ export function NewSamplePriceListPage() {
     e.preventDefault();
     setItemBusy(true);
     try {
-      const sell = Number(itemForm.unitPrice || 0);
+      const isDesignerMode = pricingTier === 'designer';
       const isLF = isLargeFormatCategory(itemForm.category);
       const effectiveMaterial: LargeFormatMaterial = isSavOnlyCategory(itemForm.category)
         ? 'sav'
@@ -610,8 +995,16 @@ export function NewSamplePriceListPage() {
       const hasDims =
         isLF && itemForm.length.trim() !== '' && itemForm.breadth.trim() !== '' && lenNum > 0 && brdNum > 0;
       const rates = isLF ? getBusinessSqftRates(effectiveMaterial, activeBusiness) : undefined;
-      const designerVal =
-        isLF && itemForm.designerUnitPrice.trim() !== '' ? Number(itemForm.designerUnitPrice) : undefined;
+      const designerVal = isDesignerMode
+        ? Number(itemForm.designerUnitPrice || 0)
+        : isLF && itemForm.designerUnitPrice.trim() !== ''
+          ? Number(itemForm.designerUnitPrice)
+          : undefined;
+      const sell = isDesignerMode
+        ? itemForm.unitPrice.trim() !== ''
+          ? Number(itemForm.unitPrice)
+          : designerVal || 0
+        : Number(itemForm.unitPrice || 0);
       const created = await api.createItem({
         businessId: bizId,
         name: itemForm.name,
@@ -620,9 +1013,9 @@ export function NewSamplePriceListPage() {
         kind: itemForm.kind,
         unit: itemForm.unit || (hasDims ? itemForm.dimensionUnit : isLF ? 'sq.ft' : 'piece'),
         unitPrice: sell,
-        ...(isLF
+        ...(isLF || isDesignerMode
           ? {
-              material: effectiveMaterial,
+              ...(isLF ? { material: effectiveMaterial } : {}),
               ...(hasDims ? { length: lenNum, breadth: brdNum, dimensionUnit: itemForm.dimensionUnit } : {}),
               ...(hasDims && rates
                 ? { pricePerSqft: rates.nonDesignerRate, designerPricePerSqft: rates.designerRate }
@@ -635,6 +1028,7 @@ export function NewSamplePriceListPage() {
         status: 'active',
       });
       await refreshWorkspace();
+      const createdTierPrice = getTierSamplePrice(created, pricingTier);
       setSelectedLines((prev) => [
         ...prev,
         {
@@ -644,21 +1038,21 @@ export function NewSamplePriceListPage() {
           name: created.name,
           category: created.category || itemForm.category,
           unit: created.unit || 'piece',
-          unitPrice: getEffectiveItemPrice(created, pricingTier),
-          designerUnitPrice: created.designerUnitPrice,
+          unitPrice: createdTierPrice,
+          designerUnitPrice: pricingTier === 'designer' ? createdTierPrice : undefined,
           notes: '',
         },
       ]);
       setItemForm({
         name: '',
         code: '',
-        category: 'General Printing',
+        category: isDesignerMode ? 'Large Format Printing' : 'General Printing',
         material: 'banner',
         dimensionUnit: 'ft',
         length: '',
         breadth: '',
         kind: 'service',
-        unit: 'piece',
+        unit: isDesignerMode ? 'ft' : 'piece',
         unitPrice: '',
         designerUnitPrice: '',
         taxRate: '0',
@@ -686,10 +1080,12 @@ export function NewSamplePriceListPage() {
         itemId: l.itemId,
         code: l.code,
         name: l.name.trim(),
-        category: l.category || 'Others',
+        category: l.category || (pricingTier === 'designer' ? 'Large Format Printing' : 'Others'),
         unit: (l.unit || 'piece').trim(),
         unitPrice: Math.max(0, Number(l.unitPrice || 0)),
-        designerUnitPrice: l.designerUnitPrice,
+        ...(pricingTier === 'designer'
+          ? { designerUnitPrice: Math.max(0, Number(l.designerUnitPrice ?? l.unitPrice ?? 0)) }
+          : {}),
         notes: l.notes?.trim() || undefined,
       }))
       .filter((l) => l.name.length > 0);
@@ -849,30 +1245,29 @@ export function NewSamplePriceListPage() {
                 + New customer
               </button>
             </div>
-            <select
+            <CustomerSearchSelect
+              customers={customers}
               value={customerId}
-              onChange={(e) => {
-                const next = e.target.value;
+              onChange={(next, matchedCustomer) => {
                 setCustomerId(next);
-                if (next !== 'new-inline' && next !== 'walk-in') {
-                  const found = customers.find((c) => c.id === next);
-                  if (found?.customerType?.toLowerCase() === 'designer') {
-                    handleTierChange('designer');
+                if (next !== 'new-inline' && next !== 'walk-in' && matchedCustomer) {
+                  setCustomerPhone(matchedCustomer.phone || '');
+                  const nextTier =
+                    matchedCustomer.customerType?.toLowerCase() === 'designer'
+                      ? 'designer'
+                      : 'standard';
+                  if (nextTier !== pricingTier) {
+                    handleTierChange(nextTier);
                   }
+                } else if (next === 'walk-in') {
+                  setCustomerPhone('');
                 }
               }}
-              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-            >
-              <option value="walk-in">Walk-in / Prospective Customer</option>
-              <option value="new-inline">+ Enter new customer (auto-save to customer list)</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                  {c.phone ? ` (${c.phone})` : ''}
-                  {c.isBlacklisted ? ' [BLACKLISTED]' : ''}
-                </option>
-              ))}
-            </select>
+              onCreateWithName={(prefillName) => {
+                setCustForm((prev) => ({ ...prev, name: prefillName }));
+                setCustModalOpen(true);
+              }}
+            />
           </div>
 
           <div className="space-y-1.5">
@@ -998,12 +1393,26 @@ export function NewSamplePriceListPage() {
             <div>
               <h2 className="text-sm font-semibold">1. Select from Price List</h2>
               <p className="text-xs text-muted-foreground">
-                Tap items to include or create a new price list item.
+                {pricingTier === 'designer'
+                  ? 'Showing Designer sample prices only.'
+                  : 'Showing Non-Designer sample prices only.'}
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setItemModalOpen(true)}
+              onClick={() => {
+                const isDes = pricingTier === 'designer';
+                setItemForm((prev) => ({
+                  ...prev,
+                  name: '',
+                  code: '',
+                  category: isDes ? 'Large Format Printing' : 'General Printing',
+                  unit: isDes ? 'ft' : 'piece',
+                  unitPrice: '',
+                  designerUnitPrice: '',
+                }));
+                setItemModalOpen(true);
+              }}
               className="inline-flex items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-primary/15 cursor-pointer"
             >
               <Plus className="size-3.5" />
@@ -1027,8 +1436,10 @@ export function NewSamplePriceListPage() {
               onChange={(e) => setCategoryFilter(e.target.value)}
               className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
             >
-              <option value="all">All categories</option>
-              {CATALOG_CATEGORIES.map((cat) => (
+              <option value="all">
+                {pricingTier === 'designer' ? 'All Designer categories' : 'All categories'}
+              </option>
+              {availableCategories.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}
                 </option>
@@ -1037,7 +1448,10 @@ export function NewSamplePriceListPage() {
           </div>
 
           <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>{filteredCatalog.length} catalogue item(s)</span>
+            <span>
+              {filteredCatalog.length}{' '}
+              {pricingTier === 'designer' ? 'designer' : 'non-designer'} item(s)
+            </span>
             {filteredCatalog.length > 0 && (
               <button
                 type="button"
@@ -1052,12 +1466,13 @@ export function NewSamplePriceListPage() {
           <div className="max-h-[460px] overflow-y-auto divide-y divide-border/60 rounded-lg border border-border">
             {filteredCatalog.length === 0 ? (
               <div className="p-6 text-center text-xs text-muted-foreground">
-                No matching catalogue items. Click <strong>New Price Item</strong> above to create one.
+                No matching {pricingTier === 'designer' ? 'designer ' : ''}catalogue items. Click{' '}
+                <strong>New Price Item</strong> above to create one.
               </div>
             ) : (
               filteredCatalog.map((item) => {
                 const picked = selectedCatalogIds.has(item.id);
-                const effectivePrice = getEffectiveItemPrice(item, pricingTier);
+                const effectivePrice = getTierSamplePrice(item, pricingTier);
                 return (
                   <button
                     key={item.id}
@@ -1091,11 +1506,13 @@ export function NewSamplePriceListPage() {
                       <div className="text-xs font-semibold tabular-nums text-foreground">
                         {formatMoney(effectivePrice, currency)}
                       </div>
-                      {pricingTier === 'designer' &&
-                        item.designerUnitPrice !== undefined &&
-                        item.designerUnitPrice !== item.unitPrice && (
-                          <div className="text-[10px] text-primary">Designer rate</div>
-                        )}
+                      <div
+                        className={`text-[10px] ${
+                          pricingTier === 'designer' ? 'text-primary' : 'text-muted-foreground'
+                        }`}
+                      >
+                        {pricingTier === 'designer' ? 'Designer rate' : 'Non-designer'}
+                      </div>
                     </div>
                   </button>
                 );
@@ -1112,7 +1529,9 @@ export function NewSamplePriceListPage() {
                 2. Selected Sample Prices ({selectedLines.length})
               </h2>
               <p className="text-xs text-muted-foreground">
-                Adjust sample prices, units, or add custom lines before sending.
+                {pricingTier === 'designer'
+                  ? 'Designer rates only — adjust prices or add custom designer items before sending.'
+                  : 'Non-Designer rates only — adjust prices or add custom standard items before sending.'}
               </p>
             </div>
             <button
@@ -1140,8 +1559,10 @@ export function NewSamplePriceListPage() {
                   <tr>
                     <th className="px-3 py-2.5 text-left font-medium">Item / Service</th>
                     <th className="px-2 py-2.5 text-left font-medium w-24">Unit</th>
-                    <th className="px-2 py-2.5 text-right font-medium w-28">
-                      Sample Price ({currency})
+                    <th className="px-2 py-2.5 text-right font-medium w-32">
+                      {pricingTier === 'designer'
+                        ? `Designer Price (${currency})`
+                        : `Non-Designer (${currency})`}
                     </th>
                     <th className="px-2 py-2.5 text-left font-medium">Optional Note</th>
                     <th className="px-2 py-2.5 w-9" />
@@ -1171,7 +1592,7 @@ export function NewSamplePriceListPage() {
                               className="h-8 w-full rounded border border-input bg-background px-2 text-xs"
                             />
                             <select
-                              value={line.category || 'General Printing'}
+                              value={line.category || (pricingTier === 'designer' ? 'Large Format Printing' : 'General Printing')}
                               onChange={(e) =>
                                 updateSelectedLine(line.localKey, {
                                   category: e.target.value,
@@ -1179,7 +1600,10 @@ export function NewSamplePriceListPage() {
                               }
                               className="h-7 w-full rounded border border-input bg-background px-1.5 text-[11px]"
                             >
-                              {CATALOG_CATEGORIES.map((c) => (
+                              {(pricingTier === 'designer'
+                                ? DESIGNER_ELIGIBLE_CATEGORIES
+                                : CATALOG_CATEGORIES
+                              ).map((c) => (
                                 <option key={c} value={c}>
                                   {c}
                                 </option>
@@ -1444,7 +1868,10 @@ export function NewSamplePriceListPage() {
                 }}
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               >
-                {CATALOG_CATEGORIES.map((cat) => (
+                {(pricingTier === 'designer'
+                  ? DESIGNER_ELIGIBLE_CATEGORIES
+                  : CATALOG_CATEGORIES
+                ).map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
                   </option>
@@ -1536,23 +1963,26 @@ export function NewSamplePriceListPage() {
                     />
                   </div>
                   {quickItemLfCalc && (
-                    <div className="rounded border border-primary/20 bg-background px-2.5 py-2 grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+                    <div className="rounded border border-primary/20 bg-background px-2.5 py-2 grid grid-cols-2 gap-2 text-[11px] tabular-nums">
                       <div>
                         <div className="text-muted-foreground">Area</div>
                         <div className="font-semibold">{quickItemLfCalc.areaSqft} sq.ft</div>
                       </div>
-                      <div>
-                        <div className="text-muted-foreground">Non-Designer</div>
-                        <div className="font-semibold">
-                          {formatMoney(quickItemLfCalc.nonDesignerPrice, currency)}
+                      {pricingTier === 'designer' ? (
+                        <div>
+                          <div className="text-muted-foreground">Designer Price</div>
+                          <div className="font-semibold text-primary">
+                            {formatMoney(quickItemLfCalc.designerPrice, currency)}
+                          </div>
                         </div>
-                      </div>
-                      <div>
-                        <div className="text-muted-foreground">Designer</div>
-                        <div className="font-semibold text-primary">
-                          {formatMoney(quickItemLfCalc.designerPrice, currency)}
+                      ) : (
+                        <div>
+                          <div className="text-muted-foreground">Non-Designer Price</div>
+                          <div className="font-semibold">
+                            {formatMoney(quickItemLfCalc.nonDesignerPrice, currency)}
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1578,26 +2008,13 @@ export function NewSamplePriceListPage() {
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <input
-                  required
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  placeholder={
-                    quickItemIsLF
-                      ? `Non-Designer (${currency})*`
-                      : `Selling price (${currency})*`
-                  }
-                  value={itemForm.unitPrice}
-                  onChange={(e) => setItemForm({ ...itemForm, unitPrice: e.target.value })}
-                  className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
-                />
-                {quickItemIsLF ? (
+                {pricingTier === 'designer' ? (
                   <input
+                    required
                     type="number"
                     step="0.01"
                     min="0"
-                    placeholder={`Designer (${currency})`}
+                    placeholder={`Designer price (${currency})*`}
                     value={itemForm.designerUnitPrice}
                     onChange={(e) =>
                       setItemForm({ ...itemForm, designerUnitPrice: e.target.value })
@@ -1606,15 +2023,25 @@ export function NewSamplePriceListPage() {
                   />
                 ) : (
                   <input
+                    required
                     type="number"
-                    step="0.1"
+                    step="0.01"
                     min="0"
-                    placeholder="Default Tax %"
-                    value={itemForm.taxRate}
-                    onChange={(e) => setItemForm({ ...itemForm, taxRate: e.target.value })}
+                    placeholder={`Non-Designer price (${currency})*`}
+                    value={itemForm.unitPrice}
+                    onChange={(e) => setItemForm({ ...itemForm, unitPrice: e.target.value })}
                     className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
                   />
                 )}
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  placeholder="Default Tax %"
+                  value={itemForm.taxRate}
+                  onChange={(e) => setItemForm({ ...itemForm, taxRate: e.target.value })}
+                  className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+                />
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -1853,7 +2280,7 @@ export function SamplePriceDetailPage({ sampleId }: { sampleId: string }) {
             <div className="font-mono text-base font-bold text-primary">{ps.sampleNumber}</div>
             <div className="text-xs text-muted-foreground">Date: {formatDate(ps.createdAt)}</div>
             <div className="text-xs text-muted-foreground">
-              Tier: {ps.pricingTier === 'designer' ? 'Designer Rate' : 'Standard Rate'}
+              Tier: {ps.pricingTier === 'designer' ? 'Designer Rate' : 'Non-Designer (Standard)'}
             </div>
           </div>
         </div>
@@ -1880,7 +2307,9 @@ export function SamplePriceDetailPage({ sampleId }: { sampleId: string }) {
                 <th className="py-2 text-left font-medium">Item / Service</th>
                 <th className="py-2 text-left font-medium">Category</th>
                 <th className="py-2 text-left font-medium">Unit</th>
-                <th className="py-2 text-right font-medium">Sample Price</th>
+                <th className="py-2 text-right font-medium">
+                  {ps.pricingTier === 'designer' ? 'Designer Price' : 'Non-Designer Price'}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">

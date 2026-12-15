@@ -2094,7 +2094,7 @@ export function PublicPriceSamplePage({ sampleId }: { sampleId: string }) {
                     Date: {formatDate(sample.createdAt)}
                   </div>
                   <div className="text-xs text-muted-foreground">
-                    {sample.pricingTier === 'designer' ? 'Designer Rate' : 'Standard Rate'}
+                    {sample.pricingTier === 'designer' ? 'Designer Rate' : 'Non-Designer (Standard)'}
                   </div>
                 </div>
               </div>
@@ -2122,7 +2122,9 @@ export function PublicPriceSamplePage({ sampleId }: { sampleId: string }) {
                       <th className="py-2 text-left font-medium">Item / Service</th>
                       <th className="py-2 text-left font-medium">Category</th>
                       <th className="py-2 text-left font-medium">Unit</th>
-                      <th className="py-2 text-right font-medium">Sample Price</th>
+                      <th className="py-2 text-right font-medium">
+                        {sample.pricingTier === 'designer' ? 'Designer Price' : 'Non-Designer Price'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/60">
