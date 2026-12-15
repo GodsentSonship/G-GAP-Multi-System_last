@@ -29,6 +29,12 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
+import {
+  getDisplayCatalogCategory,
+  getLargeFormatSubCategory,
+  getLargeFormatSubCategoryLabel,
+  isLargeFormatCategory,
+} from '../lib/catalog';
 import { downloadOfficialReceiptPdf } from '../lib/receiptPdf';
 import { INDUSTRY_LABELS, formatDate, formatMoney } from '../lib/format';
 import type {
@@ -2140,7 +2146,14 @@ export function PublicPriceSamplePage({ sampleId }: { sampleId: string }) {
                           )}
                         </td>
                         <td className="py-2.5 text-xs text-muted-foreground">
-                          {it.category || '—'}
+                          {(() => {
+                            const sub = getLargeFormatSubCategory(it);
+                            const subLbl = getLargeFormatSubCategoryLabel(sub);
+                            if (isLargeFormatCategory(it.category) && subLbl) {
+                              return `${getDisplayCatalogCategory(it.category)} · ${subLbl}`;
+                            }
+                            return it.category || '—';
+                          })()}
                         </td>
                         <td className="py-2.5 text-xs text-muted-foreground">{it.unit}</td>
                         <td className="py-2.5 text-right font-semibold tabular-nums">

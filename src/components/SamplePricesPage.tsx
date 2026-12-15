@@ -19,13 +19,19 @@ import { useApp } from '../context/AppContext';
 import { api, extractBlacklistAlert } from '../lib/api';
 import { findBlacklistedCustomerMatch, type BlacklistMatch } from '../lib/blacklist';
 import {
-  CATALOG_CATEGORIES,
+  LARGE_FORMAT_CATEGORY,
+  LARGE_FORMAT_SUBCATEGORIES,
+  UI_CATALOG_CATEGORIES,
   calculateLargeFormatPricing,
   getBusinessSqftRates,
+  getDisplayCatalogCategory,
   getEffectiveItemPrice,
-  isLabelsCategory,
+  getLargeFormatSubCategory,
+  getLargeFormatSubCategoryLabel,
   isLargeFormatCategory,
-  isSavOnlyCategory,
+  matchesCategoryAndSubCategory,
+  normalizeLargeFormatSubCategory,
+  subCategoryToMaterial,
 } from '../lib/catalog';
 import { formatDate, formatDateTime, formatMoney, whatsappUrl } from '../lib/format';
 import type {
@@ -33,6 +39,8 @@ import type {
   CatalogItem,
   DimensionUnit,
   LargeFormatMaterial,
+  LargeFormatSubCategory,
+  PriceSampleAddons,
   PriceSampleItem,
   PriceSampleList,
 } from '../types/ggap';
@@ -46,12 +54,59 @@ interface DraftSampleLine extends PriceSampleItem {
   designerUnitPrice?: number;
 }
 
-const DESIGNER_ELIGIBLE_CATEGORIES: CatalogCategory[] = ['Large Format Printing', 'Labels'];
-const NON_DESIGNER_SAMPLE_MARKUP = 20;
+interface AddonInputsState {
+  labels: string;
+  banner: string;
+  sav: string;
+  other: string;
+}
+
+const DESIGNER_ELIGIBLE_CATEGORIES: CatalogCategory[] = ['Large Format Printing'];
+const DEFAULT_NON_DESIGNER_ADDONS: AddonInputsState = {
+  labels: '20',
+  banner: '20',
+  sav: '20',
+  other: '20',
+};
+const DEFAULT_DESIGNER_ADDONS: AddonInputsState = {
+  labels: '0',
+  banner: '0',
+  sav: '0',
+  other: '0',
+};
 const NON_DESIGNER_PRINTING_NOTE =
   "Prices listed are for printing only. A designer's fee will be charged and added to the price list to make up the full bill.";
 const DESIGNER_DEFAULT_NOTE =
   'Prices above are sample designer estimates. Contact us to confirm final artwork, dimensions, or bulk discounts.';
+
+function parseAddonAmount(raw: string | number | undefined): number {
+  const num = Number(raw ?? 0);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.round(num * 100) / 100;
+}
+
+function toNumericAddons(addons: AddonInputsState): PriceSampleAddons {
+  return {
+    labels: parseAddonAmount(addons.labels),
+    banner: parseAddonAmount(addons.banner),
+    sav: parseAddonAmount(addons.sav),
+    other: parseAddonAmount(addons.other),
+  };
+}
+
+function getCategoryAddon(
+  category: string | undefined,
+  subCategory: LargeFormatSubCategory | string | undefined | null,
+  addons: AddonInputsState,
+  material?: string | null,
+  name?: string | null
+): number {
+  if (isLargeFormatCategory(category)) {
+    const resolved = normalizeLargeFormatSubCategory(subCategory, category, material, name);
+    return parseAddonAmount(addons[resolved]);
+  }
+  return parseAddonAmount(addons.other);
+}
 
 function hasDesignerRate(item: CatalogItem): boolean {
   return (
@@ -61,7 +116,7 @@ function hasDesignerRate(item: CatalogItem): boolean {
   );
 }
 
-function getTierSamplePrice(item: CatalogItem, pricingTier: 'standard' | 'designer'): number {
+function getBaseSamplePrice(item: CatalogItem, pricingTier: 'standard' | 'designer'): number {
   if (pricingTier === 'designer') {
     const des = item.designerUnitPrice ?? item.designerPricePerSqft;
     if (typeof des === 'number' && !Number.isNaN(des) && des >= 0) {
@@ -69,7 +124,17 @@ function getTierSamplePrice(item: CatalogItem, pricingTier: 'standard' | 'design
     }
     return getEffectiveItemPrice(item, 'designer');
   }
-  return Math.round((Number(item.unitPrice || 0) + NON_DESIGNER_SAMPLE_MARKUP) * 100) / 100;
+  return Number(item.unitPrice || 0);
+}
+
+function getTierSamplePrice(
+  item: CatalogItem,
+  pricingTier: 'standard' | 'designer',
+  addons: AddonInputsState
+): number {
+  const base = getBaseSamplePrice(item, pricingTier);
+  const addon = getCategoryAddon(item.category, item.subCategory, addons, item.material, item.name);
+  return Math.round((base + addon) * 100) / 100;
 }
 
 function buildSampleShareMessage(
@@ -358,6 +423,10 @@ export function NewSamplePriceListPage() {
   // Catalogue search & filter
   const [itemSearch, setItemSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [subCategoryFilter, setSubCategoryFilter] = useState<'all' | LargeFormatSubCategory>('all');
+  const [subCategoryAddons, setSubCategoryAddons] = useState<AddonInputsState>({
+    ...DEFAULT_NON_DESIGNER_ADDONS,
+  });
 
   // Selected & custom sample price lines
   const [selectedLines, setSelectedLines] = useState<DraftSampleLine[]>([]);
@@ -391,6 +460,7 @@ export function NewSamplePriceListPage() {
     name: '',
     code: '',
     category: 'General Printing' as CatalogCategory,
+    subCategory: 'banner' as LargeFormatSubCategory,
     material: 'banner' as LargeFormatMaterial,
     dimensionUnit: 'ft' as DimensionUnit,
     length: '',
@@ -420,23 +490,25 @@ export function NewSamplePriceListPage() {
   const availableCategories = useMemo(() => {
     if (pricingTier === 'designer') {
       const cats = Array.from(
-        new Set(tierEligibleCatalog.map((i) => i.category || 'Others'))
+        new Set(tierEligibleCatalog.map((i) => getDisplayCatalogCategory(i.category)))
       );
       return cats.length > 0 ? cats : DESIGNER_ELIGIBLE_CATEGORIES;
     }
-    return CATALOG_CATEGORIES;
+    return UI_CATALOG_CATEGORIES;
   }, [pricingTier, tierEligibleCatalog]);
 
   const filteredCatalog = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
     return tierEligibleCatalog
-      .filter((i) => categoryFilter === 'all' || (i.category || 'Others') === categoryFilter)
-      .filter(
-        (i) =>
-          !q ||
-          `${i.name} ${i.code} ${i.category || ''} ${i.unit}`.toLowerCase().includes(q)
-      );
-  }, [tierEligibleCatalog, itemSearch, categoryFilter]);
+      .filter((i) => matchesCategoryAndSubCategory(i, categoryFilter, subCategoryFilter))
+      .filter((i) => {
+        if (!q) return true;
+        const subLabel = getLargeFormatSubCategoryLabel(getLargeFormatSubCategory(i));
+        return `${i.name} ${i.code} ${i.category || ''} ${subLabel} ${i.unit}`
+          .toLowerCase()
+          .includes(q);
+      });
+  }, [tierEligibleCatalog, itemSearch, categoryFilter, subCategoryFilter]);
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === customerId),
@@ -495,9 +567,9 @@ export function NewSamplePriceListPage() {
   }, [customerId, selectedCustomer, newCustInline.phone]);
 
   function applyQuickItemCalc(next: typeof itemForm): typeof itemForm {
-    const enforcedMat: LargeFormatMaterial = isSavOnlyCategory(next.category) ? 'sav' : next.material;
+    if (!isLargeFormatCategory(next.category)) return next;
+    const enforcedMat: LargeFormatMaterial = subCategoryToMaterial(next.subCategory);
     const normalized = enforcedMat === next.material ? next : { ...next, material: enforcedMat };
-    if (!isLargeFormatCategory(normalized.category)) return normalized;
     const L = Number(normalized.length);
     const B = Number(normalized.breadth);
     if (normalized.length.trim() !== '' && normalized.breadth.trim() !== '' && L > 0 && B > 0) {
@@ -520,7 +592,6 @@ export function NewSamplePriceListPage() {
   }
 
   const quickItemIsLF = isLargeFormatCategory(itemForm.category);
-  const quickItemIsLabels = isLabelsCategory(itemForm.category);
   const quickItemLfCalc = useMemo(() => {
     if (!quickItemIsLF) return null;
     const L = Number(itemForm.length);
@@ -531,21 +602,74 @@ export function NewSamplePriceListPage() {
       length: L,
       breadth: B,
       unit: itemForm.dimensionUnit,
-      material: isSavOnlyCategory(itemForm.category) ? 'sav' : itemForm.material,
+      material: subCategoryToMaterial(itemForm.subCategory),
       business: activeBusiness,
     });
   }, [
     quickItemIsLF,
-    itemForm.category,
     itemForm.length,
     itemForm.breadth,
     itemForm.dimensionUnit,
-    itemForm.material,
+    itemForm.subCategory,
     activeBusiness,
   ]);
 
+  function recalculateLinesWithAddons(
+    nextAddons: AddonInputsState,
+    tier: 'standard' | 'designer' = pricingTier
+  ) {
+    setSelectedLines((prev) =>
+      prev.map((line) => {
+        if (line.itemId) {
+          const matched = catalogItems.find((i) => i.id === line.itemId);
+          if (!matched) return line;
+          const nextPrice = getTierSamplePrice(matched, tier, nextAddons);
+          return {
+            ...line,
+            baseUnitPrice: getBaseSamplePrice(matched, tier),
+            unitPrice: nextPrice,
+            designerUnitPrice: tier === 'designer' ? nextPrice : undefined,
+          };
+        }
+        if (line.baseUnitPrice !== undefined) {
+          const addon = getCategoryAddon(line.category, line.subCategory, nextAddons, undefined, line.name);
+          const nextPrice = Math.round((line.baseUnitPrice + addon) * 100) / 100;
+          return {
+            ...line,
+            unitPrice: nextPrice,
+            designerUnitPrice: tier === 'designer' ? nextPrice : undefined,
+          };
+        }
+        return line;
+      })
+    );
+  }
+
+  function updateSubCategoryAddon(key: keyof AddonInputsState, rawValue: string) {
+    const nextAddons: AddonInputsState = {
+      ...subCategoryAddons,
+      [key]: rawValue,
+    };
+    setSubCategoryAddons(nextAddons);
+    recalculateLinesWithAddons(nextAddons, pricingTier);
+  }
+
+  function resetSubCategoryAddons() {
+    const defaults =
+      pricingTier === 'designer'
+        ? { ...DEFAULT_DESIGNER_ADDONS }
+        : { ...DEFAULT_NON_DESIGNER_ADDONS };
+    setSubCategoryAddons(defaults);
+    recalculateLinesWithAddons(defaults, pricingTier);
+  }
+
   function handleTierChange(nextTier: 'standard' | 'designer') {
+    const nextAddons =
+      nextTier === 'designer'
+        ? { ...DEFAULT_DESIGNER_ADDONS }
+        : { ...DEFAULT_NON_DESIGNER_ADDONS };
     setPricingTier(nextTier);
+    setSubCategoryAddons(nextAddons);
     setNotes((prev) => {
       const trimmed = prev.trim();
       if (
@@ -572,9 +696,15 @@ export function NewSamplePriceListPage() {
       const nextLines: DraftSampleLine[] = [];
       for (const line of prev) {
         if (!line.itemId) {
+          const addon = getCategoryAddon(line.category, line.subCategory, nextAddons, undefined, line.name);
+          const nextPrice =
+            line.baseUnitPrice !== undefined
+              ? Math.round((line.baseUnitPrice + addon) * 100) / 100
+              : line.unitPrice;
           nextLines.push({
             ...line,
-            ...(nextTier === 'standard' ? { designerUnitPrice: undefined } : {}),
+            unitPrice: nextPrice,
+            designerUnitPrice: nextTier === 'designer' ? nextPrice : undefined,
           });
           continue;
         }
@@ -587,10 +717,12 @@ export function NewSamplePriceListPage() {
           droppedCount += 1;
           continue;
         }
+        const nextPrice = getTierSamplePrice(matched, nextTier, nextAddons);
         nextLines.push({
           ...line,
-          unitPrice: getTierSamplePrice(matched, nextTier),
-          designerUnitPrice: nextTier === 'designer' ? getTierSamplePrice(matched, 'designer') : undefined,
+          baseUnitPrice: getBaseSamplePrice(matched, nextTier),
+          unitPrice: nextPrice,
+          designerUnitPrice: nextTier === 'designer' ? nextPrice : undefined,
         });
       }
       return nextLines;
@@ -605,14 +737,17 @@ export function NewSamplePriceListPage() {
       if (prev.some((l) => l.itemId === item.id)) {
         return prev.filter((l) => l.itemId !== item.id);
       }
-      const tierPrice = getTierSamplePrice(item, pricingTier);
+      const tierPrice = getTierSamplePrice(item, pricingTier, subCategoryAddons);
+      const subCat = getLargeFormatSubCategory(item) || undefined;
       const next: DraftSampleLine = {
         localKey: `cat-${item.id}`,
         itemId: item.id,
         code: item.code,
         name: item.name,
-        category: item.category || 'Others',
+        category: getDisplayCatalogCategory(item.category),
+        ...(subCat ? { subCategory: subCat } : {}),
         unit: item.unit || 'piece',
+        baseUnitPrice: getBaseSamplePrice(item, pricingTier),
         unitPrice: tierPrice,
         designerUnitPrice: pricingTier === 'designer' ? tierPrice : undefined,
         notes: '',
@@ -627,14 +762,17 @@ export function NewSamplePriceListPage() {
       const additions: DraftSampleLine[] = [];
       for (const item of filteredCatalog) {
         if (!existingIds.has(item.id)) {
-          const tierPrice = getTierSamplePrice(item, pricingTier);
+          const tierPrice = getTierSamplePrice(item, pricingTier, subCategoryAddons);
+          const subCat = getLargeFormatSubCategory(item) || undefined;
           additions.push({
             localKey: `cat-${item.id}`,
             itemId: item.id,
             code: item.code,
             name: item.name,
-            category: item.category || 'Others',
+            category: getDisplayCatalogCategory(item.category),
+            ...(subCat ? { subCategory: subCat } : {}),
             unit: item.unit || 'piece',
+            baseUnitPrice: getBaseSamplePrice(item, pricingTier),
             unitPrice: tierPrice,
             designerUnitPrice: pricingTier === 'designer' ? tierPrice : undefined,
             notes: '',
@@ -646,6 +784,9 @@ export function NewSamplePriceListPage() {
   }
 
   function addCustomSampleLine() {
+    const defaultCat: CatalogCategory = pricingTier === 'designer' ? 'Large Format Printing' : 'General Printing';
+    const defaultSub: LargeFormatSubCategory | undefined = defaultCat === 'Large Format Printing' ? 'banner' : undefined;
+    const defaultAddon = getCategoryAddon(defaultCat, defaultSub, subCategoryAddons);
     setSelectedLines((prev) => [
       ...prev,
       {
@@ -653,9 +794,11 @@ export function NewSamplePriceListPage() {
         itemId: null,
         isCustom: true,
         name: '',
-        category: pricingTier === 'designer' ? 'Large Format Printing' : 'General Printing',
+        category: defaultCat,
+        ...(defaultSub ? { subCategory: defaultSub } : {}),
         unit: pricingTier === 'designer' ? 'ft' : 'piece',
-        unitPrice: 0,
+        baseUnitPrice: 0,
+        unitPrice: defaultAddon,
         notes: '',
       },
     ]);
@@ -709,9 +852,8 @@ export function NewSamplePriceListPage() {
     try {
       const isDesignerMode = pricingTier === 'designer';
       const isLF = isLargeFormatCategory(itemForm.category);
-      const effectiveMaterial: LargeFormatMaterial = isSavOnlyCategory(itemForm.category)
-        ? 'sav'
-        : itemForm.material;
+      const effectiveSub = isLF ? itemForm.subCategory : undefined;
+      const effectiveMaterial: LargeFormatMaterial = subCategoryToMaterial(effectiveSub);
       const lenNum = Number(itemForm.length);
       const brdNum = Number(itemForm.breadth);
       const hasDims =
@@ -732,6 +874,7 @@ export function NewSamplePriceListPage() {
         name: itemForm.name,
         code: itemForm.code,
         category: itemForm.category,
+        ...(isLF && effectiveSub ? { subCategory: effectiveSub } : {}),
         kind: itemForm.kind,
         unit: itemForm.unit || (hasDims ? itemForm.dimensionUnit : isLF ? 'sq.ft' : 'piece'),
         unitPrice: sell,
@@ -750,7 +893,8 @@ export function NewSamplePriceListPage() {
         status: 'active',
       });
       await refreshWorkspace();
-      const createdTierPrice = getTierSamplePrice(created, pricingTier);
+      const createdTierPrice = getTierSamplePrice(created, pricingTier, subCategoryAddons);
+      const createdSub = getLargeFormatSubCategory(created) || effectiveSub;
       setSelectedLines((prev) => [
         ...prev,
         {
@@ -758,8 +902,10 @@ export function NewSamplePriceListPage() {
           itemId: created.id,
           code: created.code,
           name: created.name,
-          category: created.category || itemForm.category,
+          category: getDisplayCatalogCategory(created.category || itemForm.category),
+          ...(createdSub ? { subCategory: createdSub } : {}),
           unit: created.unit || 'piece',
+          baseUnitPrice: getBaseSamplePrice(created, pricingTier),
           unitPrice: createdTierPrice,
           designerUnitPrice: pricingTier === 'designer' ? createdTierPrice : undefined,
           notes: '',
@@ -769,6 +915,7 @@ export function NewSamplePriceListPage() {
         name: '',
         code: '',
         category: isDesignerMode ? 'Large Format Printing' : 'General Printing',
+        subCategory: 'banner',
         material: 'banner',
         dimensionUnit: 'ft',
         length: '',
@@ -798,18 +945,28 @@ export function NewSamplePriceListPage() {
       return;
     }
     const cleanItems = selectedLines
-      .map((l) => ({
-        itemId: l.itemId,
-        code: l.code,
-        name: l.name.trim(),
-        category: l.category || (pricingTier === 'designer' ? 'Large Format Printing' : 'Others'),
-        unit: (l.unit || 'piece').trim(),
-        unitPrice: Math.max(0, Number(l.unitPrice || 0)),
-        ...(pricingTier === 'designer'
-          ? { designerUnitPrice: Math.max(0, Number(l.designerUnitPrice ?? l.unitPrice ?? 0)) }
-          : {}),
-        notes: l.notes?.trim() || undefined,
-      }))
+      .map((l) => {
+        const cat = getDisplayCatalogCategory(
+          l.category || (pricingTier === 'designer' ? 'Large Format Printing' : 'Others')
+        );
+        const sub = isLargeFormatCategory(cat)
+          ? l.subCategory || normalizeLargeFormatSubCategory(undefined, cat, undefined, l.name)
+          : undefined;
+        return {
+          itemId: l.itemId,
+          code: l.code,
+          name: l.name.trim(),
+          category: cat,
+          ...(sub ? { subCategory: sub } : {}),
+          unit: (l.unit || 'piece').trim(),
+          ...(l.baseUnitPrice !== undefined ? { baseUnitPrice: Math.max(0, Number(l.baseUnitPrice)) } : {}),
+          unitPrice: Math.max(0, Number(l.unitPrice || 0)),
+          ...(pricingTier === 'designer'
+            ? { designerUnitPrice: Math.max(0, Number(l.designerUnitPrice ?? l.unitPrice ?? 0)) }
+            : {}),
+          notes: l.notes?.trim() || undefined,
+        };
+      })
       .filter((l) => l.name.length > 0);
 
     if (cleanItems.length === 0) {
@@ -866,6 +1023,7 @@ export function NewSamplePriceListPage() {
             }
           : {}),
         pricingTier,
+        subCategoryAddons: toNumericAddons(subCategoryAddons),
         title: title.trim() || `Sample Price List — ${custName}`,
         items: cleanItems,
         notes: finalNotes,
@@ -1116,6 +1274,76 @@ export function NewSamplePriceListPage() {
         </div>
       </div>
 
+      {/* Sub-Category Price Add-on Controls */}
+      <div className="rounded-xl border border-primary/25 bg-primary/5 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold flex items-center gap-1.5">
+              <Tag className="size-4 text-primary" />
+              Price Add-on to Original Price List (by Sub-Category)
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Choose how much to add on top of the original {pricingTier === 'designer' ? 'Designer' : 'Non-Designer'} price list for each Large Format sub-category{pricingTier === 'standard' ? ' and other items' : ''}. Sample prices below recalculate immediately.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={resetSubCategoryAddons}
+            className="rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium hover:bg-secondary cursor-pointer"
+          >
+            Reset defaults ({pricingTier === 'designer' ? '+0' : '+20'})
+          </button>
+        </div>
+        <div className={`grid gap-3 sm:grid-cols-2 ${pricingTier === 'standard' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
+          <label className="space-y-1 text-xs">
+            <span className="font-medium text-foreground">Labels (+{currency})</span>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={subCategoryAddons.labels}
+              onChange={(e) => updateSubCategoryAddon('labels', e.target.value)}
+              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm font-medium tabular-nums"
+            />
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="font-medium text-foreground">Banner (Flexy) (+{currency})</span>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={subCategoryAddons.banner}
+              onChange={(e) => updateSubCategoryAddon('banner', e.target.value)}
+              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm font-medium tabular-nums"
+            />
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="font-medium text-foreground">SAV (Sticker) (+{currency})</span>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={subCategoryAddons.sav}
+              onChange={(e) => updateSubCategoryAddon('sav', e.target.value)}
+              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm font-medium tabular-nums"
+            />
+          </label>
+          {pricingTier === 'standard' && (
+            <label className="space-y-1 text-xs">
+              <span className="font-medium text-foreground">Other Categories (+{currency})</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={subCategoryAddons.other}
+                onChange={(e) => updateSubCategoryAddon('other', e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm font-medium tabular-nums"
+              />
+            </label>
+          )}
+        </div>
+      </div>
+
       {/* Main Two-Column Picker + Selected Price List */}
       <div className="grid gap-5 lg:grid-cols-12 items-start">
         {/* Left: Catalogue Selector */}
@@ -1125,8 +1353,8 @@ export function NewSamplePriceListPage() {
               <h2 className="text-sm font-semibold">1. Select from Price List</h2>
               <p className="text-xs text-muted-foreground">
                 {pricingTier === 'designer'
-                  ? 'Showing Designer sample prices only.'
-                  : `Showing Non-Designer sample prices only (original + ${formatMoney(NON_DESIGNER_SAMPLE_MARKUP, currency)}).`}
+                  ? 'Showing Designer sample prices + sub-category add-ons.'
+                  : 'Showing Non-Designer sample prices + sub-category add-ons.'}
               </p>
             </div>
             <button
@@ -1138,6 +1366,7 @@ export function NewSamplePriceListPage() {
                   name: '',
                   code: '',
                   category: isDes ? 'Large Format Printing' : 'General Printing',
+                  subCategory: 'banner',
                   unit: isDes ? 'ft' : 'piece',
                   unitPrice: '',
                   designerUnitPrice: '',
@@ -1164,7 +1393,13 @@ export function NewSamplePriceListPage() {
             </div>
             <select
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
+              onChange={(e) => {
+                const nextCat = e.target.value;
+                setCategoryFilter(nextCat);
+                if (nextCat !== 'all' && nextCat !== LARGE_FORMAT_CATEGORY) {
+                  setSubCategoryFilter('all');
+                }
+              }}
               className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
             >
               <option value="all">
@@ -1176,6 +1411,23 @@ export function NewSamplePriceListPage() {
                 </option>
               ))}
             </select>
+            {(categoryFilter === 'all' || categoryFilter === LARGE_FORMAT_CATEGORY) && (
+              <select
+                value={subCategoryFilter}
+                onChange={(e) =>
+                  setSubCategoryFilter(e.target.value as 'all' | LargeFormatSubCategory)
+                }
+                aria-label="Filter by Large Format sub-category"
+                className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+              >
+                <option value="all">All sub-categories</option>
+                {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                  <option key={sc.value} value={sc.value}>
+                    {sc.label}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -1203,7 +1455,16 @@ export function NewSamplePriceListPage() {
             ) : (
               filteredCatalog.map((item) => {
                 const picked = selectedCatalogIds.has(item.id);
-                const effectivePrice = getTierSamplePrice(item, pricingTier);
+                const basePrice = getBaseSamplePrice(item, pricingTier);
+                const addon = getCategoryAddon(
+                  item.category,
+                  item.subCategory,
+                  subCategoryAddons,
+                  item.material,
+                  item.name
+                );
+                const effectivePrice = getTierSamplePrice(item, pricingTier, subCategoryAddons);
+                const subLabel = getLargeFormatSubCategoryLabel(getLargeFormatSubCategory(item));
                 return (
                   <button
                     key={item.id}
@@ -1229,7 +1490,8 @@ export function NewSamplePriceListPage() {
                         </div>
                         <div className="text-[11px] text-muted-foreground truncate">
                           {item.code ? `${item.code} · ` : ''}
-                          {item.category || 'Others'} · per {item.unit || 'piece'}
+                          {getDisplayCatalogCategory(item.category)}
+                          {subLabel ? ` (${subLabel})` : ''} · per {item.unit || 'piece'}
                         </div>
                       </div>
                     </div>
@@ -1242,9 +1504,11 @@ export function NewSamplePriceListPage() {
                           pricingTier === 'designer' ? 'text-primary' : 'text-muted-foreground'
                         }`}
                       >
-                        {pricingTier === 'designer'
-                          ? 'Designer rate'
-                          : `Base ${formatMoney(item.unitPrice, currency)} + ${formatMoney(NON_DESIGNER_SAMPLE_MARKUP, currency)}`}
+                        {addon > 0
+                          ? `Base ${formatMoney(basePrice, currency)} + ${formatMoney(addon, currency)}`
+                          : pricingTier === 'designer'
+                            ? 'Designer rate'
+                            : 'Original rate'}
                       </div>
                     </div>
                   </button>
@@ -1263,8 +1527,8 @@ export function NewSamplePriceListPage() {
               </h2>
               <p className="text-xs text-muted-foreground">
                 {pricingTier === 'designer'
-                  ? 'Designer rates only — adjust prices or add custom designer items before sending.'
-                  : `Non-Designer rates include +${formatMoney(NON_DESIGNER_SAMPLE_MARKUP, currency)} on original catalogue prices, plus the printing-only & designer's fee note.`}
+                  ? 'Designer rates plus any sub-category add-on — adjust prices or add custom designer items before sending.'
+                  : "Non-Designer rates include each sub-category's price add-on, plus the printing-only & designer's fee note."}
               </p>
             </div>
             <button
@@ -1302,14 +1566,28 @@ export function NewSamplePriceListPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
-                  {selectedLines.map((line) => (
+                  {selectedLines.map((line) => {
+                    const lineSubLabel = getLargeFormatSubCategoryLabel(line.subCategory);
+                    const lineIsLF = isLargeFormatCategory(line.category);
+                    const lineAddon = getCategoryAddon(
+                      line.category,
+                      line.subCategory,
+                      subCategoryAddons,
+                      undefined,
+                      line.name
+                    );
+                    return (
                     <tr key={line.localKey} className="align-top">
                       <td className="p-2 space-y-1">
                         {line.itemId ? (
                           <div>
                             <div className="font-medium text-foreground">{line.name}</div>
                             <div className="text-[11px] text-muted-foreground">
-                              {line.category || 'Catalogue'}
+                              {getDisplayCatalogCategory(line.category) || 'Catalogue'}
+                              {lineSubLabel ? ` · ${lineSubLabel}` : ''}
+                              {line.baseUnitPrice !== undefined && lineAddon > 0
+                                ? ` · ${formatMoney(line.baseUnitPrice, currency)} + ${formatMoney(lineAddon, currency)}`
+                                : ''}
                             </div>
                           </div>
                         ) : (
@@ -1324,24 +1602,56 @@ export function NewSamplePriceListPage() {
                               }
                               className="h-8 w-full rounded border border-input bg-background px-2 text-xs"
                             />
-                            <select
-                              value={line.category || (pricingTier === 'designer' ? 'Large Format Printing' : 'General Printing')}
-                              onChange={(e) =>
-                                updateSelectedLine(line.localKey, {
-                                  category: e.target.value,
-                                })
-                              }
-                              className="h-7 w-full rounded border border-input bg-background px-1.5 text-[11px]"
-                            >
-                              {(pricingTier === 'designer'
-                                ? DESIGNER_ELIGIBLE_CATEGORIES
-                                : CATALOG_CATEGORIES
-                              ).map((c) => (
-                                <option key={c} value={c}>
-                                  {c}
-                                </option>
-                              ))}
-                            </select>
+                            <div className="flex gap-1.5">
+                              <select
+                                value={getDisplayCatalogCategory(
+                                  line.category || (pricingTier === 'designer' ? 'Large Format Printing' : 'General Printing')
+                                )}
+                                onChange={(e) => {
+                                  const nextCat = e.target.value as CatalogCategory;
+                                  const nextIsLF = isLargeFormatCategory(nextCat);
+                                  const nextSub = nextIsLF ? line.subCategory || 'banner' : undefined;
+                                  const nextAddon = getCategoryAddon(nextCat, nextSub, subCategoryAddons, undefined, line.name);
+                                  const base = line.baseUnitPrice ?? 0;
+                                  updateSelectedLine(line.localKey, {
+                                    category: nextCat,
+                                    subCategory: nextSub,
+                                    unitPrice: Math.round((base + nextAddon) * 100) / 100,
+                                  });
+                                }}
+                                className="h-7 flex-1 rounded border border-input bg-background px-1.5 text-[11px]"
+                              >
+                                {(pricingTier === 'designer'
+                                  ? DESIGNER_ELIGIBLE_CATEGORIES
+                                  : UI_CATALOG_CATEGORIES
+                                ).map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                              </select>
+                              {lineIsLF && (
+                                <select
+                                  value={line.subCategory || 'banner'}
+                                  onChange={(e) => {
+                                    const nextSub = e.target.value as LargeFormatSubCategory;
+                                    const nextAddon = getCategoryAddon(LARGE_FORMAT_CATEGORY, nextSub, subCategoryAddons);
+                                    const base = line.baseUnitPrice ?? 0;
+                                    updateSelectedLine(line.localKey, {
+                                      subCategory: nextSub,
+                                      unitPrice: Math.round((base + nextAddon) * 100) / 100,
+                                    });
+                                  }}
+                                  className="h-7 rounded border border-input bg-background px-1.5 text-[11px]"
+                                >
+                                  {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                                    <option key={sc.value} value={sc.value}>
+                                      {sc.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
                           </div>
                         )}
                       </td>
@@ -1361,11 +1671,14 @@ export function NewSamplePriceListPage() {
                           step="0.01"
                           min={0}
                           value={line.unitPrice}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const entered = Number(e.target.value || 0);
+                            const nextBase = Math.max(0, Math.round((entered - lineAddon) * 100) / 100);
                             updateSelectedLine(line.localKey, {
-                              unitPrice: Number(e.target.value || 0),
-                            })
-                          }
+                              unitPrice: entered,
+                              ...(line.itemId ? {} : { baseUnitPrice: nextBase }),
+                            });
+                          }}
                           className="h-8 w-full rounded border border-input bg-background px-2 text-right text-xs font-semibold tabular-nums"
                         />
                       </td>
@@ -1391,7 +1704,8 @@ export function NewSamplePriceListPage() {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1568,11 +1882,13 @@ export function NewSamplePriceListPage() {
               <input
                 required
                 placeholder={
-                  quickItemIsLabels
-                    ? 'Item name (e.g. Product Label Sticker 3 x 2 in)*'
-                    : quickItemIsLF
-                      ? 'Item name (e.g. Flexy Banner 5 x 3 ft)*'
-                      : 'Product or service name*'
+                  quickItemIsLF
+                    ? itemForm.subCategory === 'labels'
+                      ? 'Item name (e.g. Product Label Sticker 3 x 2 in)*'
+                      : itemForm.subCategory === 'sav'
+                        ? 'Item name (e.g. SAV Sticker 24 x 36 in)*'
+                        : 'Item name (e.g. Flexy Banner 5 x 3 ft)*'
+                    : 'Product or service name*'
                 }
                 value={itemForm.name}
                 onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })}
@@ -1587,7 +1903,7 @@ export function NewSamplePriceListPage() {
                     applyQuickItemCalc({
                       ...prev,
                       category: nextCat,
-                      material: isSavOnlyCategory(nextCat) ? 'sav' : prev.material,
+                      material: nextIsLF ? subCategoryToMaterial(prev.subCategory) : prev.material,
                       unit: nextIsLF
                         ? prev.dimensionUnit
                         : prev.unit === 'ft' || prev.unit === 'inches' || prev.unit === 'sq.ft'
@@ -1603,7 +1919,7 @@ export function NewSamplePriceListPage() {
               >
                 {(pricingTier === 'designer'
                   ? DESIGNER_ELIGIBLE_CATEGORIES
-                  : CATALOG_CATEGORIES
+                  : UI_CATALOG_CATEGORIES
                 ).map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
@@ -1616,9 +1932,7 @@ export function NewSamplePriceListPage() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 font-semibold text-foreground">
                       <Calculator className="size-3.5 text-primary" />
-                      {quickItemIsLabels
-                        ? 'Labels Calculator (SAV / Sticker only)'
-                        : 'Size & Price Calculator'}
+                      Sub-Category &amp; Size Calculator
                     </span>
                     <span className="text-[11px] text-muted-foreground">
                       {itemForm.dimensionUnit === 'inches'
@@ -1628,28 +1942,24 @@ export function NewSamplePriceListPage() {
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <select
-                      value={quickItemIsLabels ? 'sav' : itemForm.material}
-                      disabled={quickItemIsLabels}
-                      onChange={(e) =>
+                      value={itemForm.subCategory}
+                      onChange={(e) => {
+                        const nextSub = e.target.value as LargeFormatSubCategory;
                         setItemForm((prev) =>
                           applyQuickItemCalc({
                             ...prev,
-                            material: e.target.value as LargeFormatMaterial,
+                            subCategory: nextSub,
+                            material: subCategoryToMaterial(nextSub),
                           })
-                        )
-                      }
-                      className={`h-9 rounded-md border border-input px-2 text-xs ${
-                        quickItemIsLabels ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
-                      }`}
+                        );
+                      }}
+                      className="h-9 rounded-md border border-input bg-background px-2 text-xs"
                     >
-                      {quickItemIsLabels ? (
-                        <option value="sav">SAV / Sticker (Only)</option>
-                      ) : (
-                        <>
-                          <option value="banner">Banner / Flexy</option>
-                          <option value="sav">SAV / Sticker</option>
-                        </>
-                      )}
+                      {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                        <option key={sc.value} value={sc.value}>
+                          {sc.label}
+                        </option>
+                      ))}
                     </select>
                     <select
                       value={itemForm.dimensionUnit}
@@ -1695,7 +2005,13 @@ export function NewSamplePriceListPage() {
                       className="h-9 rounded-md border border-input bg-background px-2.5 text-xs tabular-nums"
                     />
                   </div>
-                  {quickItemLfCalc && (
+                  {quickItemLfCalc && (() => {
+                    const modalAddon = getCategoryAddon(
+                      itemForm.category,
+                      itemForm.subCategory,
+                      subCategoryAddons
+                    );
+                    return (
                     <div className="rounded border border-primary/20 bg-background px-2.5 py-2 grid grid-cols-2 gap-2 text-[11px] tabular-nums">
                       <div>
                         <div className="text-muted-foreground">Area</div>
@@ -1703,26 +2019,29 @@ export function NewSamplePriceListPage() {
                       </div>
                       {pricingTier === 'designer' ? (
                         <div>
-                          <div className="text-muted-foreground">Designer Price</div>
+                          <div className="text-muted-foreground">
+                            Designer Price{modalAddon > 0 ? ` (+${formatMoney(modalAddon, currency)})` : ''}
+                          </div>
                           <div className="font-semibold text-primary">
-                            {formatMoney(quickItemLfCalc.designerPrice, currency)}
+                            {formatMoney(quickItemLfCalc.designerPrice + modalAddon, currency)}
                           </div>
                         </div>
                       ) : (
                         <div>
                           <div className="text-muted-foreground">
-                            Non-Designer (+{formatMoney(NON_DESIGNER_SAMPLE_MARKUP, currency)})
+                            Non-Designer{modalAddon > 0 ? ` (+${formatMoney(modalAddon, currency)})` : ''}
                           </div>
                           <div className="font-semibold">
                             {formatMoney(
-                              quickItemLfCalc.nonDesignerPrice + NON_DESIGNER_SAMPLE_MARKUP,
+                              quickItemLfCalc.nonDesignerPrice + modalAddon,
                               currency
                             )}
                           </div>
                         </div>
                       )}
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               )}
 
@@ -1781,11 +2100,19 @@ export function NewSamplePriceListPage() {
                   className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
                 />
               </div>
-              {pricingTier === 'standard' && (
-                <p className="text-[11px] text-muted-foreground">
-                  +{formatMoney(NON_DESIGNER_SAMPLE_MARKUP, currency)} will be added automatically when adding this item to the Non-Designer sample price list.
-                </p>
-              )}
+              {(() => {
+                const modalAddon = getCategoryAddon(
+                  itemForm.category,
+                  itemForm.subCategory,
+                  subCategoryAddons
+                );
+                if (modalAddon <= 0) return null;
+                return (
+                  <p className="text-[11px] text-muted-foreground">
+                    +{formatMoney(modalAddon, currency)} ({quickItemIsLF ? getLargeFormatSubCategoryLabel(itemForm.subCategory) : 'Other category'} add-on) will be added automatically on the sample price list.
+                  </p>
+                );
+              })()}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -2067,7 +2394,16 @@ export function SamplePriceDetailPage({ sampleId }: { sampleId: string }) {
                       <div className="text-xs text-muted-foreground">{it.notes}</div>
                     )}
                   </td>
-                  <td className="py-2.5 text-xs text-muted-foreground">{it.category || '—'}</td>
+                  <td className="py-2.5 text-xs text-muted-foreground">
+                    {(() => {
+                      const sub = getLargeFormatSubCategory(it);
+                      const subLbl = getLargeFormatSubCategoryLabel(sub);
+                      if (isLargeFormatCategory(it.category) && subLbl) {
+                        return `${getDisplayCatalogCategory(it.category)} · ${subLbl}`;
+                      }
+                      return it.category || '—';
+                    })()}
+                  </td>
                   <td className="py-2.5 text-xs text-muted-foreground">{it.unit}</td>
                   <td className="py-2.5 text-right font-semibold tabular-nums">
                     {formatMoney(it.unitPrice, currency)}

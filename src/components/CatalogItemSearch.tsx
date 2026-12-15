@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Plus, Search, X } from 'lucide-react';
 import type { CatalogItem } from '../types/ggap';
-import { getEffectiveItemPrice, isLabelsCategory, isLargeFormatCategory } from '../lib/catalog';
+import {
+  getEffectiveItemPrice,
+  getLargeFormatSubCategory,
+  getLargeFormatSubCategoryLabel,
+  isLargeFormatCategory,
+} from '../lib/catalog';
 import { formatMoney } from '../lib/format';
 
 function filterCatalogItems(items: CatalogItem[], rawQuery: string): CatalogItem[] {
@@ -10,10 +15,13 @@ function filterCatalogItems(items: CatalogItem[], rawQuery: string): CatalogItem
   const terms = q.split(/\s+/).filter(Boolean);
   return items
     .filter((it) => {
+      const subLabel = getLargeFormatSubCategoryLabel(getLargeFormatSubCategory(it));
       const haystack = [
         it.name,
         it.code,
         it.category || '',
+        it.subCategory || '',
+        subLabel,
         it.kind || '',
         it.material || '',
         it.unit || '',
@@ -35,12 +43,12 @@ function filterCatalogItems(items: CatalogItem[], rawQuery: string): CatalogItem
 
 function renderItemMeta(it: CatalogItem): string {
   const isLF = isLargeFormatCategory(it.category);
-  const isLabels = isLabelsCategory(it.category);
+  const subLabel = getLargeFormatSubCategoryLabel(getLargeFormatSubCategory(it));
   const hasDims = Boolean(isLF && it.length && it.breadth);
   const parts: string[] = [];
   if (it.code) parts.push(it.code);
   if (isLF) {
-    const catLabel = isLabels ? 'Labels · SAV' : 'Large Format';
+    const catLabel = subLabel ? `Large Format · ${subLabel}` : 'Large Format';
     parts.push(
       hasDims
         ? `${it.length}×${it.breadth} ${it.dimensionUnit || 'ft'} · ${catLabel}`

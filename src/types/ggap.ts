@@ -326,6 +326,7 @@ export type CatalogCategory =
   | 'Others';
 
 export type LargeFormatMaterial = 'banner' | 'sav';
+export type LargeFormatSubCategory = 'labels' | 'banner' | 'sav';
 export type DimensionUnit = 'ft' | 'inches';
 
 export interface CatalogItem {
@@ -334,18 +335,20 @@ export interface CatalogItem {
   code: string;
   name: string;
   category?: CatalogCategory;
+  /** Sub-category for Large Format Printing: labels, banner (flexy), or sav (sticker) */
+  subCategory?: LargeFormatSubCategory;
   kind: 'service' | 'product';
   unit: string;
   unitPrice: number;
-  /** Separate Designer rate (applicable only to Large Format Printing & Labels items) */
+  /** Separate Designer rate (applicable only to Large Format Printing items) */
   designerUnitPrice?: number;
-  /** Non-Designer price per sq.ft (applicable only to Large Format Printing & Labels items) */
+  /** Non-Designer price per sq.ft (applicable only to Large Format Printing items) */
   pricePerSqft?: number;
-  /** Designer price per sq.ft (applicable only to Large Format Printing & Labels items) */
+  /** Designer price per sq.ft (applicable only to Large Format Printing items) */
   designerPricePerSqft?: number;
-  /** Material: banner (flexy) or sav (Labels always use sav) */
+  /** Material: banner (flexy) or sav (Labels & SAV use sav) */
   material?: LargeFormatMaterial;
-  /** Dimensions (length x breadth) for Large Format Printing & Labels */
+  /** Dimensions (length x breadth) for Large Format Printing */
   length?: number;
   breadth?: number;
   dimensionUnit?: DimensionUnit;
@@ -451,12 +454,21 @@ export interface Quotation {
   updatedBy?: string;
 }
 
+export interface PriceSampleAddons {
+  labels?: number;
+  banner?: number;
+  sav?: number;
+  other?: number;
+}
+
 export interface PriceSampleItem {
   itemId: string | null;
   code?: string;
   name: string;
   category?: string;
+  subCategory?: LargeFormatSubCategory;
   unit: string;
+  baseUnitPrice?: number;
   unitPrice: number;
   designerUnitPrice?: number;
   notes?: string;
@@ -471,6 +483,7 @@ export interface PriceSampleList {
   customerName: string;
   customerPhone?: string;
   pricingTier: 'standard' | 'designer';
+  subCategoryAddons?: PriceSampleAddons;
   items: PriceSampleItem[];
   notes: string;
   status: 'draft' | 'sent';

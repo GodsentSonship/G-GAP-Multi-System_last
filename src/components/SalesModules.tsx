@@ -50,19 +50,22 @@ import {
 import { CatalogItemSearch, ItemDescriptionAutocomplete } from './CatalogItemSearch';
 import { CustomerSearchSelect } from './CustomerSearchSelect';
 import {
-  CATALOG_CATEGORIES,
   LARGE_FORMAT_CATEGORY,
+  LARGE_FORMAT_SUBCATEGORIES,
+  UI_CATALOG_CATEGORIES,
   calculateBulkLargeFormatRows,
   calculateLargeFormatPricing,
   downloadCatalogTemplateXlsx,
   getBusinessSqftRates,
+  getDisplayCatalogCategory,
   getEffectiveItemPrice,
-  isLabelsCategory,
+  getLargeFormatSubCategory,
+  getLargeFormatSubCategoryLabel,
   isLargeFormatCategory,
-  isSavOnlyCategory,
+  matchesCategoryAndSubCategory,
   normalizeDimensionUnit,
-  normalizeLargeFormatMaterial,
   parseCatalogExcelFile,
+  subCategoryToMaterial,
   type ParsedCatalogRow,
 } from '../lib/catalog';
 import {
@@ -112,6 +115,7 @@ import type {
   Invoice,
   InvoiceLine,
   LargeFormatMaterial,
+  LargeFormatSubCategory,
   PublicInquiry,
   Quotation,
   Supplier,
@@ -2083,6 +2087,7 @@ export function ItemsPage() {
   const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [subCategoryFilter, setSubCategoryFilter] = useState<'all' | LargeFormatSubCategory>('all');
   const [kindFilter, setKindFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [sortBy, setSortBy] = useState('name');
@@ -2091,6 +2096,7 @@ export function ItemsPage() {
     name: '',
     code: '',
     category: 'General Printing' as CatalogCategory,
+    subCategory: 'banner' as LargeFormatSubCategory,
     material: 'banner' as LargeFormatMaterial,
     dimensionUnit: 'ft' as DimensionUnit,
     length: '',
@@ -2121,9 +2127,9 @@ export function ItemsPage() {
   const prodCostPct = activeBusiness?.productionCostPercent ?? 74;
 
   function applyAddFormCalc(next: typeof form): typeof form {
-    const effectiveMat: LargeFormatMaterial = isSavOnlyCategory(next.category) ? 'sav' : next.material;
+    if (!isLargeFormatCategory(next.category)) return next;
+    const effectiveMat: LargeFormatMaterial = subCategoryToMaterial(next.subCategory);
     const normalized = effectiveMat === next.material ? next : { ...next, material: effectiveMat };
-    if (!isLargeFormatCategory(normalized.category)) return normalized;
     const L = Number(normalized.length);
     const B = Number(normalized.breadth);
     if (normalized.length.trim() !== '' && normalized.breadth.trim() !== '' && L > 0 && B > 0) {
@@ -2147,9 +2153,8 @@ export function ItemsPage() {
 
   function applyEditFormCalc(next: CatalogItem): CatalogItem {
     if (!isLargeFormatCategory(next.category)) return next;
-    const mat: LargeFormatMaterial = isSavOnlyCategory(next.category)
-      ? 'sav'
-      : next.material || normalizeLargeFormatMaterial(undefined, next.name);
+    const sub: LargeFormatSubCategory = getLargeFormatSubCategory(next) || 'banner';
+    const mat: LargeFormatMaterial = subCategoryToMaterial(sub);
     const L = Number(next.length || 0);
     const B = Number(next.breadth || 0);
     if (L > 0 && B > 0) {
@@ -2163,6 +2168,7 @@ export function ItemsPage() {
       });
       return {
         ...next,
+        subCategory: sub,
         material: mat,
         dimensionUnit: dimUnit,
         unit: dimUnit,
@@ -2172,7 +2178,9 @@ export function ItemsPage() {
         designerPricePerSqft: calc.designerRate,
       };
     }
-    return mat === next.material ? next : { ...next, material: mat };
+    return mat === next.material && sub === next.subCategory
+      ? next
+      : { ...next, subCategory: sub, material: mat };
   }
 
   const allItems = useMemo(
@@ -2183,10 +2191,14 @@ export function ItemsPage() {
   const items = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = allItems
-      .filter((i) => categoryFilter === 'all' || (i.category || 'Others') === categoryFilter)
+      .filter((i) => matchesCategoryAndSubCategory(i, categoryFilter, subCategoryFilter))
       .filter((i) => kindFilter === 'all' || (i.kind || 'service') === kindFilter)
       .filter((i) => statusFilter === 'all' || (i.status || 'active') === statusFilter)
-      .filter((i) => !q || `${i.name} ${i.code} ${i.unit} ${i.category || ''}`.toLowerCase().includes(q));
+      .filter((i) => {
+        if (!q) return true;
+        const subLbl = getLargeFormatSubCategoryLabel(getLargeFormatSubCategory(i));
+        return `${i.name} ${i.code} ${i.unit} ${i.category || ''} ${subLbl}`.toLowerCase().includes(q);
+      });
     if (sortBy === 'price_desc') return [...list].sort((a, b) => b.unitPrice - a.unitPrice);
     if (sortBy === 'price_asc') return [...list].sort((a, b) => a.unitPrice - b.unitPrice);
     if (sortBy === 'margin_desc') {
@@ -2197,7 +2209,7 @@ export function ItemsPage() {
       });
     }
     return [...list].sort((a, b) => a.name.localeCompare(b.name));
-  }, [allItems, search, categoryFilter, kindFilter, statusFilter, sortBy]);
+  }, [allItems, search, categoryFilter, subCategoryFilter, kindFilter, statusFilter, sortBy]);
 
   const activeCount = allItems.filter((i) => (i.status || 'active') === 'active').length;
   const serviceCount = allItems.filter((i) => (i.kind || 'service') === 'service').length;
@@ -2220,7 +2232,8 @@ export function ItemsPage() {
     try {
       const sell = Number(form.unitPrice || 0);
       const isLF = isLargeFormatCategory(form.category);
-      const effectiveMat: LargeFormatMaterial = isSavOnlyCategory(form.category) ? 'sav' : form.material;
+      const effectiveSub: LargeFormatSubCategory | undefined = isLF ? form.subCategory : undefined;
+      const effectiveMat: LargeFormatMaterial = subCategoryToMaterial(effectiveSub);
       const lenNum = Number(form.length);
       const brdNum = Number(form.breadth);
       const hasDims = isLF && form.length.trim() !== '' && form.breadth.trim() !== '' && lenNum > 0 && brdNum > 0;
@@ -2236,6 +2249,7 @@ export function ItemsPage() {
         name: form.name,
         code: form.code,
         category: form.category,
+        ...(isLF && effectiveSub ? { subCategory: effectiveSub } : {}),
         kind: form.kind,
         unit: form.unit || (hasDims ? form.dimensionUnit : isLF ? 'sq.ft' : 'piece'),
         unitPrice: sell,
@@ -2257,6 +2271,7 @@ export function ItemsPage() {
         name: '',
         code: '',
         category: 'General Printing',
+        subCategory: 'banner',
         material: 'banner',
         dimensionUnit: 'ft',
         length: '',
@@ -2285,14 +2300,14 @@ export function ItemsPage() {
     setBusy(true);
     try {
       const isLF = isLargeFormatCategory(editing.category);
-      const effectiveMat: LargeFormatMaterial = isSavOnlyCategory(editing.category)
-        ? 'sav'
-        : editing.material || 'banner';
+      const effectiveSub = isLF ? getLargeFormatSubCategory(editing) || 'banner' : undefined;
+      const effectiveMat: LargeFormatMaterial = subCategoryToMaterial(effectiveSub);
       const hasDims = Boolean(isLF && editing.length && editing.breadth && editing.length > 0 && editing.breadth > 0);
       await api.updateItem(editing.id, {
         name: editing.name,
         code: editing.code,
-        category: editing.category || 'Others',
+        category: isLF ? LARGE_FORMAT_CATEGORY : editing.category || 'Others',
+        subCategory: isLF ? effectiveSub : undefined,
         kind: editing.kind || 'service',
         unit: editing.unit || (hasDims ? editing.dimensionUnit || 'ft' : isLF ? 'sq.ft' : 'piece'),
         unitPrice: Number(editing.unitPrice),
@@ -2368,14 +2383,15 @@ export function ItemsPage() {
 
   function updateBulkLargeFormatRow(
     rowNumber: number,
-    patch: { material?: LargeFormatMaterial; dimensionUnit?: DimensionUnit }
+    patch: { subCategory?: LargeFormatSubCategory; material?: LargeFormatMaterial; dimensionUnit?: DimensionUnit }
   ) {
     setBulkRows((prev) =>
       prev.map((r) => {
         if (r.rowNumber !== rowNumber) return r;
-        const material: LargeFormatMaterial = isSavOnlyCategory(r.category)
-          ? 'sav'
-          : patch.material ?? r.material ?? 'banner';
+        const subCategory = patch.subCategory ?? r.subCategory ?? (r.material === 'sav' ? 'sav' : 'banner');
+        const material: LargeFormatMaterial = patch.subCategory
+          ? subCategoryToMaterial(patch.subCategory)
+          : patch.material ?? subCategoryToMaterial(subCategory);
         const dimensionUnit = patch.dimensionUnit ?? r.dimensionUnit ?? 'ft';
         if (r.length && r.breadth && r.length > 0 && r.breadth > 0) {
           const calc = calculateLargeFormatPricing({
@@ -2387,6 +2403,7 @@ export function ItemsPage() {
           });
           return {
             ...r,
+            subCategory,
             material,
             dimensionUnit,
             unit: dimensionUnit,
@@ -2398,7 +2415,7 @@ export function ItemsPage() {
             priceCalculated: true,
           };
         }
-        return { ...r, material, dimensionUnit, unit: dimensionUnit };
+        return { ...r, subCategory, material, dimensionUnit, unit: dimensionUnit };
       })
     );
   }
@@ -2419,7 +2436,7 @@ export function ItemsPage() {
     if (bulkRows.length === 0) return;
     if (bulkUncalculatedCount > 0) {
       toast(
-        `${bulkUncalculatedCount} Large Format / Labels row${bulkUncalculatedCount === 1 ? '' : 's'} need prices — click "Calculate Prices" first.`,
+        `${bulkUncalculatedCount} Large Format row${bulkUncalculatedCount === 1 ? '' : 's'} need prices — click "Calculate Prices" first.`,
         'error'
       );
       setBulkTab('calculate');
@@ -2434,13 +2451,14 @@ export function ItemsPage() {
           code: r.code || undefined,
           name: r.name,
           category: r.category,
+          ...(r.subCategory ? { subCategory: r.subCategory } : {}),
           kind: r.kind,
           unit: r.unit,
           unitPrice: Number(r.unitPrice ?? 0),
           designerUnitPrice: r.designerUnitPrice,
           pricePerSqft: r.pricePerSqft,
           designerPricePerSqft: r.designerPricePerSqft,
-          material: isSavOnlyCategory(r.category) ? 'sav' : r.material,
+          material: r.subCategory ? subCategoryToMaterial(r.subCategory) : r.material,
           length: r.length,
           breadth: r.breadth,
           dimensionUnit: r.dimensionUnit,
@@ -2468,7 +2486,6 @@ export function ItemsPage() {
   }
 
   const formIsLargeFormat = isLargeFormatCategory(form.category);
-  const formIsLabels = isLabelsCategory(form.category);
   const formLfCalc = useMemo(() => {
     if (!formIsLargeFormat) return null;
     const L = Number(form.length);
@@ -2478,12 +2495,12 @@ export function ItemsPage() {
       length: L,
       breadth: B,
       unit: form.dimensionUnit,
-      material: isSavOnlyCategory(form.category) ? 'sav' : form.material,
+      material: subCategoryToMaterial(form.subCategory),
       business: activeBusiness,
     });
-  }, [formIsLargeFormat, form.category, form.length, form.breadth, form.dimensionUnit, form.material, activeBusiness]);
+  }, [formIsLargeFormat, form.length, form.breadth, form.dimensionUnit, form.subCategory, activeBusiness]);
   const editIsLargeFormat = editing ? isLargeFormatCategory(editing.category) : false;
-  const editIsLabels = editing ? isLabelsCategory(editing.category) : false;
+  const editSubCategory: LargeFormatSubCategory = editing ? getLargeFormatSubCategory(editing) || 'banner' : 'banner';
   const editLfCalc = useMemo(() => {
     if (!editing || !editIsLargeFormat) return null;
     const L = Number(editing.length || 0);
@@ -2493,10 +2510,10 @@ export function ItemsPage() {
       length: L,
       breadth: B,
       unit: editing.dimensionUnit || 'ft',
-      material: isSavOnlyCategory(editing.category) ? 'sav' : editing.material || 'banner',
+      material: subCategoryToMaterial(editSubCategory),
       business: activeBusiness,
     });
-  }, [editing, editIsLargeFormat, activeBusiness]);
+  }, [editing, editIsLargeFormat, editSubCategory, activeBusiness]);
 
   return (
     <div className="space-y-5">
@@ -2656,11 +2673,13 @@ export function ItemsPage() {
             <input
               required
               placeholder={
-                formIsLabels
-                  ? 'Item name (e.g. Product Label Sticker 3 x 2 in) *'
-                  : formIsLargeFormat
-                    ? 'Item name (e.g. Flexy Banner 5 x 3 ft) *'
-                    : 'Item name *'
+                formIsLargeFormat
+                  ? form.subCategory === 'labels'
+                    ? 'Item name (e.g. Product Label Sticker 3 x 2 in) *'
+                    : form.subCategory === 'sav'
+                      ? 'Item name (e.g. SAV Sticker 24 x 36 in) *'
+                      : 'Item name (e.g. Flexy Banner 5 x 3 ft) *'
+                  : 'Item name *'
               }
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -2675,7 +2694,7 @@ export function ItemsPage() {
                   applyAddFormCalc({
                     ...prev,
                     category: nextCat,
-                    material: isSavOnlyCategory(nextCat) ? 'sav' : prev.material,
+                    material: nextIsLF ? subCategoryToMaterial(prev.subCategory) : prev.material,
                     unit: nextIsLF ? prev.dimensionUnit : prev.unit === 'ft' || prev.unit === 'inches' || prev.unit === 'sq.ft' ? 'piece' : prev.unit,
                     designerUnitPrice: nextIsLF ? prev.designerUnitPrice : '',
                     length: nextIsLF ? prev.length : '',
@@ -2685,7 +2704,7 @@ export function ItemsPage() {
               }}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             >
-              {CATALOG_CATEGORIES.map((cat) => (
+              {UI_CATALOG_CATEGORIES.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}
                 </option>
@@ -2706,9 +2725,7 @@ export function ItemsPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                   <Calculator className="size-3.5 text-primary" />
-                  {formIsLabels
-                    ? 'Labels Size & Price Calculator (SAV / Sticker only)'
-                    : 'Large Format Size & Price Calculator'}
+                  Large Format Sub-Category &amp; Size Calculator
                 </span>
                 <span className="text-muted-foreground">
                   {form.dimensionUnit === 'inches'
@@ -2718,36 +2735,29 @@ export function ItemsPage() {
               </div>
               <div className="grid gap-3 sm:grid-cols-4">
                 <label className="space-y-1 text-xs">
-                  <span className="font-medium text-muted-foreground">Material</span>
+                  <span className="font-medium text-muted-foreground">Sub-Category</span>
                   <select
-                    value={formIsLabels ? 'sav' : form.material}
-                    disabled={formIsLabels}
-                    onChange={(e) =>
+                    value={form.subCategory}
+                    onChange={(e) => {
+                      const nextSub = e.target.value as LargeFormatSubCategory;
                       setForm((prev) =>
-                        applyAddFormCalc({ ...prev, material: e.target.value as LargeFormatMaterial })
-                      )
-                    }
-                    className={`h-10 w-full rounded-md border border-input px-3 text-sm ${
-                      formIsLabels ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
-                    }`}
+                        applyAddFormCalc({
+                          ...prev,
+                          subCategory: nextSub,
+                          material: subCategoryToMaterial(nextSub),
+                        })
+                      );
+                    }}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
                   >
-                    {formIsLabels ? (
-                      <option value="sav">
-                        SAV / Sticker ({formatMoney(activeBusiness?.savPricePerSqft ?? 3.5, currency)} /{' '}
-                        {formatMoney(activeBusiness?.savPricePerSqftDesigner ?? 2.6, currency)}) — Labels only
-                      </option>
-                    ) : (
-                      <>
-                        <option value="banner">
-                          Banner / Flexy ({formatMoney(activeBusiness?.flexyPricePerSqft ?? 4, currency)} /{' '}
-                          {formatMoney(activeBusiness?.flexyPricePerSqftDesigner ?? 3, currency)})
+                    {LARGE_FORMAT_SUBCATEGORIES.map((sc) => {
+                      const rates = getBusinessSqftRates(sc.material, activeBusiness);
+                      return (
+                        <option key={sc.value} value={sc.value}>
+                          {sc.label} ({formatMoney(rates.nonDesignerRate, currency)} / {formatMoney(rates.designerRate, currency)})
                         </option>
-                        <option value="sav">
-                          SAV / Sticker ({formatMoney(activeBusiness?.savPricePerSqft ?? 3.5, currency)} /{' '}
-                          {formatMoney(activeBusiness?.savPricePerSqftDesigner ?? 2.6, currency)})
-                        </option>
-                      </>
-                    )}
+                      );
+                    })}
                   </select>
                 </label>
                 <label className="space-y-1 text-xs">
@@ -2829,8 +2839,8 @@ export function ItemsPage() {
                 </div>
               ) : (
                 <p className="text-[11px] text-muted-foreground">
-                  Enter Length and Breadth to auto-calculate both Non-Designer and Designer prices using your{' '}
-                  <strong>{form.material === 'sav' ? 'SAV' : 'Banner / Flexy'}</strong> sq.ft rates (or enter prices manually below).
+                  Sub-category: <strong>{getLargeFormatSubCategoryLabel(form.subCategory)}</strong> (uses{' '}
+                  <strong>{subCategoryToMaterial(form.subCategory) === 'sav' ? 'SAV / Sticker' : 'Banner / Flexy'}</strong> sq.ft rates). Enter Length and Breadth to auto-calculate, or enter prices manually below.
                 </p>
               )}
             </div>
@@ -2939,16 +2949,18 @@ export function ItemsPage() {
               className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
             />
             <select
-              value={editing.category || 'Others'}
+              value={getDisplayCatalogCategory(editing.category)}
               onChange={(e) => {
                 const nextCat = e.target.value as CatalogCategory;
                 const nextIsLF = isLargeFormatCategory(nextCat);
+                const nextSub = nextIsLF ? getLargeFormatSubCategory(editing) || 'banner' : undefined;
                 setEditing(
                   applyEditFormCalc({
                     ...editing,
                     category: nextCat,
+                    subCategory: nextSub,
                     unit: nextIsLF ? editing.dimensionUnit || 'ft' : editing.unit === 'sq.ft' || editing.unit === 'ft' || editing.unit === 'inches' ? 'piece' : editing.unit,
-                    material: nextIsLF ? (isSavOnlyCategory(nextCat) ? 'sav' : editing.material || 'banner') : undefined,
+                    material: nextIsLF ? subCategoryToMaterial(nextSub) : undefined,
                     length: nextIsLF ? editing.length : undefined,
                     breadth: nextIsLF ? editing.breadth : undefined,
                     dimensionUnit: nextIsLF ? editing.dimensionUnit || 'ft' : undefined,
@@ -2958,7 +2970,7 @@ export function ItemsPage() {
               }}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             >
-              {CATALOG_CATEGORIES.map((cat) => (
+              {UI_CATALOG_CATEGORIES.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}
                 </option>
@@ -2978,23 +2990,26 @@ export function ItemsPage() {
             <div className="rounded-lg border border-primary/25 bg-background p-3 space-y-2">
               <div className="grid gap-2 sm:grid-cols-4 text-xs">
                 <select
-                  value={editIsLabels ? 'sav' : editing.material || 'banner'}
-                  disabled={editIsLabels}
-                  onChange={(e) =>
-                    setEditing(applyEditFormCalc({ ...editing, material: e.target.value as LargeFormatMaterial }))
-                  }
-                  className={`h-9 rounded-md border border-input px-2.5 text-xs ${
-                    editIsLabels ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
-                  }`}
+                  value={editSubCategory}
+                  onChange={(e) => {
+                    const nextSub = e.target.value as LargeFormatSubCategory;
+                    setEditing(
+                      applyEditFormCalc({
+                        ...editing,
+                        category: LARGE_FORMAT_CATEGORY,
+                        subCategory: nextSub,
+                        material: subCategoryToMaterial(nextSub),
+                      })
+                    );
+                  }}
+                  aria-label="Large Format Sub-Category"
+                  className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
                 >
-                  {editIsLabels ? (
-                    <option value="sav">SAV / Sticker (Labels only)</option>
-                  ) : (
-                    <>
-                      <option value="banner">Banner / Flexy</option>
-                      <option value="sav">SAV / Sticker</option>
-                    </>
-                  )}
+                  {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                    <option key={sc.value} value={sc.value}>
+                      {sc.label}
+                    </option>
+                  ))}
                 </select>
                 <select
                   value={editing.dimensionUnit || 'ft'}
@@ -3130,16 +3145,37 @@ export function ItemsPage() {
         </div>
         <select
           value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
+          onChange={(e) => {
+            const nextCat = e.target.value;
+            setCategoryFilter(nextCat);
+            if (nextCat !== 'all' && nextCat !== LARGE_FORMAT_CATEGORY) {
+              setSubCategoryFilter('all');
+            }
+          }}
           className="h-9 rounded-md border border-input bg-card px-3 text-xs font-medium"
         >
           <option value="all">All categories</option>
-          {CATALOG_CATEGORIES.map((cat) => (
+          {UI_CATALOG_CATEGORIES.map((cat) => (
             <option key={cat} value={cat}>
               {cat}
             </option>
           ))}
         </select>
+        {(categoryFilter === 'all' || categoryFilter === LARGE_FORMAT_CATEGORY) && (
+          <select
+            value={subCategoryFilter}
+            onChange={(e) => setSubCategoryFilter(e.target.value as 'all' | LargeFormatSubCategory)}
+            aria-label="Filter by Large Format sub-category"
+            className="h-9 rounded-md border border-input bg-card px-3 text-xs font-medium"
+          >
+            <option value="all">All Large Format sub-categories</option>
+            {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+              <option key={sc.value} value={sc.value}>
+                {sc.label}
+              </option>
+            ))}
+          </select>
+        )}
         <select
           value={kindFilter}
           onChange={(e) => setKindFilter(e.target.value)}
@@ -3202,6 +3238,8 @@ export function ItemsPage() {
                   item.unitPrice > 0 ? ((item.unitPrice - item.costPrice) / item.unitPrice) * 100 : 0;
                 const isActive = (item.status || 'active') === 'active';
                 const isLF = isLargeFormatCategory(item.category);
+                const subCat = getLargeFormatSubCategory(item);
+                const subLabel = getLargeFormatSubCategoryLabel(subCat);
                 const hasDims = Boolean(isLF && item.length && item.breadth && item.length > 0 && item.breadth > 0);
                 return (
                   <tr key={item.id} className="hover:bg-muted/30">
@@ -3211,20 +3249,27 @@ export function ItemsPage() {
                       {hasDims && (
                         <div className="text-[11px] font-normal text-muted-foreground">
                           {item.length} × {item.breadth} {item.dimensionUnit || 'ft'} ·{' '}
-                          {item.material === 'sav' ? 'SAV' : 'Banner'}
+                          {subLabel || (item.material === 'sav' ? 'SAV (Sticker)' : 'Banner (Flexy)')}
                         </div>
                       )}
                     </td>
                     <td className="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium ${
-                          isLF
-                            ? 'border-primary/30 bg-primary/10 text-primary'
-                            : 'border-border bg-muted/40 text-muted-foreground'
-                        }`}
-                      >
-                        {item.category || 'Others'}
-                      </span>
+                      <div className="inline-flex flex-wrap items-center gap-1">
+                        <span
+                          className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium ${
+                            isLF
+                              ? 'border-primary/30 bg-primary/10 text-primary'
+                              : 'border-border bg-muted/40 text-muted-foreground'
+                          }`}
+                        >
+                          {getDisplayCatalogCategory(item.category)}
+                        </span>
+                        {isLF && subLabel && (
+                          <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-foreground">
+                            {subLabel}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-2.5 text-xs capitalize text-muted-foreground">
                       {item.kind || 'service'}
@@ -3271,7 +3316,13 @@ export function ItemsPage() {
                     <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-1.5">
                       <button
                         type="button"
-                        onClick={() => setEditing(item)}
+                        onClick={() =>
+                          setEditing({
+                            ...item,
+                            category: getDisplayCatalogCategory(item.category),
+                            subCategory: getLargeFormatSubCategory(item) || undefined,
+                          })
+                        }
                         className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-secondary cursor-pointer"
                       >
                         <Pencil className="size-3" />
@@ -3326,8 +3377,8 @@ export function ItemsPage() {
               <div className="text-xs text-muted-foreground space-y-0.5">
                 <div className="font-medium text-foreground">Need the expected column layout?</div>
                 <div>
-                  Valid categories: {CATALOG_CATEGORIES.join(' · ')}. Designer price is stored for{' '}
-                  <strong>Large Format Printing</strong> &amp; <strong>Labels</strong> (SAV / Sticker only).
+                  Valid categories: {UI_CATALOG_CATEGORIES.join(' · ')}. Large Format sub-categories:{' '}
+                  <strong>Labels</strong>, <strong>Banner (Flexy)</strong>, <strong>SAV (Sticker)</strong>.
                 </div>
               </div>
               <button
@@ -3437,7 +3488,7 @@ export function ItemsPage() {
                       <tr>
                         <th className="px-2.5 py-2 text-left font-medium">Name</th>
                         <th className="px-2.5 py-2 text-left font-medium">Category</th>
-                        <th className="px-2.5 py-2 text-left font-medium">Material</th>
+                        <th className="px-2.5 py-2 text-left font-medium">Sub-Category</th>
                         <th className="px-2.5 py-2 text-left font-medium">Size (L × B)</th>
                         <th className="px-2.5 py-2 text-right font-medium">Area</th>
                         <th className="px-2.5 py-2 text-right font-medium">Non-Designer</th>
@@ -3456,31 +3507,24 @@ export function ItemsPage() {
                                 <span className="font-mono text-[10px] text-muted-foreground">{r.code}</span>
                               )}
                             </td>
-                            <td className="px-2.5 py-1.5 whitespace-nowrap">{r.category}</td>
+                            <td className="px-2.5 py-1.5 whitespace-nowrap">{getDisplayCatalogCategory(r.category)}</td>
                             <td className="px-2.5 py-1.5">
-                              {hasDims ? (
-                                isSavOnlyCategory(r.category) ? (
-                                  <select
-                                    value="sav"
-                                    disabled
-                                    className="h-7 rounded border border-input bg-muted text-muted-foreground px-1.5 text-[11px] cursor-not-allowed"
-                                  >
-                                    <option value="sav">SAV</option>
-                                  </select>
-                                ) : (
-                                  <select
-                                    value={r.material || 'banner'}
-                                    onChange={(e) =>
-                                      updateBulkLargeFormatRow(r.rowNumber, {
-                                        material: e.target.value as LargeFormatMaterial,
-                                      })
-                                    }
-                                    className="h-7 rounded border border-input bg-background px-1.5 text-[11px]"
-                                  >
-                                    <option value="banner">Banner</option>
-                                    <option value="sav">SAV</option>
-                                  </select>
-                                )
+                              {isLF ? (
+                                <select
+                                  value={r.subCategory || (r.material === 'sav' ? 'sav' : 'banner')}
+                                  onChange={(e) =>
+                                    updateBulkLargeFormatRow(r.rowNumber, {
+                                      subCategory: e.target.value as LargeFormatSubCategory,
+                                    })
+                                  }
+                                  className="h-7 rounded border border-input bg-background px-1.5 text-[11px]"
+                                >
+                                  {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                                    <option key={sc.value} value={sc.value}>
+                                      {sc.label}
+                                    </option>
+                                  ))}
+                                </select>
                               ) : (
                                 <span className="text-muted-foreground">—</span>
                               )}
@@ -4764,6 +4808,7 @@ export function InvoicesPage() {
 interface BuilderLine extends InvoiceLine {
   calcOpen?: boolean;
   category?: CatalogCategory;
+  lfSubCategory?: LargeFormatSubCategory;
   designerUnitPrice?: number;
   nonDesignerUnitPrice?: number;
   dimUnit?: DimensionUnit;
@@ -4879,6 +4924,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     name: '',
     code: '',
     category: 'General Printing' as CatalogCategory,
+    subCategory: 'banner' as LargeFormatSubCategory,
     material: 'banner' as LargeFormatMaterial,
     dimensionUnit: 'ft' as DimensionUnit,
     length: '',
@@ -4927,24 +4973,32 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
         ? existingDoc.lines.map((l) => {
             const matched = l.itemId ? items.find((i) => i.id === l.itemId) : undefined;
             const hasDims = Boolean(l.widthFt && l.heightFt);
-            const inferredCat: CatalogCategory = matched?.category
+            const rawCat: CatalogCategory = matched?.category
               ? matched.category
-              : l.material === 'sav'
-              ? 'Labels'
-              : hasDims
+              : l.material === 'sav' || hasDims
               ? 'Large Format Printing'
               : 'General Printing';
+            const inferredCat = getDisplayCatalogCategory(rawCat);
+            const inferredSub = isLargeFormatCategory(rawCat)
+              ? getLargeFormatSubCategory({
+                  category: rawCat,
+                  subCategory: matched?.subCategory,
+                  material: l.material === 'sav' ? 'sav' : matched?.material,
+                  name: matched?.name || l.description,
+                }) || 'banner'
+              : undefined;
             const mapped: BuilderLine = {
               itemId: l.itemId || null,
               mode: l.mode || (l.itemId ? 'catalog' : 'free_text'),
               category: inferredCat,
+              lfSubCategory: inferredSub,
               description: l.description || '',
               quantity: Math.max(1, Number(l.quantity || 1)),
               unitPrice: Math.max(0, Number(l.unitPrice || 0)),
               discount: Math.max(0, Number(l.discount || 0)),
               taxRate: Math.max(0, Number(l.taxRate || 0)),
               material: l.material || 'flexy',
-              lfMaterial: l.material === 'sav' ? 'sav' : 'banner',
+              lfMaterial: inferredSub ? subCategoryToMaterial(inferredSub) : l.material === 'sav' ? 'sav' : 'banner',
               dimUnit: 'ft',
               widthFt: l.widthFt,
               heightFt: l.heightFt,
@@ -4975,9 +5029,9 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
   }, [editId, existingDoc, hydratedId, branches, items, isInvoice, todayIso, defaultTermDays]);
 
   function applyQuickItemCalc(next: typeof itemForm): typeof itemForm {
-    const enforcedMat: LargeFormatMaterial = isSavOnlyCategory(next.category) ? 'sav' : next.material;
+    if (!isLargeFormatCategory(next.category)) return next;
+    const enforcedMat: LargeFormatMaterial = subCategoryToMaterial(next.subCategory);
     const normalized = enforcedMat === next.material ? next : { ...next, material: enforcedMat };
-    if (!isLargeFormatCategory(normalized.category)) return normalized;
     const L = Number(normalized.length);
     const B = Number(normalized.breadth);
     if (normalized.length.trim() !== '' && normalized.breadth.trim() !== '' && L > 0 && B > 0) {
@@ -5000,7 +5054,6 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
   }
 
   const quickItemIsLF = isLargeFormatCategory(itemForm.category);
-  const quickItemIsLabels = isLabelsCategory(itemForm.category);
   const quickItemLfCalc = useMemo(() => {
     if (!quickItemIsLF) return null;
     const L = Number(itemForm.length);
@@ -5010,10 +5063,10 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
       length: L,
       breadth: B,
       unit: itemForm.dimensionUnit,
-      material: isSavOnlyCategory(itemForm.category) ? 'sav' : itemForm.material,
+      material: subCategoryToMaterial(itemForm.subCategory),
       business: activeBusiness,
     });
-  }, [quickItemIsLF, itemForm.category, itemForm.length, itemForm.breadth, itemForm.dimensionUnit, itemForm.material, activeBusiness]);
+  }, [quickItemIsLF, itemForm.length, itemForm.breadth, itemForm.dimensionUnit, itemForm.subCategory, activeBusiness]);
 
   function handleDocDateChange(nextIso: string) {
     setDocDate(nextIso);
@@ -5031,9 +5084,16 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
         if (!isLargeFormatCategory(cat)) return l;
 
         if (l.calcOpen && l.widthFt && l.heightFt) {
-          const lfMat: LargeFormatMaterial = isSavOnlyCategory(cat)
-            ? 'sav'
-            : l.lfMaterial || (l.material === 'sav' ? 'sav' : matched?.material || 'banner');
+          const lfSub: LargeFormatSubCategory =
+            l.lfSubCategory ||
+            getLargeFormatSubCategory({
+              category: cat,
+              subCategory: matched?.subCategory,
+              material: l.lfMaterial || (l.material === 'sav' ? 'sav' : matched?.material),
+              name: matched?.name || l.description,
+            }) ||
+            'banner';
+          const lfMat: LargeFormatMaterial = subCategoryToMaterial(lfSub);
           const dimUnit: DimensionUnit = l.dimUnit || matched?.dimensionUnit || 'ft';
           const calc = calculateLargeFormatPricing({
             length: l.widthFt,
@@ -5043,10 +5103,11 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
             business: activeBusiness,
           });
           const unitPrice = nextTier === 'designer' ? calc.designerPrice : calc.nonDesignerPrice;
-          const label = matched ? matched.name : isLabelsCategory(cat) ? 'LABEL (SAV)' : lfMat === 'sav' ? 'SAV' : 'BANNER';
+          const label = matched ? matched.name : lfSub === 'labels' ? 'LABEL (SAV)' : lfMat === 'sav' ? 'SAV' : 'BANNER';
           const unitLbl = dimUnit === 'inches' ? 'in' : 'ft';
           const next: BuilderLine = {
             ...l,
+            lfSubCategory: lfSub,
             lfMaterial: lfMat,
             dimUnit,
             unitPrice,
@@ -5083,7 +5144,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
 
   function applySqftCalc(
     idx: number,
-    lfMaterial: LargeFormatMaterial,
+    lfSubOrMat: LargeFormatSubCategory | LargeFormatMaterial,
     lengthVal: number,
     breadthVal: number,
     dimUnit: DimensionUnit = 'ft',
@@ -5094,8 +5155,12 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     const current = lines[idx];
     const matched = current?.itemId ? items.find((i) => i.id === current.itemId) : undefined;
     const rawCat = categoryOverride || matched?.category || current?.category || LARGE_FORMAT_CATEGORY;
-    const activeCat: CatalogCategory = isLargeFormatCategory(rawCat) ? (rawCat as CatalogCategory) : LARGE_FORMAT_CATEGORY;
-    const effectiveMaterial: LargeFormatMaterial = isSavOnlyCategory(activeCat) ? 'sav' : lfMaterial;
+    const activeCat: CatalogCategory = isLargeFormatCategory(rawCat) ? LARGE_FORMAT_CATEGORY : (rawCat as CatalogCategory);
+    const lfSub: LargeFormatSubCategory =
+      lfSubOrMat === 'labels' || lfSubOrMat === 'banner' || lfSubOrMat === 'sav'
+        ? lfSubOrMat
+        : current?.lfSubCategory || 'banner';
+    const effectiveMaterial: LargeFormatMaterial = subCategoryToMaterial(lfSub);
     const calc = calculateLargeFormatPricing({
       length: L,
       breadth: B,
@@ -5104,10 +5169,11 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
       business: activeBusiness,
     });
     const unitPrice = pricingTier === 'designer' ? calc.designerPrice : calc.nonDesignerPrice;
-    const label = matched ? matched.name : isLabelsCategory(activeCat) ? 'LABEL (SAV)' : effectiveMaterial === 'sav' ? 'SAV' : 'BANNER';
+    const label = matched ? matched.name : lfSub === 'labels' ? 'LABEL (SAV)' : effectiveMaterial === 'sav' ? 'SAV' : 'BANNER';
     const unitLbl = dimUnit === 'inches' ? 'in' : 'ft';
     updateLine(idx, {
       category: activeCat,
+      lfSubCategory: lfSub,
       lfMaterial: effectiveMaterial,
       material: effectiveMaterial === 'sav' ? 'sav' : 'flexy',
       dimUnit,
@@ -5129,17 +5195,15 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     }
     const itm = items.find((i) => i.id === selectedItemId);
     if (!itm) return;
-    const cat = itm.category || 'Others';
-    const isLF = isLargeFormatCategory(cat);
-    const enforcedMat: LargeFormatMaterial | undefined = isLF
-      ? isSavOnlyCategory(cat)
-        ? 'sav'
-        : itm.material || 'banner'
-      : undefined;
+    const cat = getDisplayCatalogCategory(itm.category);
+    const isLF = isLargeFormatCategory(itm.category);
+    const lfSub = isLF ? getLargeFormatSubCategory(itm) || 'banner' : undefined;
+    const enforcedMat: LargeFormatMaterial | undefined = isLF ? subCategoryToMaterial(lfSub) : undefined;
     updateLine(idx, {
       itemId: itm.id,
       mode: 'catalog',
       category: cat,
+      lfSubCategory: lfSub,
       description: itm.name,
       unitPrice: getEffectiveItemPrice(itm, pricingTier),
       nonDesignerUnitPrice: isLF ? itm.unitPrice : undefined,
@@ -5295,7 +5359,8 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     setItemBusy(true);
     try {
       const isLF = isLargeFormatCategory(itemForm.category);
-      const effectiveMat: LargeFormatMaterial = isSavOnlyCategory(itemForm.category) ? 'sav' : itemForm.material;
+      const effectiveSub = isLF ? itemForm.subCategory : undefined;
+      const effectiveMat: LargeFormatMaterial = subCategoryToMaterial(effectiveSub);
       const lenNum = Number(itemForm.length);
       const brdNum = Number(itemForm.breadth);
       const hasDims = isLF && itemForm.length.trim() !== '' && itemForm.breadth.trim() !== '' && lenNum > 0 && brdNum > 0;
@@ -5307,6 +5372,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
         name: itemForm.name,
         code: itemForm.code,
         category: itemForm.category,
+        ...(isLF && effectiveSub ? { subCategory: effectiveSub } : {}),
         kind: itemForm.kind,
         unit: itemForm.unit || (hasDims ? itemForm.dimensionUnit : isLF ? 'sq.ft' : 'piece'),
         unitPrice: Number(itemForm.unitPrice || 0),
@@ -5323,16 +5389,18 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
         taxRate: Number(itemForm.taxRate || 0),
       });
       await refreshWorkspace();
+      const createdSub = isLF ? getLargeFormatSubCategory(created) || effectiveSub || 'banner' : undefined;
       updateLine(itemModalIdx, {
         itemId: created.id,
         mode: 'catalog',
-        category: created.category || itemForm.category,
+        category: getDisplayCatalogCategory(created.category || itemForm.category),
+        lfSubCategory: createdSub,
         description: created.name,
         unitPrice: getEffectiveItemPrice(created, pricingTier),
         nonDesignerUnitPrice: isLF ? created.unitPrice : undefined,
         designerUnitPrice: isLF ? created.designerUnitPrice : undefined,
-        lfMaterial: isLF ? (isSavOnlyCategory(created.category || itemForm.category) ? 'sav' : created.material || effectiveMat) : undefined,
-        material: isLF && (isSavOnlyCategory(created.category || itemForm.category) || created.material === 'sav') ? 'sav' : 'flexy',
+        lfMaterial: isLF ? subCategoryToMaterial(createdSub) : undefined,
+        material: isLF && subCategoryToMaterial(createdSub) === 'sav' ? 'sav' : 'flexy',
         dimUnit: isLF ? created.dimensionUnit || itemForm.dimensionUnit : undefined,
         widthFt: hasDims ? lenNum : undefined,
         heightFt: hasDims ? brdNum : undefined,
@@ -5343,6 +5411,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
         name: '',
         code: '',
         category: 'General Printing',
+        subCategory: 'banner',
         material: 'banner',
         dimensionUnit: 'ft',
         length: '',
@@ -5388,14 +5457,16 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     const cleanLines = lines
       .map((l) => {
         const matched = l.itemId ? items.find((i) => i.id === l.itemId) : undefined;
-        const cat = matched?.category || l.category || 'General Printing';
+        const cat = getDisplayCatalogCategory(matched?.category || l.category || 'General Printing');
         const isLF = isLargeFormatCategory(cat);
+        const subCategory = isLF ? l.lfSubCategory || getLargeFormatSubCategory(matched) || 'banner' : undefined;
         const dimUnit: DimensionUnit = l.dimUnit || matched?.dimensionUnit || 'ft';
         const hasDims = Boolean(l.calcOpen && isLF && l.widthFt && l.heightFt && l.widthFt > 0 && l.heightFt > 0);
         return {
           itemId: l.itemId,
           mode: l.mode || 'free_text',
           category: cat,
+          ...(isLF && subCategory ? { subCategory } : {}),
           unit: matched?.unit || (hasDims ? dimUnit : isLF ? 'sq.ft' : 'piece'),
           ...(isLF && l.designerUnitPrice !== undefined ? { designerUnitPrice: l.designerUnitPrice } : {}),
           description: l.description.trim() || subject.trim(),
@@ -5403,7 +5474,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           unitPrice: Math.max(0, Number(l.unitPrice || 0)),
           discount: Math.max(0, Number(l.discount || 0)),
           taxRate: Math.max(0, Number(l.taxRate || 0)),
-          material: hasDims ? (isSavOnlyCategory(cat) || l.lfMaterial === 'sav' ? 'sav' : 'flexy') : undefined,
+          material: hasDims ? (subCategoryToMaterial(subCategory) === 'sav' ? 'sav' : 'flexy') : undefined,
           widthFt: hasDims ? (dimUnit === 'inches' ? Math.round(((l.widthFt || 0) / 12) * 100) / 100 : l.widthFt) : undefined,
           heightFt: hasDims ? (dimUnit === 'inches' ? Math.round(((l.heightFt || 0) / 12) * 100) / 100 : l.heightFt) : undefined,
           total: l.total,
@@ -5977,38 +6048,65 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                             <option value="catalog">Catalog item</option>
                           </select>
                           {line.mode !== 'catalog' && (
-                            <select
-                              value={lineCategory}
-                              onChange={(e) => {
-                                const nextCat = e.target.value as CatalogCategory;
-                                const nextIsLF = isLargeFormatCategory(nextCat);
-                                const nextIsSavOnly = isSavOnlyCategory(nextCat);
-                                if (nextIsLF && nextIsSavOnly && (line.widthFt || 0) > 0 && (line.heightFt || 0) > 0) {
-                                  updateLine(idx, { category: nextCat, calcOpen: true, lfMaterial: 'sav', material: 'sav' });
-                                  applySqftCalc(idx, 'sav', Number(line.widthFt || 0), Number(line.heightFt || 0), line.dimUnit || 'ft', nextCat);
-                                  return;
-                                }
-                                updateLine(idx, {
-                                  category: nextCat,
-                                  calcOpen: nextIsLF,
-                                  ...(nextIsLF
-                                    ? {
-                                        lfMaterial: nextIsSavOnly ? 'sav' : line.lfMaterial || 'banner',
-                                        material: nextIsSavOnly || line.lfMaterial === 'sav' ? 'sav' : 'flexy',
-                                        dimUnit: line.dimUnit || 'ft',
-                                      }
-                                    : {}),
-                                });
-                              }}
-                              aria-label="Item category"
-                              className="h-9 rounded-md border border-input bg-background px-2 text-xs"
-                            >
-                              {CATALOG_CATEGORIES.map((cat) => (
-                                <option key={cat} value={cat}>
-                                  {cat}
-                                </option>
-                              ))}
-                            </select>
+                            <>
+                              <select
+                                value={getDisplayCatalogCategory(lineCategory)}
+                                onChange={(e) => {
+                                  const nextCat = e.target.value as CatalogCategory;
+                                  const nextIsLF = isLargeFormatCategory(nextCat);
+                                  const nextSub = line.lfSubCategory || 'banner';
+                                  const nextMat = subCategoryToMaterial(nextSub);
+                                  updateLine(idx, {
+                                    category: nextCat,
+                                    calcOpen: nextIsLF,
+                                    ...(nextIsLF
+                                      ? {
+                                          lfSubCategory: nextSub,
+                                          lfMaterial: nextMat,
+                                          material: nextMat === 'sav' ? 'sav' : 'flexy',
+                                          dimUnit: line.dimUnit || 'ft',
+                                        }
+                                      : {}),
+                                  });
+                                }}
+                                aria-label="Item category"
+                                className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                              >
+                                {UI_CATALOG_CATEGORIES.map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {cat}
+                                  </option>
+                                ))}
+                              </select>
+                              {lineIsLF && (
+                                <select
+                                  value={line.lfSubCategory || 'banner'}
+                                  onChange={(e) => {
+                                    const nextSub = e.target.value as LargeFormatSubCategory;
+                                    const L = Number(line.widthFt || 0);
+                                    const B = Number(line.heightFt || 0);
+                                    if (L > 0 && B > 0) {
+                                      applySqftCalc(idx, nextSub, L, B, line.dimUnit || 'ft', LARGE_FORMAT_CATEGORY);
+                                    } else {
+                                      const mat = subCategoryToMaterial(nextSub);
+                                      updateLine(idx, {
+                                        lfSubCategory: nextSub,
+                                        lfMaterial: mat,
+                                        material: mat === 'sav' ? 'sav' : 'flexy',
+                                      });
+                                    }
+                                  }}
+                                  aria-label="Large Format Sub-Category"
+                                  className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                                >
+                                  {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                                    <option key={sc.value} value={sc.value}>
+                                      {sc.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </>
                           )}
                           <button
                             type="button"
@@ -6066,15 +6164,26 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                         />
                         {line.mode !== 'catalog' && (
                           <p className="text-[11px] text-muted-foreground">
-                            Auto-saved to Products &amp; Services under <strong>{lineCategory}</strong> on save.
+                            Auto-saved to Products &amp; Services under{' '}
+                            <strong>
+                              {getDisplayCatalogCategory(lineCategory)}
+                              {lineIsLF ? ` (${getLargeFormatSubCategoryLabel(line.lfSubCategory || 'banner')})` : ''}
+                            </strong>{' '}
+                            on save.
                           </p>
                         )}
 
                         {line.calcOpen && lineIsLF && (() => {
-                          const lineIsSavOnly = isSavOnlyCategory(lineCategory);
-                          const lfMat: LargeFormatMaterial = lineIsSavOnly
-                            ? 'sav'
-                            : line.lfMaterial || (line.material === 'sav' ? 'sav' : 'banner');
+                          const lfSub: LargeFormatSubCategory =
+                            line.lfSubCategory ||
+                            getLargeFormatSubCategory({
+                              category: lineCategory,
+                              subCategory: matchedItem?.subCategory,
+                              material: line.lfMaterial || (line.material === 'sav' ? 'sav' : matchedItem?.material),
+                              name: matchedItem?.name || line.description,
+                            }) ||
+                            'banner';
+                          const lfMat: LargeFormatMaterial = subCategoryToMaterial(lfSub);
                           const dimUnit: DimensionUnit = line.dimUnit || 'ft';
                           const L = Number(line.widthFt || 0);
                           const B = Number(line.heightFt || 0);
@@ -6092,29 +6201,23 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                             <div className="rounded-md border border-primary/25 bg-primary/5 p-2.5 space-y-2 text-xs">
                               <div className="grid grid-cols-4 gap-1.5">
                                 <select
-                                  value={lfMat}
-                                  disabled={lineIsSavOnly}
+                                  value={lfSub}
                                   onChange={(e) =>
-                                    applySqftCalc(idx, e.target.value as LargeFormatMaterial, L, B, dimUnit, lineCategory)
+                                    applySqftCalc(idx, e.target.value as LargeFormatSubCategory, L, B, dimUnit, LARGE_FORMAT_CATEGORY)
                                   }
-                                  aria-label="Material"
-                                  className={`h-8 rounded border border-input px-1.5 ${
-                                    lineIsSavOnly ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
-                                  }`}
+                                  aria-label="Sub-Category"
+                                  className="h-8 rounded border border-input bg-background px-1.5"
                                 >
-                                  {lineIsSavOnly ? (
-                                    <option value="sav">SAV (Only)</option>
-                                  ) : (
-                                    <>
-                                      <option value="banner">Banner</option>
-                                      <option value="sav">SAV</option>
-                                    </>
-                                  )}
+                                  {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                                    <option key={sc.value} value={sc.value}>
+                                      {sc.label}
+                                    </option>
+                                  ))}
                                 </select>
                                 <select
                                   value={dimUnit}
                                   onChange={(e) =>
-                                    applySqftCalc(idx, lfMat, L, B, e.target.value as DimensionUnit)
+                                    applySqftCalc(idx, lfSub, L, B, e.target.value as DimensionUnit)
                                   }
                                   aria-label="Unit"
                                   className="h-8 rounded border border-input bg-background px-1.5"
@@ -6129,7 +6232,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                                   placeholder={`L (${dimUnit === 'inches' ? 'in' : 'ft'})`}
                                   value={line.widthFt || ''}
                                   onChange={(e) =>
-                                    applySqftCalc(idx, lfMat, Number(e.target.value || 0), B, dimUnit)
+                                    applySqftCalc(idx, lfSub, Number(e.target.value || 0), B, dimUnit)
                                   }
                                   className="h-8 rounded border border-input bg-background px-2 tabular-nums"
                                 />
@@ -6140,7 +6243,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                                   placeholder={`B (${dimUnit === 'inches' ? 'in' : 'ft'})`}
                                   value={line.heightFt || ''}
                                   onChange={(e) =>
-                                    applySqftCalc(idx, lfMat, L, Number(e.target.value || 0), dimUnit)
+                                    applySqftCalc(idx, lfSub, L, Number(e.target.value || 0), dimUnit)
                                   }
                                   className="h-8 rounded border border-input bg-background px-2 tabular-nums"
                                 />
@@ -6289,37 +6392,63 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                     </button>
                   </div>
                   {line.mode !== 'catalog' && (
-                    <select
-                      value={lineCategory}
-                      onChange={(e) => {
-                        const nextCat = e.target.value as CatalogCategory;
-                        const nextIsLF = isLargeFormatCategory(nextCat);
-                        const nextIsSavOnly = isSavOnlyCategory(nextCat);
-                        if (nextIsLF && nextIsSavOnly && (line.widthFt || 0) > 0 && (line.heightFt || 0) > 0) {
-                          updateLine(idx, { category: nextCat, calcOpen: true, lfMaterial: 'sav', material: 'sav' });
-                          applySqftCalc(idx, 'sav', Number(line.widthFt || 0), Number(line.heightFt || 0), line.dimUnit || 'ft', nextCat);
-                          return;
-                        }
-                        updateLine(idx, {
-                          category: nextCat,
-                          calcOpen: nextIsLF,
-                          ...(nextIsLF
-                            ? {
-                                lfMaterial: nextIsSavOnly ? 'sav' : line.lfMaterial || 'banner',
-                                material: nextIsSavOnly || line.lfMaterial === 'sav' ? 'sav' : 'flexy',
-                                dimUnit: line.dimUnit || 'ft',
-                              }
-                            : {}),
-                        });
-                      }}
-                      className="h-10 w-full rounded-md border border-input bg-background px-2.5 text-xs"
-                    >
-                      {CATALOG_CATEGORIES.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={getDisplayCatalogCategory(lineCategory)}
+                        onChange={(e) => {
+                          const nextCat = e.target.value as CatalogCategory;
+                          const nextIsLF = isLargeFormatCategory(nextCat);
+                          const nextSub = line.lfSubCategory || 'banner';
+                          const nextMat = subCategoryToMaterial(nextSub);
+                          updateLine(idx, {
+                            category: nextCat,
+                            calcOpen: nextIsLF,
+                            ...(nextIsLF
+                              ? {
+                                  lfSubCategory: nextSub,
+                                  lfMaterial: nextMat,
+                                  material: nextMat === 'sav' ? 'sav' : 'flexy',
+                                  dimUnit: line.dimUnit || 'ft',
+                                }
+                              : {}),
+                          });
+                        }}
+                        className="h-10 flex-1 rounded-md border border-input bg-background px-2.5 text-xs"
+                      >
+                        {UI_CATALOG_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                      {lineIsLF && (
+                        <select
+                          value={line.lfSubCategory || 'banner'}
+                          onChange={(e) => {
+                            const nextSub = e.target.value as LargeFormatSubCategory;
+                            const L = Number(line.widthFt || 0);
+                            const B = Number(line.heightFt || 0);
+                            if (L > 0 && B > 0) {
+                              applySqftCalc(idx, nextSub, L, B, line.dimUnit || 'ft', LARGE_FORMAT_CATEGORY);
+                            } else {
+                              const mat = subCategoryToMaterial(nextSub);
+                              updateLine(idx, {
+                                lfSubCategory: nextSub,
+                                lfMaterial: mat,
+                                material: mat === 'sav' ? 'sav' : 'flexy',
+                              });
+                            }
+                          }}
+                          className="h-10 rounded-md border border-input bg-background px-2.5 text-xs"
+                        >
+                          {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                            <option key={sc.value} value={sc.value}>
+                              {sc.label}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
                   )}
                   {line.mode === 'catalog' && (
                     <CatalogItemSearch
@@ -6355,10 +6484,16 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                     </p>
                   )}
                   {line.calcOpen && lineIsLF && (() => {
-                    const lineIsSavOnly = isSavOnlyCategory(lineCategory);
-                    const lfMat: LargeFormatMaterial = lineIsSavOnly
-                      ? 'sav'
-                      : line.lfMaterial || (line.material === 'sav' ? 'sav' : 'banner');
+                    const lfSub: LargeFormatSubCategory =
+                      line.lfSubCategory ||
+                      getLargeFormatSubCategory({
+                        category: lineCategory,
+                        subCategory: matchedItem?.subCategory,
+                        material: line.lfMaterial || (line.material === 'sav' ? 'sav' : matchedItem?.material),
+                        name: matchedItem?.name || line.description,
+                      }) ||
+                      'banner';
+                    const lfMat: LargeFormatMaterial = subCategoryToMaterial(lfSub);
                     const dimUnit: DimensionUnit = line.dimUnit || 'ft';
                     const L = Number(line.widthFt || 0);
                     const B = Number(line.heightFt || 0);
@@ -6376,28 +6511,22 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                       <div className="rounded-md border border-primary/25 bg-primary/5 p-2.5 space-y-2 text-xs">
                         <div className="grid grid-cols-2 gap-2">
                           <select
-                            value={lfMat}
-                            disabled={lineIsSavOnly}
+                            value={lfSub}
                             onChange={(e) =>
-                              applySqftCalc(idx, e.target.value as LargeFormatMaterial, L, B, dimUnit, lineCategory)
+                              applySqftCalc(idx, e.target.value as LargeFormatSubCategory, L, B, dimUnit, LARGE_FORMAT_CATEGORY)
                             }
-                            className={`h-9 rounded border border-input px-2 ${
-                              lineIsSavOnly ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
-                            }`}
+                            className="h-9 rounded border border-input bg-background px-2"
                           >
-                            {lineIsSavOnly ? (
-                              <option value="sav">SAV / Sticker (Only)</option>
-                            ) : (
-                              <>
-                                <option value="banner">Banner / Flexy</option>
-                                <option value="sav">SAV / Sticker</option>
-                              </>
-                            )}
+                            {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                              <option key={sc.value} value={sc.value}>
+                                {sc.label}
+                              </option>
+                            ))}
                           </select>
                           <select
                             value={dimUnit}
                             onChange={(e) =>
-                              applySqftCalc(idx, lfMat, L, B, e.target.value as DimensionUnit)
+                              applySqftCalc(idx, lfSub, L, B, e.target.value as DimensionUnit)
                             }
                             className="h-9 rounded border border-input bg-background px-2"
                           >
@@ -6411,7 +6540,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                             placeholder={`Length (${dimUnit})`}
                             value={line.widthFt || ''}
                             onChange={(e) =>
-                              applySqftCalc(idx, lfMat, Number(e.target.value || 0), B, dimUnit)
+                              applySqftCalc(idx, lfSub, Number(e.target.value || 0), B, dimUnit)
                             }
                             className="h-9 rounded border border-input bg-background px-2 tabular-nums"
                           />
@@ -6422,7 +6551,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                             placeholder={`Breadth (${dimUnit})`}
                             value={line.heightFt || ''}
                             onChange={(e) =>
-                              applySqftCalc(idx, lfMat, L, Number(e.target.value || 0), dimUnit)
+                              applySqftCalc(idx, lfSub, L, Number(e.target.value || 0), dimUnit)
                             }
                             className="h-9 rounded border border-input bg-background px-2 tabular-nums"
                           />
@@ -6857,11 +6986,13 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
               <input
                 required
                 placeholder={
-                  quickItemIsLabels
-                    ? 'Item name (e.g. Product Label Sticker 3 x 2 in)*'
-                    : quickItemIsLF
-                      ? 'Item name (e.g. Flexy Banner 5 x 3 ft)*'
-                      : 'Product or service name*'
+                  quickItemIsLF
+                    ? itemForm.subCategory === 'labels'
+                      ? 'Item name (e.g. Product Label Sticker 3 x 2 in)*'
+                      : itemForm.subCategory === 'sav'
+                        ? 'Item name (e.g. SAV Sticker 24 x 36 in)*'
+                        : 'Item name (e.g. Flexy Banner 5 x 3 ft)*'
+                    : 'Product or service name*'
                 }
                 value={itemForm.name}
                 onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })}
@@ -6876,7 +7007,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                     applyQuickItemCalc({
                       ...prev,
                       category: nextCat,
-                      material: isSavOnlyCategory(nextCat) ? 'sav' : prev.material,
+                      material: nextIsLF ? subCategoryToMaterial(prev.subCategory) : prev.material,
                       unit: nextIsLF ? prev.dimensionUnit : prev.unit === 'ft' || prev.unit === 'inches' || prev.unit === 'sq.ft' ? 'piece' : prev.unit,
                       designerUnitPrice: nextIsLF ? prev.designerUnitPrice : '',
                       length: nextIsLF ? prev.length : '',
@@ -6886,7 +7017,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                 }}
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               >
-                {CATALOG_CATEGORIES.map((cat) => (
+                {UI_CATALOG_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
                   </option>
@@ -6898,9 +7029,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 font-semibold text-foreground">
                       <Calculator className="size-3.5 text-primary" />
-                      {quickItemIsLabels
-                        ? 'Labels Calculator (SAV / Sticker only)'
-                        : 'Size & Price Calculator'}
+                      Sub-Category &amp; Size Calculator
                     </span>
                     <span className="text-[11px] text-muted-foreground">
                       {itemForm.dimensionUnit === 'inches' ? '(L × B ÷ 144) × rate' : '(L × B) × rate'}
@@ -6908,25 +7037,24 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <select
-                      value={quickItemIsLabels ? 'sav' : itemForm.material}
-                      disabled={quickItemIsLabels}
-                      onChange={(e) =>
+                      value={itemForm.subCategory}
+                      onChange={(e) => {
+                        const nextSub = e.target.value as LargeFormatSubCategory;
                         setItemForm((prev) =>
-                          applyQuickItemCalc({ ...prev, material: e.target.value as LargeFormatMaterial })
-                        )
-                      }
-                      className={`h-9 rounded-md border border-input px-2 text-xs ${
-                        quickItemIsLabels ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-background'
-                      }`}
+                          applyQuickItemCalc({
+                            ...prev,
+                            subCategory: nextSub,
+                            material: subCategoryToMaterial(nextSub),
+                          })
+                        );
+                      }}
+                      className="h-9 rounded-md border border-input bg-background px-2 text-xs"
                     >
-                      {quickItemIsLabels ? (
-                        <option value="sav">SAV / Sticker (Only)</option>
-                      ) : (
-                        <>
-                          <option value="banner">Banner / Flexy</option>
-                          <option value="sav">SAV / Sticker</option>
-                        </>
-                      )}
+                      {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                        <option key={sc.value} value={sc.value}>
+                          {sc.label}
+                        </option>
+                      ))}
                     </select>
                     <select
                       value={itemForm.dimensionUnit}

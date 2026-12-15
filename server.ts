@@ -51,9 +51,11 @@ import type {
   FormQuestionSection,
   Invoice,
   JournalEntry,
+  LargeFormatSubCategory,
   LedgerAccount,
   PayePaymentRecord,
   PayrollRun,
+  PriceSampleAddons,
   PriceSampleItem,
   PriceSampleList,
   PrintJobStatus,
@@ -9135,8 +9137,48 @@ async function startServer() {
     return category === 'Large Format Printing' || category === 'Labels';
   }
 
-  function isSavOnlyCatalogCategory(category?: string | null): boolean {
-    return category === 'Labels';
+  function isSavOnlyCatalogCategory(category?: string | null, subCategory?: string | null): boolean {
+    return category === 'Labels' || String(subCategory || '').trim().toLowerCase() === 'labels';
+  }
+
+  function normalizeServerSubCategory(
+    rawSub: unknown,
+    category?: string | null,
+    material?: unknown,
+    itemName?: unknown
+  ): LargeFormatSubCategory {
+    const sub = String(rawSub || '').trim().toLowerCase();
+    if (sub.includes('label')) return 'labels';
+    if (sub === 'sav' || sub.includes('sticker') || sub.includes('vinyl') || sub.includes('adhesive')) return 'sav';
+    if (sub === 'banner' || sub.includes('flex') || sub.includes('tarpaulin') || sub.includes('mesh')) return 'banner';
+    if (category === 'Labels') return 'labels';
+    const mat = String(material || '').trim().toLowerCase();
+    const name = String(itemName || '').trim().toLowerCase();
+    if (name.includes('label')) return 'labels';
+    if (mat === 'sav' || mat.includes('sticker') || mat.includes('vinyl')) return 'sav';
+    if (mat === 'banner' || mat.includes('flex')) return 'banner';
+    if (name.includes('sav') || name.includes('sticker') || name.includes('vinyl')) return 'sav';
+    return 'banner';
+  }
+
+  function normalizeServerPriceSampleAddons(raw: unknown): PriceSampleAddons | undefined {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const obj = raw as Record<string, unknown>;
+    const parseVal = (v: unknown): number | undefined => {
+      if (v === undefined || v === null || v === '') return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : undefined;
+    };
+    const out: PriceSampleAddons = {};
+    const labels = parseVal(obj.labels);
+    const banner = parseVal(obj.banner);
+    const sav = parseVal(obj.sav);
+    const other = parseVal(obj.other);
+    if (labels !== undefined) out.labels = labels;
+    if (banner !== undefined) out.banner = banner;
+    if (sav !== undefined) out.sav = sav;
+    if (other !== undefined) out.other = other;
+    return Object.keys(out).length > 0 ? out : undefined;
   }
 
   function normalizeServerCatalogCategory(raw: unknown): ValidCatalogCat {
@@ -9260,7 +9302,10 @@ async function startServer() {
           ? 'Large Format Printing'
           : 'Others';
       const isLF = isSizedCatalogCategory(inferredCategory);
-      const isSavOnly = isSavOnlyCatalogCategory(inferredCategory);
+      const lfSubCategory = isLF
+        ? normalizeServerSubCategory(raw?.subCategory, inferredCategory, raw?.material, desc)
+        : undefined;
+      const isSavOnly = isSavOnlyCatalogCategory(inferredCategory, lfSubCategory);
       const unit = String(raw?.unit || (isLF ? 'sq.ft' : 'piece')).trim();
       const sellPrice = Math.max(0, Number(line.unitPrice || 0));
       const area = isLF && line.widthFt && line.heightFt ? line.widthFt * line.heightFt : 0;
@@ -9275,13 +9320,9 @@ async function startServer() {
             ? basePerUnit
             : undefined;
       const lineMaterial: 'banner' | 'sav' | undefined = isLF
-        ? isSavOnly
+        ? isSavOnly || lfSubCategory === 'sav'
           ? 'sav'
-          : raw?.material === 'sav'
-            ? 'sav'
-            : raw?.material
-              ? 'banner'
-              : undefined
+          : 'banner'
         : undefined;
 
       const code = `PRT-${String(db.items.length + 52).padStart(4, '0')}`;
@@ -9291,6 +9332,7 @@ async function startServer() {
         code,
         name: desc,
         category: inferredCategory,
+        ...(isLF && lfSubCategory ? { subCategory: lfSubCategory } : {}),
         kind: (raw?.kind === 'product' ? 'product' : 'service') as 'service' | 'product',
         unit,
         unitPrice: basePerUnit,
@@ -9345,7 +9387,10 @@ async function startServer() {
     }
     const category = normalizeServerCatalogCategory(req.body.category);
     const isLF = isSizedCatalogCategory(category);
-    const isSavOnly = isSavOnlyCatalogCategory(category);
+    const lfSubCategory = isLF
+      ? normalizeServerSubCategory(req.body.subCategory, category, req.body.material, name)
+      : undefined;
+    const isSavOnly = isSavOnlyCatalogCategory(category, lfSubCategory);
     const unitPrice = Math.max(0, Number(req.body.unitPrice || 0));
     const rawDesigner = req.body.designerUnitPrice ?? req.body.designerPricePerSqft;
     const designerUnitPrice =
@@ -9354,13 +9399,10 @@ async function startServer() {
         : undefined;
     const biz = db.businesses.find((b) => b.id === req.body.businessId);
     const costPct = (biz?.productionCostPercent ?? 74) / 100;
-    const rawMat = String(req.body.material || '').trim().toLowerCase();
     const lfMaterial: 'banner' | 'sav' | undefined = isLF
-      ? isSavOnly
+      ? isSavOnly || lfSubCategory === 'sav'
         ? 'sav'
-        : rawMat === 'sav' || rawMat.includes('sticker') || rawMat.includes('vinyl')
-          ? 'sav'
-          : 'banner'
+        : 'banner'
       : undefined;
     const lfLength =
       isLF && req.body.length !== undefined && req.body.length !== '' && Number(req.body.length) > 0
@@ -9395,6 +9437,7 @@ async function startServer() {
       code,
       name,
       category,
+      ...(isLF && lfSubCategory ? { subCategory: lfSubCategory } : {}),
       kind: (req.body.kind === 'product' ? 'product' : 'service') as 'service' | 'product',
       unit: String(req.body.unit || (lfDimUnit || (isLF ? 'sq.ft' : 'piece'))).trim(),
       unitPrice,
@@ -9452,7 +9495,10 @@ async function startServer() {
       }
       const category = normalizeServerCatalogCategory(raw?.category);
       const isLF = isSizedCatalogCategory(category);
-      const isSavOnly = isSavOnlyCatalogCategory(category);
+      const lfSubCategory = isLF
+        ? normalizeServerSubCategory(raw?.subCategory, category, raw?.material, name)
+        : undefined;
+      const isSavOnly = isSavOnlyCatalogCategory(category, lfSubCategory);
       const unitPrice = Math.round(rawPrice * 100) / 100;
       const rawDes = raw?.designerUnitPrice ?? raw?.designerPricePerSqft;
       const designerVal =
@@ -9465,13 +9511,10 @@ async function startServer() {
           ? Math.max(0, Math.round(Number(rawCost) * 100) / 100)
           : Math.round(unitPrice * costPct * 100) / 100;
       const kind: 'service' | 'product' = raw?.kind === 'product' ? 'product' : 'service';
-      const rawMat = String(raw?.material || '').trim().toLowerCase();
       const lfMaterial: 'banner' | 'sav' | undefined = isLF
-        ? isSavOnly
+        ? isSavOnly || lfSubCategory === 'sav'
           ? 'sav'
-          : rawMat === 'sav' || rawMat.includes('sticker') || rawMat.includes('vinyl')
-            ? 'sav'
-            : 'banner'
+          : 'banner'
         : undefined;
       const lfLength =
         isLF && raw?.length !== undefined && raw?.length !== '' && Number(raw.length) > 0
@@ -9530,6 +9573,7 @@ async function startServer() {
         existing.taxRate = taxRate;
         existing.status = status;
         if (isLF) {
+          existing.subCategory = lfSubCategory;
           existing.material = lfMaterial;
           existing.length = lfLength;
           existing.breadth = lfBreadth;
@@ -9538,6 +9582,7 @@ async function startServer() {
           existing.designerUnitPrice = designerVal;
           existing.designerPricePerSqft = lfDesignerPerSqft;
         } else {
+          existing.subCategory = undefined;
           existing.material = undefined;
           existing.length = undefined;
           existing.breadth = undefined;
@@ -9557,6 +9602,7 @@ async function startServer() {
         code,
         name,
         category,
+        ...(isLF && lfSubCategory ? { subCategory: lfSubCategory } : {}),
         kind,
         unit,
         unitPrice,
@@ -9607,13 +9653,19 @@ async function startServer() {
     if (b.status === 'active' || b.status === 'inactive') item.status = b.status;
 
     const isLF = isSizedCatalogCategory(item.category);
-    const isSavOnly = isSavOnlyCatalogCategory(item.category);
     if (isLF) {
-      if (isSavOnly) {
+      const nextSub = normalizeServerSubCategory(
+        b.subCategory !== undefined ? b.subCategory : item.subCategory,
+        item.category,
+        b.material !== undefined ? b.material : item.material,
+        item.name
+      );
+      item.subCategory = nextSub;
+      const isSavOnly = isSavOnlyCatalogCategory(item.category, nextSub);
+      if (isSavOnly || nextSub === 'sav') {
         item.material = 'sav';
-      } else if (b.material !== undefined) {
-        const rm = String(b.material || '').trim().toLowerCase();
-        item.material = rm === 'sav' || rm.includes('sticker') || rm.includes('vinyl') ? 'sav' : 'banner';
+      } else if (b.subCategory !== undefined || b.material !== undefined || !item.material) {
+        item.material = 'banner';
       }
       if (b.length !== undefined) {
         item.length = b.length === '' || b.length === null || Number(b.length) <= 0 ? undefined : Number(b.length);
@@ -9651,6 +9703,7 @@ async function startServer() {
         item.designerPricePerSqft = Math.max(0, Number(b.designerPricePerSqft));
       }
     } else {
+      item.subCategory = undefined;
       item.material = undefined;
       item.length = undefined;
       item.breadth = undefined;
@@ -10072,12 +10125,24 @@ async function startServer() {
     if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
 
     const pricingTier = (body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
+    const subCategoryAddons = normalizeServerPriceSampleAddons(body.subCategoryAddons);
     const rawItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
     const normalizedItems: PriceSampleItem[] = [];
     for (const raw of rawItems) {
       const name = String(raw.name || '').trim();
       const unitPrice = Number(raw.unitPrice);
       if (!name || !Number.isFinite(unitPrice) || unitPrice < 0) continue;
+      const catStr = raw.category ? String(raw.category).trim() : undefined;
+      const isLFItem = catStr ? isSizedCatalogCategory(normalizeServerCatalogCategory(catStr)) : false;
+      const subCategory: LargeFormatSubCategory | undefined = isLFItem
+        ? normalizeServerSubCategory(raw.subCategory, normalizeServerCatalogCategory(catStr), raw.material, name)
+        : raw.subCategory
+          ? normalizeServerSubCategory(raw.subCategory, undefined, raw.material, name)
+          : undefined;
+      const baseRaw =
+        raw.baseUnitPrice !== undefined && raw.baseUnitPrice !== '' && raw.baseUnitPrice !== null
+          ? Number(raw.baseUnitPrice)
+          : undefined;
       const designerRaw =
         pricingTier === 'designer' &&
         raw.designerUnitPrice !== undefined &&
@@ -10089,8 +10154,12 @@ async function startServer() {
         itemId: raw.itemId ? String(raw.itemId).trim() : null,
         code: raw.code ? String(raw.code).trim() : undefined,
         name,
-        category: raw.category ? String(raw.category).trim() : undefined,
+        category: catStr,
+        ...(subCategory ? { subCategory } : {}),
         unit: String(raw.unit || 'piece').trim() || 'piece',
+        ...(baseRaw !== undefined && Number.isFinite(baseRaw) && baseRaw >= 0
+          ? { baseUnitPrice: Math.round(baseRaw * 100) / 100 }
+          : {}),
         unitPrice: Math.round(unitPrice * 100) / 100,
         ...(designerRaw !== undefined && Number.isFinite(designerRaw) && designerRaw >= 0
           ? { designerUnitPrice: Math.round(designerRaw * 100) / 100 }
@@ -10133,7 +10202,7 @@ async function startServer() {
         mode: (it.itemId ? 'catalog' : 'free_text') as 'catalog' | 'free_text',
         description: it.name,
         quantity: 1,
-        unitPrice: it.unitPrice,
+        unitPrice: it.baseUnitPrice ?? it.unitPrice,
         taxRate: 0,
       }));
       autoEnsureCatalogItemsForLines(db, req.authUser!, businessId, pseudoLines, rawItems, pricingTier);
@@ -10167,6 +10236,7 @@ async function startServer() {
       customerName: ensuredCustomer.customerName,
       ...(resolvedPhone ? { customerPhone: resolvedPhone } : {}),
       pricingTier,
+      ...(subCategoryAddons ? { subCategoryAddons } : {}),
       items: normalizedItems,
       notes: resolvedNotes,
       status,
@@ -10204,19 +10274,47 @@ async function startServer() {
     if (b.notes !== undefined) ps.notes = String(b.notes).trim();
     if (b.customerPhone !== undefined) ps.customerPhone = String(b.customerPhone).trim();
     if (b.pricingTier === 'standard' || b.pricingTier === 'designer') ps.pricingTier = b.pricingTier;
+    if (b.subCategoryAddons !== undefined) {
+      ps.subCategoryAddons = normalizeServerPriceSampleAddons(b.subCategoryAddons);
+    }
     if (Array.isArray(b.items)) {
       const nextItems: PriceSampleItem[] = [];
       for (const raw of b.items as Array<Record<string, unknown>>) {
         const name = String(raw.name || '').trim();
         const unitPrice = Number(raw.unitPrice);
         if (!name || !Number.isFinite(unitPrice) || unitPrice < 0) continue;
+        const catStr = raw.category ? String(raw.category).trim() : undefined;
+        const isLFItem = catStr ? isSizedCatalogCategory(normalizeServerCatalogCategory(catStr)) : false;
+        const subCategory: LargeFormatSubCategory | undefined = isLFItem
+          ? normalizeServerSubCategory(raw.subCategory, normalizeServerCatalogCategory(catStr), raw.material, name)
+          : raw.subCategory
+            ? normalizeServerSubCategory(raw.subCategory, undefined, raw.material, name)
+            : undefined;
+        const baseRaw =
+          raw.baseUnitPrice !== undefined && raw.baseUnitPrice !== '' && raw.baseUnitPrice !== null
+            ? Number(raw.baseUnitPrice)
+            : undefined;
+        const designerRaw =
+          ps.pricingTier === 'designer' &&
+          raw.designerUnitPrice !== undefined &&
+          raw.designerUnitPrice !== '' &&
+          raw.designerUnitPrice !== null
+            ? Number(raw.designerUnitPrice)
+            : undefined;
         nextItems.push({
           itemId: raw.itemId ? String(raw.itemId).trim() : null,
           code: raw.code ? String(raw.code).trim() : undefined,
           name,
-          category: raw.category ? String(raw.category).trim() : undefined,
+          category: catStr,
+          ...(subCategory ? { subCategory } : {}),
           unit: String(raw.unit || 'piece').trim() || 'piece',
+          ...(baseRaw !== undefined && Number.isFinite(baseRaw) && baseRaw >= 0
+            ? { baseUnitPrice: Math.round(baseRaw * 100) / 100 }
+            : {}),
           unitPrice: Math.round(unitPrice * 100) / 100,
+          ...(designerRaw !== undefined && Number.isFinite(designerRaw) && designerRaw >= 0
+            ? { designerUnitPrice: Math.round(designerRaw * 100) / 100 }
+            : {}),
           ...(raw.notes ? { notes: String(raw.notes).trim().slice(0, 300) } : {}),
         });
       }

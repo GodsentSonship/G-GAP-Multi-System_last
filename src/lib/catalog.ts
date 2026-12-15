@@ -5,6 +5,7 @@ import type {
   CatalogItem,
   DimensionUnit,
   LargeFormatMaterial,
+  LargeFormatSubCategory,
 } from '../types/ggap';
 
 export const CATALOG_CATEGORIES: readonly CatalogCategory[] = [
@@ -17,24 +18,113 @@ export const CATALOG_CATEGORIES: readonly CatalogCategory[] = [
   'Others',
 ] as const;
 
+/** Top-level categories shown in UI pickers (Labels is a sub-category of Large Format Printing) */
+export const UI_CATALOG_CATEGORIES: readonly CatalogCategory[] = [
+  'Large Format Printing',
+  'General Printing',
+  'Customization',
+  'Frames',
+  'Publications',
+  'Others',
+] as const;
+
 export const LARGE_FORMAT_CATEGORY: CatalogCategory = 'Large Format Printing';
 export const LABELS_CATEGORY: CatalogCategory = 'Labels';
+
+export const LARGE_FORMAT_SUBCATEGORIES: ReadonlyArray<{
+  value: LargeFormatSubCategory;
+  label: string;
+  material: LargeFormatMaterial;
+}> = [
+  { value: 'labels', label: 'Labels', material: 'sav' },
+  { value: 'banner', label: 'Banner (Flexy)', material: 'banner' },
+  { value: 'sav', label: 'SAV (Sticker)', material: 'sav' },
+] as const;
 
 export function isLabelsCategory(category?: string | null): boolean {
   return String(category || '').trim().toLowerCase() === LABELS_CATEGORY.toLowerCase();
 }
 
-export function isSavOnlyCategory(category?: string | null): boolean {
-  return isLabelsCategory(category);
+export function isSavOnlyCategory(category?: string | null, subCategory?: string | null): boolean {
+  return isLabelsCategory(category) || String(subCategory || '').trim().toLowerCase() === 'labels';
 }
 
 /**
- * Both 'Large Format Printing' and 'Labels' use sq.ft dimension sizing and
- * Designer vs Non-Designer pricing (Labels is locked strictly to SAV / Sticker).
+ * 'Large Format Printing' (including legacy 'Labels' rows) uses sq.ft dimension sizing
+ * and Designer vs Non-Designer pricing. Labels & SAV use SAV / Sticker rates; Banner uses Flexy rates.
  */
 export function isLargeFormatCategory(category?: string | null): boolean {
   const val = String(category || '').trim().toLowerCase();
   return val === LARGE_FORMAT_CATEGORY.toLowerCase() || val === LABELS_CATEGORY.toLowerCase();
+}
+
+export function normalizeLargeFormatSubCategory(
+  rawSub?: string | null,
+  category?: string | null,
+  material?: string | null,
+  itemName?: string | null
+): LargeFormatSubCategory {
+  const sub = String(rawSub || '').trim().toLowerCase();
+  if (sub.includes('label')) return 'labels';
+  if (sub === 'sav' || sub.includes('sticker') || sub.includes('vinyl') || sub.includes('adhesive')) return 'sav';
+  if (sub === 'banner' || sub.includes('flex') || sub.includes('tarpaulin') || sub.includes('mesh')) return 'banner';
+
+  if (isLabelsCategory(category)) return 'labels';
+
+  const mat = String(material || '').trim().toLowerCase();
+  const name = String(itemName || '').trim().toLowerCase();
+  if (name.includes('label')) return 'labels';
+  if (mat === 'sav' || mat.includes('sticker') || mat.includes('vinyl')) return 'sav';
+  if (mat === 'banner' || mat.includes('flex')) return 'banner';
+  if (name.includes('sav') || name.includes('sticker') || name.includes('vinyl')) return 'sav';
+  return 'banner';
+}
+
+export function getLargeFormatSubCategory(
+  item?: {
+    category?: string | null;
+    subCategory?: string | null;
+    material?: string | null;
+    name?: string | null;
+  } | null
+): LargeFormatSubCategory | null {
+  if (!item || !isLargeFormatCategory(item.category)) return null;
+  return normalizeLargeFormatSubCategory(item.subCategory, item.category, item.material, item.name);
+}
+
+export function getLargeFormatSubCategoryLabel(sub?: LargeFormatSubCategory | string | null): string {
+  const s = String(sub || '').trim().toLowerCase();
+  if (s === 'labels') return 'Labels';
+  if (s === 'sav') return 'SAV (Sticker)';
+  if (s === 'banner') return 'Banner (Flexy)';
+  return '';
+}
+
+export function subCategoryToMaterial(sub?: LargeFormatSubCategory | string | null): LargeFormatMaterial {
+  const s = String(sub || '').trim().toLowerCase();
+  return s === 'labels' || s === 'sav' ? 'sav' : 'banner';
+}
+
+export function getDisplayCatalogCategory(category?: string | null): CatalogCategory {
+  if (isLabelsCategory(category)) return LARGE_FORMAT_CATEGORY;
+  return (category as CatalogCategory) || 'Others';
+}
+
+export function matchesCategoryAndSubCategory(
+  item: Pick<CatalogItem, 'category' | 'subCategory' | 'material' | 'name'>,
+  categoryFilter: string,
+  subCategoryFilter: string = 'all'
+): boolean {
+  if (categoryFilter === 'all') {
+    if (subCategoryFilter === 'all') return true;
+    return getLargeFormatSubCategory(item) === subCategoryFilter;
+  }
+  if (categoryFilter === LARGE_FORMAT_CATEGORY) {
+    if (!isLargeFormatCategory(item.category)) return false;
+    if (subCategoryFilter === 'all') return true;
+    return getLargeFormatSubCategory(item) === subCategoryFilter;
+  }
+  return (item.category || 'Others') === categoryFilter;
 }
 
 export function normalizeCatalogCategory(raw?: string | null): CatalogCategory {
@@ -114,9 +204,11 @@ export function normalizeLargeFormatMaterial(
 export function enforceCategoryMaterial(
   category?: string | null,
   material?: LargeFormatMaterial | null,
-  itemName?: string | null
+  itemName?: string | null,
+  subCategory?: LargeFormatSubCategory | null
 ): LargeFormatMaterial {
-  if (isSavOnlyCategory(category)) return 'sav';
+  if (isSavOnlyCategory(category, subCategory)) return 'sav';
+  if (subCategory) return subCategoryToMaterial(subCategory);
   return material || normalizeLargeFormatMaterial(undefined, itemName);
 }
 
@@ -245,9 +337,10 @@ export interface ParsedCatalogRow {
   code: string;
   name: string;
   category: CatalogCategory;
+  subCategory?: LargeFormatSubCategory;
   kind: 'service' | 'product';
   unit: string;
-  /** May be null before clicking "Calculate Prices" on Large Format / Labels rows with Length & Breadth */
+  /** May be null before clicking "Calculate Prices" on Large Format rows with Length & Breadth */
   unitPrice: number | null;
   designerUnitPrice?: number;
   pricePerSqft?: number;
@@ -271,7 +364,13 @@ export function calculateBulkLargeFormatRows(
   const next = rows.map((row) => {
     if (!isLargeFormatCategory(row.category)) return row;
     if (!row.length || !row.breadth || row.length <= 0 || row.breadth <= 0) return row;
-    const material = enforceCategoryMaterial(row.category, row.material, row.name);
+    const subCategory = normalizeLargeFormatSubCategory(
+      row.subCategory,
+      row.category,
+      row.material,
+      row.name
+    );
+    const material = enforceCategoryMaterial(row.category, row.material, row.name, subCategory);
     const dimUnit = row.dimensionUnit || normalizeDimensionUnit(row.unit);
     const calc = calculateLargeFormatPricing({
       length: row.length,
@@ -283,6 +382,7 @@ export function calculateBulkLargeFormatRows(
     calculatedCount += 1;
     return {
       ...row,
+      subCategory,
       material,
       dimensionUnit: dimUnit,
       areaSqft: calc.areaSqft,
@@ -302,6 +402,7 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
       SKU: 'LF-001',
       Name: 'Flexy Banner 5 x 3 ft',
       Category: 'Large Format Printing',
+      'Sub-Category': 'Banner (Flexy)',
       Material: 'banner',
       Unit: 'ft',
       Length: 5,
@@ -317,6 +418,7 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
       SKU: 'LF-002',
       Name: 'SAV Sticker 24 x 36 inches',
       Category: 'Large Format Printing',
+      'Sub-Category': 'SAV (Sticker)',
       Material: 'sav',
       Unit: 'inches',
       Length: 24,
@@ -331,7 +433,8 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
     {
       SKU: 'LB-001',
       Name: 'Product Label Sticker 3 x 2 inches',
-      Category: 'Labels',
+      Category: 'Large Format Printing',
+      'Sub-Category': 'Labels',
       Material: 'sav',
       Unit: 'inches',
       Length: 3,
@@ -347,6 +450,7 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
       SKU: 'GP-001',
       Name: 'A5 Full-Colour Flyers (100 pcs)',
       Category: 'General Printing',
+      'Sub-Category': '',
       Material: '',
       Unit: 'pack',
       Length: '',
@@ -362,6 +466,7 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
       SKU: 'CU-001',
       Name: 'Branded Ceramic Mug',
       Category: 'Customization',
+      'Sub-Category': '',
       Material: '',
       Unit: 'piece',
       Length: '',
@@ -377,6 +482,7 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
       SKU: 'FR-001',
       Name: 'A3 Wooden Picture Frame',
       Category: 'Frames',
+      'Sub-Category': '',
       Material: '',
       Unit: 'piece',
       Length: '',
@@ -392,6 +498,7 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
       SKU: 'PB-001',
       Name: 'Funeral Brochure (16 Pages)',
       Category: 'Publications',
+      'Sub-Category': '',
       Material: '',
       Unit: 'book',
       Length: '',
@@ -407,6 +514,7 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
       SKU: 'OT-001',
       Name: 'Graphic Design & Typesetting',
       Category: 'Others',
+      'Sub-Category': '',
       Material: '',
       Unit: 'job',
       Length: '',
@@ -426,38 +534,43 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
     {
       Column: 'Category',
       Required: 'Required',
-      Notes: `Must be one of: ${CATALOG_CATEGORIES.join(' | ')}`,
+      Notes: `Must be one of: ${UI_CATALOG_CATEGORIES.join(' | ')}`,
+    },
+    {
+      Column: 'Sub-Category',
+      Required: 'Large Format only',
+      Notes: 'For Large Format Printing, enter: Labels | Banner (Flexy) | SAV (Sticker). Labels & SAV always use SAV rates.',
     },
     {
       Column: 'Material',
-      Required: 'LF / Labels only',
-      Notes: 'Enter "banner" (or "flexy") or "sav" (sticker). Note: Labels always use "sav" (Sticker) only.',
+      Required: 'Large Format only',
+      Notes: 'Enter "banner" (flexy) or "sav" (sticker). Labels and SAV (Sticker) always use "sav".',
     },
     {
       Column: 'Unit',
       Required: 'Optional',
-      Notes: 'For Large Format Printing & Labels, enter "ft" or "inches" to enable auto price calculation. Other units: piece, pack, book, job, set.',
+      Notes: 'For Large Format Printing, enter "ft" or "inches" to enable auto price calculation. Other units: piece, pack, book, job, set.',
     },
     {
       Column: 'Length',
-      Required: 'LF / Labels auto-calc',
+      Required: 'Large Format auto-calc',
       Notes: 'Numeric length (L). Combined "Size" column like "5 x 3" or "24 x 36" is also supported.',
     },
     {
       Column: 'Breadth',
-      Required: 'LF / Labels auto-calc',
+      Required: 'Large Format auto-calc',
       Notes: 'Numeric breadth (B). Formula: ft => (L * B) * sq.ft rate; inches => (L * B / 144) * sq.ft rate.',
     },
     { Column: 'Kind', Required: 'Optional', Notes: 'service or product (defaults to service).' },
     {
       Column: `Non-Designer Price (${currency})`,
-      Required: 'Required (or blank for LF/Labels)',
-      Notes: 'Leave blank for Large Format or Labels items with Length & Breadth, then click "Calculate Prices" after uploading.',
+      Required: 'Required (or blank for Large Format)',
+      Notes: 'Leave blank for Large Format items with Length & Breadth, then click "Calculate Prices" after uploading.',
     },
     {
       Column: `Designer Price (${currency})`,
-      Required: 'LF / Labels only',
-      Notes: 'Calculated automatically when you click "Calculate Prices" for Large Format & Labels items; leave blank for other categories.',
+      Required: 'Large Format only',
+      Notes: 'Calculated automatically when you click "Calculate Prices" for Large Format items; leave blank for other categories.',
     },
     {
       Column: `Cost Price (${currency})`,
@@ -473,7 +586,7 @@ export function downloadCatalogTemplateXlsx(currency = 'GHS'): void {
       {
         name: 'Products_Services',
         rows: sampleRows,
-        columnWidths: [12, 32, 24, 12, 10, 10, 10, 10, 24, 22, 18, 9, 10],
+        columnWidths: [12, 32, 24, 18, 12, 10, 10, 10, 10, 24, 22, 18, 9, 10],
       },
       {
         name: 'Instructions',
@@ -562,8 +675,10 @@ export async function parseCatalogExcelFile(
     }
 
     const rawCat = String(pickCell(rec, ['category', 'group', 'department']) || '').trim();
-    const category = normalizeCatalogCategory(rawCat);
-    const largeFormat = isLargeFormatCategory(category);
+    const rawSub = String(pickCell(rec, ['sub-category', 'subcategory', 'sub category', 'subtype']) || '').trim();
+    const parsedCat = normalizeCatalogCategory(rawCat);
+    const largeFormat = isLargeFormatCategory(parsedCat);
+    const category: CatalogCategory = largeFormat ? LARGE_FORMAT_CATEGORY : parsedCat;
 
     const rawKind = String(pickCell(rec, ['kind', 'type']) || 'service').trim().toLowerCase();
     const kind: 'service' | 'product' = rawKind === 'product' ? 'product' : 'service';
@@ -574,10 +689,12 @@ export async function parseCatalogExcelFile(
     let breadth: number | undefined;
     let dimensionUnit: DimensionUnit | undefined;
     let material: LargeFormatMaterial | undefined;
+    let subCategory: LargeFormatSubCategory | undefined;
 
     if (largeFormat) {
       const rawMat = String(pickCell(rec, ['material', 'media', 'substrate']) || '').trim();
-      material = isSavOnlyCategory(category) ? 'sav' : normalizeLargeFormatMaterial(rawMat, name);
+      subCategory = normalizeLargeFormatSubCategory(rawSub, parsedCat, rawMat, name);
+      material = subCategoryToMaterial(subCategory);
 
       const lenVal = parseNumber(pickCell(rec, ['length', 'length (l)', 'len', 'l', 'height', 'h']));
       const brdVal = parseNumber(pickCell(rec, ['breadth', 'breath', 'breadth (b)', 'width', 'w', 'b']));
@@ -641,6 +758,7 @@ export async function parseCatalogExcelFile(
       code,
       name,
       category,
+      ...(largeFormat && subCategory ? { subCategory } : {}),
       kind,
       unit,
       unitPrice: unitPriceVal !== undefined && unitPriceVal >= 0 ? Math.round(unitPriceVal * 100) / 100 : null,
