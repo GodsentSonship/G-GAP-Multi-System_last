@@ -10150,6 +10150,14 @@ async function startServer() {
     const sampleNumber = `PSL-2026-${String(db.priceSamples.length + 1).padStart(4, '0')}`;
     const title = String(body.title || '').trim() || `Sample Price List for ${ensuredCustomer.customerName}`;
     const status = body.status === 'sent' ? 'sent' : 'draft';
+    const rawNotes = String(body.notes || '').trim();
+    const printingOnlyNote =
+      "Prices listed are for printing only. A designer's fee will be charged and added to the price list to make up the full bill.";
+    const resolvedNotes =
+      pricingTier === 'standard' && !/printing only/i.test(rawNotes)
+        ? [printingOnlyNote, rawNotes].filter(Boolean).join('\n')
+        : rawNotes;
+
     const record: PriceSampleList = {
       id: `ps-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
       businessId,
@@ -10160,7 +10168,7 @@ async function startServer() {
       ...(resolvedPhone ? { customerPhone: resolvedPhone } : {}),
       pricingTier,
       items: normalizedItems,
-      notes: String(body.notes || '').trim(),
+      notes: resolvedNotes,
       status,
       createdBy: req.authUser!.fullName || req.authUser!.email,
       createdAt: new Date().toISOString(),
@@ -10248,7 +10256,11 @@ async function startServer() {
       .map((it) => `${it.name}: ${currency} ${Number(it.unitPrice || 0).toFixed(2)}/${it.unit}`)
       .join('; ');
     const moreText = ps.items.length > 3 ? ` (+${ps.items.length - 3} more)` : '';
-    const defaultMsg = `Hello ${ps.customerName}, sample prices from ${biz.name} (${ps.sampleNumber}): ${previewItems}${moreText}. Full price list: ${sampleLink}`;
+    const smsNote =
+      ps.pricingTier !== 'designer'
+        ? " Note: Prices are for printing only; a designer's fee will be added to the price list to make up the full bill."
+        : '';
+    const defaultMsg = `Hello ${ps.customerName}, sample prices from ${biz.name} (${ps.sampleNumber}): ${previewItems}${moreText}.${smsNote} Full price list: ${sampleLink}`;
     const message = String(req.body?.message || defaultMsg).trim();
     const result = await sendSmsViaGateway(biz, phone, message);
     appendAudit(

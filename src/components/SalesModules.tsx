@@ -48,6 +48,7 @@ import {
   type BlacklistMatch,
 } from '../lib/blacklist';
 import { CatalogItemSearch, ItemDescriptionAutocomplete } from './CatalogItemSearch';
+import { CustomerSearchSelect } from './CustomerSearchSelect';
 import {
   CATALOG_CATEGORIES,
   LARGE_FORMAT_CATEGORY,
@@ -4788,7 +4789,10 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
   const existingDoc = isInvoice ? existingInv : existingQt;
 
   const customers = useMemo(
-    () => (workspace?.customers || []).filter((c) => c.businessId === bizId),
+    () =>
+      (workspace?.customers || [])
+        .filter((c) => c.businessId === bizId)
+        .sort((a, b) => a.name.localeCompare(b.name)),
     [workspace?.customers, bizId]
   );
   const items = useMemo(
@@ -4856,9 +4860,19 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
   ]);
 
   // Quick-create modals
+  const [customerSearchDraft, setCustomerSearchDraft] = useState('');
   const [custModalOpen, setCustModalOpen] = useState(false);
   const [custForm, setCustForm] = useState({ name: '', partyType: 'individual', phone: '', email: '', address: '' });
   const [custBusy, setCustBusy] = useState(false);
+
+  function openNewCustomerModal(prefillName?: string) {
+    const candidateName = (prefillName ?? customerSearchDraft).trim();
+    setCustForm((prev) => ({
+      ...prev,
+      name: candidateName,
+    }));
+    setCustModalOpen(true);
+  }
 
   const [itemModalIdx, setItemModalIdx] = useState<number | null>(null);
   const [itemForm, setItemForm] = useState({
@@ -5259,6 +5273,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
       const created = await api.createCustomer({ businessId: bizId, ...custForm });
       await refreshWorkspace();
       setCustomerId(created.id);
+      setCustomerSearchDraft('');
       setCustForm({ name: '', partyType: 'individual', phone: '', email: '', address: '' });
       setCustModalOpen(false);
       toast(`Customer "${created.name}" created and selected.`);
@@ -5707,29 +5722,31 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                 </label>
                 <button
                   type="button"
-                  onClick={() => setCustModalOpen(true)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer whitespace-nowrap"
+                  disabled={customerLockedForPaidInvoice}
+                  onClick={() => openNewCustomerModal()}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
                   <Plus className="size-3.5" />
                   {vocab.newCustomerLabel}
                 </button>
               </div>
-              <select
+              <CustomerSearchSelect
+                customers={customers}
                 value={customerId}
                 disabled={customerLockedForPaidInvoice}
-                onChange={(e) => setCustomerId(e.target.value)}
-                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-60"
-              >
-                <option value="walk-in">Walk-in customer</option>
-                {!customerLockedForPaidInvoice && (
-                  <option value="new-inline">+ Enter new customer (auto-save to customer list)</option>
-                )}
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} {c.phone ? `(${c.phone})` : ''}{c.isBlacklisted ? ' [BLACKLISTED]' : ''}
-                  </option>
-                ))}
-              </select>
+                allowNewInline={!customerLockedForPaidInvoice}
+                walkInLabel="Walk-in customer"
+                walkInSubLabel={`One-off ${isInvoice ? 'invoice' : 'quotation'} without saving to directory`}
+                newCustomerLabel={vocab.newCustomerLabel}
+                onSearchTextChange={setCustomerSearchDraft}
+                onCreateWithName={(typed) => openNewCustomerModal(typed)}
+                onChange={(next) => {
+                  setCustomerId(next);
+                  if (next === 'new-inline' && customerSearchDraft.trim() && !newCustInline.name.trim()) {
+                    setNewCustInline((prev) => ({ ...prev, name: customerSearchDraft.trim() }));
+                  }
+                }}
+              />
               {customerLockedForPaidInvoice && existingInv && (
                 <p className="text-[11px] text-muted-foreground">
                   Customer is locked because {formatMoney(existingInv.paidAmount, currency)} in payments is already recorded.

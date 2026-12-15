@@ -2152,9 +2152,15 @@ export function PublicPriceSamplePage({ sampleId }: { sampleId: string }) {
                 </table>
               </div>
 
-              {sample.notes && (
-                <div className="border-t border-border pt-4 text-xs text-muted-foreground whitespace-pre-line">
-                  {sample.notes}
+              {(sample.notes || sample.pricingTier !== 'designer') && (
+                <div className="border-t border-border pt-4 space-y-2 text-xs text-muted-foreground whitespace-pre-line">
+                  {sample.pricingTier !== 'designer' &&
+                    !/printing only/i.test(sample.notes || '') && (
+                      <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 font-medium text-foreground">
+                        Note: Prices listed are for printing only. A designer&apos;s fee will be charged and added to the price list to make up the full bill.
+                      </p>
+                    )}
+                  {sample.notes && <p>{sample.notes}</p>}
                 </div>
               )}
 
