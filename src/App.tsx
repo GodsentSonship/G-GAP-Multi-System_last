@@ -34,6 +34,8 @@ import {
   CustomerMessagesPage,
   CustomersPage,
   DebtorsPage,
+  EditInvoicePage,
+  EditQuotationPage,
   InvoiceDetailPage,
   InvoicesPage,
   ItemsPage,
@@ -271,14 +273,22 @@ function AppRouter() {
     if (path === '/sales/quotations') return <QuotationsPage />;
     if (path === '/sales/quotations/new') return <NewQuotationPage />;
     if (path.startsWith('/sales/quotations/')) {
-      const quoteId = path.replace('/sales/quotations/', '');
-      return <QuotationDetailPage quoteId={quoteId} />;
+      const rest = path.replace('/sales/quotations/', '');
+      if (rest.endsWith('/edit')) {
+        const quoteId = rest.slice(0, -'/edit'.length);
+        return <EditQuotationPage quoteId={quoteId} />;
+      }
+      return <QuotationDetailPage quoteId={rest} />;
     }
     if (path === '/sales/invoices') return <InvoicesPage />;
     if (path === '/sales/invoices/new') return <NewInvoicePage />;
     if (path.startsWith('/sales/invoices/')) {
-      const invId = path.replace('/sales/invoices/', '');
-      return <InvoiceDetailPage invoiceId={invId} />;
+      const rest = path.replace('/sales/invoices/', '');
+      if (rest.endsWith('/edit')) {
+        const invId = rest.slice(0, -'/edit'.length);
+        return <EditInvoicePage invoiceId={invId} />;
+      }
+      return <InvoiceDetailPage invoiceId={rest} />;
     }
     if (path === '/sales/payments') return <PaymentsPage />;
     if (path === '/sales/debtors') return <DebtorsPage />;

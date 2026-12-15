@@ -407,6 +407,8 @@ export interface Invoice {
   sourceSystem?: string;
   notes: string;
   createdAt: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface Quotation {
@@ -445,6 +447,8 @@ export interface Quotation {
   smsSentAt?: string;
   whatsappSentAt?: string;
   notes: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface PriceSampleItem {
@@ -559,6 +563,8 @@ export interface PurchaseOrder {
   moneyAccountId?: string;
   expenseId?: string;
   status: 'ordered' | 'received' | 'cancelled';
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface StockCountItemLine {

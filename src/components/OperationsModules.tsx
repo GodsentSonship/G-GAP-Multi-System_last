@@ -1399,8 +1399,287 @@ export function StockLevelsPage() {
   );
 }
 
+function EditPurchaseOrderModal({
+  po,
+  suppliers,
+  moneyAccounts,
+  currency,
+  onClose,
+  onSaved,
+}: {
+  po: PurchaseOrder | null;
+  suppliers: Supplier[];
+  moneyAccounts: Array<{ id: string; name: string; balance: number }>;
+  currency: string;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const { toast } = useApp();
+  const [supplierId, setSupplierId] = useState('');
+  const [supplierName, setSupplierName] = useState('');
+  const [supplierPhone, setSupplierPhone] = useState('');
+  const [orderDate, setOrderDate] = useState('');
+  const [itemsSummary, setItemsSummary] = useState('');
+  const [totalAmount, setTotalAmount] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'mobile_money' | 'bank_transfer'>('cash');
+  const [moneyAccountId, setMoneyAccountId] = useState('');
+  const [status, setStatus] = useState<'ordered' | 'received' | 'cancelled'>('ordered');
+  const [saving, setSaving] = useState(false);
+
+  React.useEffect(() => {
+    if (!po) return;
+    setSupplierId(po.supplierId || '');
+    setSupplierName(po.supplierName || '');
+    setSupplierPhone(po.supplierPhone || '');
+    setOrderDate(po.orderDate || new Date().toISOString().slice(0, 10));
+    setItemsSummary(po.itemsSummary || '');
+    setTotalAmount(String(po.totalAmount ?? 0));
+    setPaymentMethod(po.paymentMethod || 'cash');
+    setMoneyAccountId(po.moneyAccountId || moneyAccounts[0]?.id || '');
+    setStatus(po.status || 'ordered');
+  }, [po, moneyAccounts]);
+
+  if (!po) return null;
+
+  async function submitEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!po) return;
+    if (!supplierId && !supplierName.trim()) {
+      toast('Select a supplier or enter a supplier name.', 'error');
+      return;
+    }
+    if (!itemsSummary.trim()) {
+      toast('Enter items or materials purchased.', 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.updatePurchaseOrder(po.id, {
+        supplierId: supplierId || '',
+        supplierName: supplierName.trim(),
+        supplierPhone: supplierPhone.trim(),
+        isUnknownSupplier: !supplierId,
+        orderDate,
+        itemsSummary: itemsSummary.trim(),
+        totalAmount: Number(totalAmount || 0),
+        paymentMethod,
+        moneyAccountId,
+        status,
+      });
+      await onSaved();
+      toast(`Purchase order ${po.poNumber} updated.`);
+      onClose();
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onClick={() => !saving && onClose()}
+    >
+      <form
+        onSubmit={submitEdit}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+      >
+        <div className="flex items-center justify-between border-b border-border pb-3">
+          <div>
+            <h2 className="text-lg font-semibold">Edit Purchase Order {po.poNumber}</h2>
+            <p className="text-xs text-muted-foreground">
+              Changes to total or money account automatically reconcile the linked expense and account balance.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="rounded p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Supplier from List
+            </label>
+            <select
+              value={supplierId}
+              onChange={(e) => {
+                const val = e.target.value;
+                setSupplierId(val);
+                if (val) {
+                  const sup = suppliers.find((s) => s.id === val);
+                  if (sup) {
+                    setSupplierName(sup.name);
+                    setSupplierPhone(sup.phone || sup.momoNumber || '');
+                  }
+                }
+              }}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="">-- Custom / Walk-in Supplier --</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} {s.phone ? `(${s.phone})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Supplier Name *
+            </label>
+            <input
+              required
+              readOnly={Boolean(supplierId)}
+              value={supplierName}
+              onChange={(e) => setSupplierName(e.target.value)}
+              className={`h-10 w-full rounded-md border border-input px-3 text-sm ${
+                supplierId ? 'bg-muted/40 font-medium' : 'bg-background'
+              }`}
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Supplier Phone
+            </label>
+            <input
+              value={supplierPhone}
+              onChange={(e) => setSupplierPhone(e.target.value)}
+              placeholder="e.g. 024..."
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Order Date *
+            </label>
+            <input
+              type="date"
+              required
+              value={orderDate}
+              onChange={(e) => setOrderDate(e.target.value)}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium text-muted-foreground">
+            Items / Materials Bought *
+          </label>
+          <input
+            required
+            value={itemsSummary}
+            onChange={(e) => setItemsSummary(e.target.value)}
+            className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+          />
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Total Amount ({currency}) *
+            </label>
+            <input
+              required
+              type="number"
+              step="0.01"
+              min="0"
+              value={totalAmount}
+              onChange={(e) => setTotalAmount(e.target.value)}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Payment Method
+            </label>
+            <select
+              value={paymentMethod}
+              onChange={(e) =>
+                setPaymentMethod(e.target.value as 'cash' | 'mobile_money' | 'bank_transfer')
+              }
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="cash">Cash</option>
+              <option value="mobile_money">Mobile Money</option>
+              <option value="bank_transfer">Bank Transfer</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Status
+            </label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as 'ordered' | 'received' | 'cancelled')}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="ordered">Ordered</option>
+              <option value="received">Received</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </div>
+        </div>
+
+        {moneyAccounts.length > 0 && (
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground">
+              Paid From Account
+            </label>
+            <select
+              value={moneyAccountId}
+              onChange={(e) => setMoneyAccountId(e.target.value)}
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            >
+              {moneyAccounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} ({formatMoney(a.balance, currency)})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2 pt-2 border-t border-border">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="h-9 rounded-md border border-border px-4 text-xs font-medium hover:bg-secondary cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="h-9 rounded-md bg-primary px-5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+          >
+            {saving ? 'Saving...' : 'Save Changes'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 export function PurchaseOrdersPage() {
-  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const orders = (workspace?.purchaseOrders || []).filter((p) => p.businessId === bizId);
@@ -1439,6 +1718,7 @@ export function PurchaseOrdersPage() {
     moneyAccountId: '',
   });
   const [deletePo, setDeletePo] = useState<PurchaseOrder | null>(null);
+  const [editingPo, setEditingPo] = useState<PurchaseOrder | null>(null);
   const [busy, setBusy] = useState(false);
 
   const selectedSupplier: Supplier | undefined = useMemo(
@@ -1917,6 +2197,17 @@ export function PurchaseOrdersPage() {
                     <StatusLabel status={po.status} />
                   </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                    {isCeo && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingPo(po)}
+                        title={`Edit ${po.poNumber}`}
+                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] font-medium text-foreground hover:bg-secondary cursor-pointer"
+                      >
+                        <Pencil className="size-3" />
+                        Edit
+                      </button>
+                    )}
                     {po.status === 'ordered' ? (
                       <>
                         <button
@@ -1962,13 +2253,25 @@ export function PurchaseOrdersPage() {
         onConfirm={() => void confirmDeletePo()}
         onCancel={() => setDeletePo(null)}
       />
+      <EditPurchaseOrderModal
+        po={editingPo}
+        suppliers={suppliers}
+        moneyAccounts={moneyAccounts}
+        currency={currency}
+        onClose={() => setEditingPo(null)}
+        onSaved={async () => {
+          await refreshWorkspace();
+        }}
+      />
     </div>
   );
 }
 
 export function PurchaseOrderDetailPage({ poId }: { poId: string }) {
-  const { workspace, navigate, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const po = workspace?.purchaseOrders.find((p) => p.id === poId);
+  const [editOpen, setEditOpen] = useState(false);
 
   if (!po) {
     return (
@@ -1977,6 +2280,13 @@ export function PurchaseOrderDetailPage({ poId }: { poId: string }) {
       </div>
     );
   }
+
+  const currency = activeBusiness?.currency || 'GHS';
+  const suppliers = (workspace?.suppliers || [])
+    .filter((s) => s.businessId === po.businessId)
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const moneyAccounts = (workspace?.moneyAccounts || []).filter((m) => m.businessId === po.businessId);
 
   async function receive() {
     try {
@@ -1990,13 +2300,25 @@ export function PurchaseOrderDetailPage({ poId }: { poId: string }) {
 
   return (
     <div className="max-w-2xl space-y-5">
-      <button
-        type="button"
-        onClick={() => navigate('/inventory/purchases')}
-        className="text-sm text-muted-foreground hover:text-foreground cursor-pointer"
-      >
-        ← Back to Purchase Orders
-      </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => navigate('/inventory/purchases')}
+          className="text-sm text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          ← Back to Purchase Orders
+        </button>
+        {isCeo && (
+          <button
+            type="button"
+            onClick={() => setEditOpen(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+          >
+            <Pencil className="size-3.5" />
+            Edit Purchase Order
+          </button>
+        )}
+      </div>
       <div className="rounded-xl border border-border bg-card p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
           <div>
@@ -2023,7 +2345,7 @@ export function PurchaseOrderDetailPage({ poId }: { poId: string }) {
         </div>
         <div className="flex items-center justify-between border-t border-border pt-4">
           <span className="font-semibold">Total Order Amount</span>
-          <span className="text-xl font-bold tabular-nums text-primary">{formatMoney(po.totalAmount)}</span>
+          <span className="text-xl font-bold tabular-nums text-primary">{formatMoney(po.totalAmount, currency)}</span>
         </div>
         {po.status === 'ordered' && (
           <button
@@ -2035,6 +2357,17 @@ export function PurchaseOrderDetailPage({ poId }: { poId: string }) {
           </button>
         )}
       </div>
+
+      <EditPurchaseOrderModal
+        po={editOpen ? po : null}
+        suppliers={suppliers}
+        moneyAccounts={moneyAccounts}
+        currency={currency}
+        onClose={() => setEditOpen(false)}
+        onSaved={async () => {
+          await refreshWorkspace();
+        }}
+      />
     </div>
   );
 }

@@ -373,7 +373,7 @@ export function getSectionPermissionState(
 export function getRequiredPermissionForPath(rawPath: string): RequiredAccess {
   const path = (rawPath || '/').split('?')[0].replace(/\/+$/, '') || '/';
 
-  // CEO-only administration pages
+  // CEO-only administration & document edit pages
   if (
     path === '/users' ||
     path.startsWith('/users/') ||
@@ -381,7 +381,8 @@ export function getRequiredPermissionForPath(rawPath: string): RequiredAccess {
     path.startsWith('/admin/control-access/') ||
     path === '/admin/data-restore' ||
     path.startsWith('/admin/data-restore/') ||
-    path === '/businesses/new'
+    path === '/businesses/new' ||
+    /^\/sales\/(invoices|quotations)\/[^/]+\/edit$/.test(path)
   ) {
     return 'ceo_only';
   }

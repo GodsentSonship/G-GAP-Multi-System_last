@@ -112,6 +112,7 @@ import type {
   InvoiceLine,
   LargeFormatMaterial,
   PublicInquiry,
+  Quotation,
   Supplier,
   WhatsAppBroadcastGroupLink,
   WhatsappSessionStatus,
@@ -3945,6 +3946,17 @@ export function QuotationsPage() {
                             </button>
                           </>
                         )}
+                        {isCeo && q.status !== 'converted' && (
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/sales/quotations/${q.id}/edit`)}
+                            title={`Edit ${q.quoteNumber}`}
+                            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] font-medium text-foreground hover:bg-secondary cursor-pointer"
+                          >
+                            <Pencil className="size-3" />
+                            Edit
+                          </button>
+                        )}
                         {(isCeo || (q.status !== 'accepted' && q.status !== 'converted')) && (
                           <button
                             type="button"
@@ -4159,6 +4171,16 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
               className="min-h-[38px] rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:bg-primary/90 cursor-pointer"
             >
               Convert to invoice →
+            </button>
+          )}
+          {isCeo && qt.status !== 'converted' && (
+            <button
+              type="button"
+              onClick={() => navigate(`/sales/quotations/${qt.id}/edit`)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+            >
+              <Pencil className="size-3.5" />
+              Edit quotation
             </button>
           )}
           {(isCeo || (qt.status !== 'accepted' && qt.status !== 'converted')) && (
@@ -4437,7 +4459,8 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
 }
 
 export function InvoicesPage() {
-  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [sortBy, setSortBy] = useState('newest');
@@ -4689,6 +4712,17 @@ export function InvoicesPage() {
                       >
                         Open
                       </button>
+                      {isCeo && (
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/sales/invoices/${inv.id}/edit`)}
+                          title={`Edit ${inv.invoiceNumber}`}
+                          className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] font-medium text-foreground hover:bg-secondary cursor-pointer"
+                        >
+                          <Pencil className="size-3" />
+                          Edit
+                        </button>
+                      )}
                       {inv.paidAmount === 0 && (
                         <button
                           type="button"
@@ -4735,13 +4769,23 @@ interface BuilderLine extends InvoiceLine {
   lfMaterial?: LargeFormatMaterial;
 }
 
-function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
-  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; editId?: string }) {
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const vocab = getDocVocabulary(activeBusiness?.industry);
   const isInvoice = mode === 'invoice';
+  const isEditing = Boolean(editId);
   const defaultTermDays = isInvoice ? 5 : 14;
+
+  const existingInv = isInvoice && editId
+    ? (workspace?.invoices || []).find((i) => i.id === editId)
+    : undefined;
+  const existingQt = !isInvoice && editId
+    ? (workspace?.quotations || []).find((q) => q.id === editId)
+    : undefined;
+  const existingDoc = isInvoice ? existingInv : existingQt;
 
   const customers = useMemo(
     () => (workspace?.customers || []).filter((c) => c.businessId === bizId),
@@ -4761,6 +4805,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
   );
 
   const todayIso = new Date().toISOString().slice(0, 10);
+  const [hydratedId, setHydratedId] = useState<string | null>(null);
   const [customerId, setCustomerId] = useState<string>('walk-in');
   const [newCustInline, setNewCustInline] = useState({
     name: '',
@@ -4778,6 +4823,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
   const [jobReference, setJobReference] = useState('');
   const [deliveryDate, setDeliveryDate] = useState('');
   const [artworkStatus, setArtworkStatus] = useState('Not specified');
+  const [quoteStatusEdit, setQuoteStatusEdit] = useState<'draft' | 'sent' | 'accepted' | 'declined'>('sent');
   const [notes, setNotes] = useState(
     activeBusiness?.paymentSettings?.invoicePaymentInstructions || ''
   );
@@ -4831,6 +4877,88 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
   });
   const [itemBusy, setItemBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!editId || !existingDoc) return;
+    if (hydratedId === existingDoc.id) return;
+    setHydratedId(existingDoc.id);
+    const hasCust = existingDoc.customerId && existingDoc.customerId !== 'walk-in';
+    setCustomerId(hasCust ? existingDoc.customerId : 'walk-in');
+    setPricingTier(existingDoc.pricingTier === 'designer' ? 'designer' : 'standard');
+    setBranchId(existingDoc.branchId || branches[0]?.id || '');
+    setDocDate(
+      isInvoice
+        ? (existingDoc as Invoice).issueDate || todayIso
+        : (existingDoc as Quotation).quoteDate || todayIso
+    );
+    setEndDate(
+      isInvoice
+        ? (existingDoc as Invoice).dueDate || addDaysIso(todayIso, defaultTermDays)
+        : (existingDoc as Quotation).expiryDate || addDaysIso(todayIso, defaultTermDays)
+    );
+    setEndDateManual(true);
+    setSubject(existingDoc.subject || '');
+    setJobReference(existingDoc.jobReference || '');
+    setDeliveryDate(existingDoc.deliveryDate || '');
+    setArtworkStatus(existingDoc.artworkStatus || 'Not specified');
+    setNotes(existingDoc.notes || '');
+    if (!isInvoice) {
+      const st = (existingDoc as Quotation).status;
+      if (st === 'draft' || st === 'sent' || st === 'accepted' || st === 'declined') {
+        setQuoteStatusEdit(st);
+      }
+    }
+    const hydratedLines: BuilderLine[] =
+      existingDoc.lines && existingDoc.lines.length > 0
+        ? existingDoc.lines.map((l) => {
+            const matched = l.itemId ? items.find((i) => i.id === l.itemId) : undefined;
+            const hasDims = Boolean(l.widthFt && l.heightFt);
+            const inferredCat: CatalogCategory = matched?.category
+              ? matched.category
+              : l.material === 'sav'
+              ? 'Labels'
+              : hasDims
+              ? 'Large Format Printing'
+              : 'General Printing';
+            const mapped: BuilderLine = {
+              itemId: l.itemId || null,
+              mode: l.mode || (l.itemId ? 'catalog' : 'free_text'),
+              category: inferredCat,
+              description: l.description || '',
+              quantity: Math.max(1, Number(l.quantity || 1)),
+              unitPrice: Math.max(0, Number(l.unitPrice || 0)),
+              discount: Math.max(0, Number(l.discount || 0)),
+              taxRate: Math.max(0, Number(l.taxRate || 0)),
+              material: l.material || 'flexy',
+              lfMaterial: l.material === 'sav' ? 'sav' : 'banner',
+              dimUnit: 'ft',
+              widthFt: l.widthFt,
+              heightFt: l.heightFt,
+              total: Number(l.total || 0),
+              calcOpen: hasDims,
+            };
+            mapped.total = computeLineTotal(mapped);
+            return mapped;
+          })
+        : [
+            {
+              itemId: null,
+              mode: 'free_text',
+              category: 'General Printing',
+              description: '',
+              quantity: 1,
+              unitPrice: 0,
+              discount: 0,
+              taxRate: 0,
+              material: 'flexy',
+              widthFt: 3,
+              heightFt: 2,
+              total: 0,
+              calcOpen: false,
+            },
+          ];
+    setLines(hydratedLines);
+  }, [editId, existingDoc, hydratedId, branches, items, isInvoice, todayIso, defaultTermDays]);
 
   function applyQuickItemCalc(next: typeof itemForm): typeof itemForm {
     const enforcedMat: LargeFormatMaterial = isSavOnlyCategory(next.category) ? 'sav' : next.material;
@@ -5069,9 +5197,18 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
       ? undefined
       : customers.find((c) => c.id === customerId);
   const custLimit = selectedCustomer?.debtLimit || activeBusiness?.debtLimit || 200;
-  const depositNow = isInvoice && recordDeposit ? Math.min(totals.grandTotal, Math.max(0, Number(depositAmount || 0))) : 0;
+  const depositNow = !isEditing && isInvoice && recordDeposit ? Math.min(totals.grandTotal, Math.max(0, Number(depositAmount || 0))) : 0;
+  const editDeltaExposure =
+    isEditing && isInvoice && existingInv
+      ? existingInv.status !== 'draft' && existingInv.customerId === selectedCustomer?.id
+        ? Math.max(0, totals.grandTotal - Number(existingInv.total || 0))
+        : Math.max(0, totals.grandTotal - Number(existingInv.paidAmount || 0))
+      : Math.max(0, totals.grandTotal - depositNow);
   const exceedsDebtLimit = Boolean(
-    isInvoice && selectedCustomer && selectedCustomer.balance + Math.max(0, totals.grandTotal - depositNow) > custLimit
+    isInvoice &&
+      selectedCustomer &&
+      editDeltaExposure > 0 &&
+      selectedCustomer.balance + editDeltaExposure > custLimit
   );
 
   const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
@@ -5210,7 +5347,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     }
   }
 
-  async function submitDocument(targetStatus: 'draft' | 'sent') {
+  async function submitDocument(targetStatus: 'draft' | 'sent' | 'preserve') {
     if (!subject.trim()) {
       toast('Please enter a subject for this document.', 'error');
       return;
@@ -5219,8 +5356,17 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
       toast('Please enter the new customer name.', 'error');
       return;
     }
-    if (liveBlacklistMatch) {
-      setBlacklistModalMatch(liveBlacklistMatch);
+    if (!isEditing || !isInvoice || existingInv?.status === 'draft') {
+      if (liveBlacklistMatch) {
+        setBlacklistModalMatch(liveBlacklistMatch);
+        return;
+      }
+    }
+    if (isEditing && isInvoice && existingInv && totals.grandTotal < Number(existingInv.paidAmount || 0) - 0.01) {
+      toast(
+        `Invoice total (${formatMoney(totals.grandTotal, currency)}) cannot be less than already paid (${formatMoney(existingInv.paidAmount, currency)}).`,
+        'error'
+      );
       return;
     }
 
@@ -5273,7 +5419,53 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     const chosenBranch = branches.find((b) => b.id === branchId);
     setSubmitting(true);
     try {
-      if (isInvoice) {
+      if (isEditing && editId && existingDoc) {
+        if (isInvoice) {
+          const updated = await api.updateInvoice(editId, {
+            customerId: effectiveCustomerId,
+            customerName: effectiveCustomerName,
+            ...(newCustomerPayload ? { newCustomer: newCustomerPayload } : {}),
+            pricingTier,
+            branchId: chosenBranch?.id || '',
+            branchName: chosenBranch?.name || 'Head office',
+            subject: subject.trim(),
+            jobReference: jobReference.trim(),
+            deliveryDate: deliveryDate || '',
+            artworkStatus,
+            issueDate: docDate,
+            dueDate: endDate,
+            ...(targetStatus === 'draft' || targetStatus === 'sent' ? { status: targetStatus } : {}),
+            notes,
+            overrideDebtLimit,
+            lines: cleanLines,
+          });
+          await refreshWorkspace();
+          toast(`Invoice ${updated.invoiceNumber} updated!`);
+          navigate(`/sales/invoices/${updated.id}`);
+        } else {
+          const updated = await api.updateQuotation(editId, {
+            customerId: effectiveCustomerId,
+            customerName: effectiveCustomerName,
+            ...(newCustomerPayload ? { newCustomer: newCustomerPayload } : {}),
+            pricingTier,
+            branchId: chosenBranch?.id || '',
+            branchName: chosenBranch?.name || 'Head office',
+            subject: subject.trim(),
+            jobReference: jobReference.trim(),
+            deliveryDate: deliveryDate || '',
+            artworkStatus,
+            quoteDate: docDate,
+            expiryDate: endDate,
+            status: targetStatus === 'draft' || targetStatus === 'sent' ? targetStatus : quoteStatusEdit,
+            notes,
+            lines: cleanLines,
+          });
+          await refreshWorkspace();
+          toast(`Quotation ${updated.quoteNumber} updated!`);
+          navigate(`/sales/quotations/${updated.id}`);
+        }
+      } else if (isInvoice) {
+        const resolvedStatus = targetStatus === 'draft' ? 'draft' : 'sent';
         const created = await api.createInvoice({
           businessId: bizId,
           customerId: effectiveCustomerId,
@@ -5288,11 +5480,11 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
           artworkStatus,
           issueDate: docDate,
           dueDate: endDate,
-          status: targetStatus,
+          status: resolvedStatus,
           notes,
           overrideDebtLimit,
           lines: cleanLines,
-          ...(targetStatus !== 'draft' && recordDeposit && depositNow > 0
+          ...(resolvedStatus !== 'draft' && recordDeposit && depositNow > 0
             ? {
                 initialPayment: {
                   amount: depositNow,
@@ -5304,7 +5496,7 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
             : {}),
         });
 
-        if (targetStatus !== 'draft' && createPrintJobToo && activeBusiness?.industry === 'printing_press') {
+        if (resolvedStatus !== 'draft' && createPrintJobToo && activeBusiness?.industry === 'printing_press') {
           const firstCalc = lines.find((l) => l.calcOpen && isLargeFormatCategory(l.category));
           await api.createPrintJob({
             businessId: bizId,
@@ -5325,12 +5517,13 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
 
         await refreshWorkspace();
         toast(
-          targetStatus === 'draft'
+          resolvedStatus === 'draft'
             ? `Draft invoice ${created.invoiceNumber} saved.`
             : `Invoice ${created.invoiceNumber} issued!`
         );
         navigate(`/sales/invoices/${created.id}`);
       } else {
+        const resolvedStatus = targetStatus === 'draft' ? 'draft' : 'sent';
         const created = await api.createQuotation({
           businessId: bizId,
           customerId: effectiveCustomerId,
@@ -5345,13 +5538,13 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
           artworkStatus,
           quoteDate: docDate,
           expiryDate: endDate,
-          status: targetStatus,
+          status: resolvedStatus,
           notes,
           lines: cleanLines,
         });
         await refreshWorkspace();
         toast(
-          targetStatus === 'draft'
+          resolvedStatus === 'draft'
             ? `Draft quotation ${created.quoteNumber} saved.`
             : `Quotation ${created.quoteNumber} created!`
         );
@@ -5369,29 +5562,120 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
     }
   }
 
+  if (isEditing && !isCeo) {
+    return (
+      <div className="max-w-xl rounded-xl border border-border bg-card p-6 text-center space-y-3">
+        <ShieldAlert className="mx-auto size-8 text-destructive" />
+        <h2 className="text-lg font-semibold">CEO Access Only</h2>
+        <p className="text-sm text-muted-foreground">
+          Only the CEO can edit created {isInvoice ? 'invoices' : 'quotations'}.
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate(isInvoice ? `/sales/invoices/${editId}` : `/sales/quotations/${editId}`)}
+          className="rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground cursor-pointer"
+        >
+          Back to {isInvoice ? 'Invoice' : 'Quotation'}
+        </button>
+      </div>
+    );
+  }
+
+  if (isEditing && !existingDoc) {
+    return (
+      <div className="max-w-xl rounded-xl border border-border bg-card p-6 text-center space-y-3">
+        <h2 className="text-lg font-semibold">{isInvoice ? 'Invoice' : 'Quotation'} not found</h2>
+        <button
+          type="button"
+          onClick={() => navigate(isInvoice ? '/sales/invoices' : '/sales/quotations')}
+          className="rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground cursor-pointer"
+        >
+          Back to {isInvoice ? 'Invoices' : 'Quotations'}
+        </button>
+      </div>
+    );
+  }
+
+  if (isEditing && !isInvoice && existingQt?.status === 'converted') {
+    return (
+      <div className="max-w-xl rounded-xl border border-border bg-card p-6 text-center space-y-3">
+        <h2 className="text-lg font-semibold">Converted Quotation Locked</h2>
+        <p className="text-sm text-muted-foreground">
+          Quotation {existingQt.quoteNumber} has already been converted to an invoice and cannot be edited.
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate(`/sales/quotations/${existingQt.id}`)}
+          className="rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground cursor-pointer"
+        >
+          Back to Quotation
+        </button>
+      </div>
+    );
+  }
+
+  const customerLockedForPaidInvoice = Boolean(
+    isEditing && isInvoice && existingInv && existingInv.status !== 'draft' && Number(existingInv.paidAmount || 0) > 0.01
+  );
+
   return (
     <div className="max-w-5xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
-          onClick={() => navigate(isInvoice ? '/sales/invoices' : '/sales/quotations')}
+          onClick={() =>
+            navigate(
+              isEditing && editId
+                ? isInvoice
+                  ? `/sales/invoices/${editId}`
+                  : `/sales/quotations/${editId}`
+                : isInvoice
+                ? '/sales/invoices'
+                : '/sales/quotations'
+            )
+          }
           className="text-sm text-muted-foreground hover:text-foreground cursor-pointer"
         >
-          ← Back to {isInvoice ? 'invoices' : 'quotations'}
+          ← Back to {isEditing ? (isInvoice ? existingInv?.invoiceNumber || 'invoice' : existingQt?.quoteNumber || 'quotation') : isInvoice ? 'invoices' : 'quotations'}
         </button>
       </div>
 
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void submitDocument('sent');
+          void submitDocument(
+            isEditing
+              ? isInvoice && existingInv?.status === 'draft'
+                ? 'draft'
+                : 'preserve'
+              : 'sent'
+          );
         }}
         className="rounded-xl border border-border bg-card overflow-hidden"
       >
-        <div className="border-b border-border px-6 py-4">
+        <div className="border-b border-border px-6 py-4 flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-xl font-semibold tracking-tight">
-            Add {vocab.docPrefix} {isInvoice ? 'invoice' : 'quotation'}
+            {isEditing
+              ? `Edit ${isInvoice ? `Invoice ${existingInv?.invoiceNumber || ''}` : `Quotation ${existingQt?.quoteNumber || ''}`}`
+              : `Add ${vocab.docPrefix} ${isInvoice ? 'invoice' : 'quotation'}`}
           </h1>
+          {isEditing && !isInvoice && (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-muted-foreground font-medium">Status:</span>
+              <select
+                value={quoteStatusEdit}
+                onChange={(e) =>
+                  setQuoteStatusEdit(e.target.value as 'draft' | 'sent' | 'accepted' | 'declined')
+                }
+                className="h-8 rounded-md border border-input bg-background px-2.5 text-xs font-medium"
+              >
+                <option value="draft">Draft</option>
+                <option value="sent">Sent</option>
+                <option value="accepted">Accepted</option>
+                <option value="declined">Declined</option>
+              </select>
+            </div>
+          )}
         </div>
 
         <div className="p-6 space-y-6">
@@ -5432,17 +5716,25 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
               </div>
               <select
                 value={customerId}
+                disabled={customerLockedForPaidInvoice}
                 onChange={(e) => setCustomerId(e.target.value)}
-                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm disabled:opacity-60"
               >
                 <option value="walk-in">Walk-in customer</option>
-                <option value="new-inline">+ Enter new customer (auto-save to customer list)</option>
+                {!customerLockedForPaidInvoice && (
+                  <option value="new-inline">+ Enter new customer (auto-save to customer list)</option>
+                )}
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name} {c.phone ? `(${c.phone})` : ''}{c.isBlacklisted ? ' [BLACKLISTED]' : ''}
                   </option>
                 ))}
               </select>
+              {customerLockedForPaidInvoice && existingInv && (
+                <p className="text-[11px] text-muted-foreground">
+                  Customer is locked because {formatMoney(existingInv.paidAmount, currency)} in payments is already recorded.
+                </p>
+              )}
               {customerId === 'new-inline' && (
                 <div className="mt-2 rounded-lg border border-primary/30 bg-primary/5 p-3 space-y-2">
                   <div className="grid gap-2 sm:grid-cols-2">
@@ -5514,8 +5806,14 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
               </label>
               <input
                 readOnly
-                value="Generated automatically on save"
-                className="h-10 w-full rounded-md border border-input bg-muted/40 px-3 text-sm text-muted-foreground"
+                value={
+                  isEditing
+                    ? isInvoice
+                      ? existingInv?.invoiceNumber || ''
+                      : existingQt?.quoteNumber || ''
+                    : 'Generated automatically on save'
+                }
+                className="h-10 w-full rounded-md border border-input bg-muted/40 px-3 text-sm font-mono text-muted-foreground"
               />
             </div>
 
@@ -6200,7 +6498,26 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                 />
               </div>
 
-              {isInvoice && (
+              {isInvoice && isEditing && existingInv && existingInv.status !== 'draft' && (
+                <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-1 text-xs">
+                  <div className="font-semibold text-foreground">Payment &amp; Balance Adjustment</div>
+                  <p className="text-muted-foreground">
+                    Already paid: <span className="font-semibold text-foreground">{formatMoney(existingInv.paidAmount, currency)}</span>
+                    {' · '}
+                    New balance due after saving:{' '}
+                    <span className="font-semibold text-primary">
+                      {formatMoney(Math.max(0, totals.grandTotal - existingInv.paidAmount), currency)}
+                    </span>
+                  </p>
+                  {totals.grandTotal < existingInv.paidAmount - 0.01 && (
+                    <p className="text-destructive font-medium">
+                      New total cannot be less than {formatMoney(existingInv.paidAmount, currency)} already paid.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {isInvoice && (!isEditing || existingInv?.status === 'draft') && (
                 <div className="space-y-3 rounded-lg border border-border p-4">
                   <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
                     <input
@@ -6350,30 +6667,57 @@ function DocumentBuilderPage({ mode }: { mode: 'invoice' | 'quotation' }) {
                 <button
                   type="button"
                   disabled={submitting}
-                  onClick={() => navigate(isInvoice ? '/sales/invoices' : '/sales/quotations')}
+                  onClick={() =>
+                    navigate(
+                      isEditing && editId
+                        ? isInvoice
+                          ? `/sales/invoices/${editId}`
+                          : `/sales/quotations/${editId}`
+                        : isInvoice
+                        ? '/sales/invoices'
+                        : '/sales/quotations'
+                    )
+                  }
                   className="min-h-[42px] rounded-md border border-border px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
                 >
                   Cancel
                 </button>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => void submitDocument('draft')}
-                  className="min-h-[42px] rounded-md border border-border bg-card px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
-                >
-                  Save Draft
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="min-h-[42px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
-                >
-                  {submitting
-                    ? 'Saving...'
-                    : isInvoice
-                    ? 'Save & Issue Invoice'
-                    : 'Save Quotation'}
-                </button>
+                {(!isEditing || (isInvoice && existingInv?.status === 'draft')) && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void submitDocument('draft')}
+                    className="min-h-[42px] rounded-md border border-border bg-card px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+                  >
+                    {isEditing ? 'Save Draft Changes' : 'Save Draft'}
+                  </button>
+                )}
+                {isEditing && isInvoice && existingInv?.status === 'draft' ? (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void submitDocument('sent')}
+                    className="min-h-[42px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                  >
+                    {submitting ? 'Saving...' : 'Save & Issue Invoice'}
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="min-h-[42px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                  >
+                    {submitting
+                      ? 'Saving...'
+                      : isEditing
+                      ? isInvoice
+                        ? 'Save Invoice Changes'
+                        : 'Save Quotation Changes'
+                      : isInvoice
+                      ? 'Save & Issue Invoice'
+                      : 'Save Quotation'}
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -6729,8 +7073,17 @@ export function NewQuotationPage() {
   return <DocumentBuilderPage mode="quotation" />;
 }
 
+export function EditInvoicePage({ invoiceId }: { invoiceId: string }) {
+  return <DocumentBuilderPage mode="invoice" editId={invoiceId} />;
+}
+
+export function EditQuotationPage({ quoteId }: { quoteId: string }) {
+  return <DocumentBuilderPage mode="quotation" editId={quoteId} />;
+}
+
 export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
-  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const inv: Invoice | undefined = workspace?.invoices.find((i) => i.id === invoiceId);
   const moneyAccounts = (workspace?.moneyAccounts || []).filter(
     (m) => m.businessId === inv?.businessId
@@ -6907,6 +7260,16 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
             >
               <Receipt className="size-3.5" />
               Official Receipt
+            </button>
+          )}
+          {isCeo && (
+            <button
+              type="button"
+              onClick={() => navigate(`/sales/invoices/${inv.id}/edit`)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+            >
+              <Pencil className="size-3.5" />
+              Edit invoice
             </button>
           )}
           <button

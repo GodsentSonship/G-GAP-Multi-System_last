@@ -9842,7 +9842,7 @@ async function startServer() {
 
   app.patch('/api/workspace/quotations/:id', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
-    const qt = db.quotations.find((q) => q.id === req.params.id);
+    const qt = db.quotations.find((q) => q.id === req.params.id) as any;
     if (!qt) {
       res.status(404).json({ error: 'Quotation not found.' });
       return;
@@ -9853,15 +9853,140 @@ async function startServer() {
       return;
     }
     const b = (req.body || {}) as Record<string, unknown>;
+    const hasDocumentEditFields =
+      b.lines !== undefined ||
+      b.customerId !== undefined ||
+      b.customerName !== undefined ||
+      b.newCustomer !== undefined ||
+      b.pricingTier !== undefined ||
+      b.branchId !== undefined ||
+      b.branchName !== undefined ||
+      b.quoteDate !== undefined ||
+      b.expiryDate !== undefined ||
+      b.deliveryDate !== undefined ||
+      b.jobReference !== undefined ||
+      b.subject !== undefined ||
+      b.notes !== undefined ||
+      b.artworkStatus !== undefined;
+
+    if (hasDocumentEditFields && req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO can edit created quotations.' });
+      return;
+    }
+
+    if (b.customerId !== undefined || b.customerName !== undefined || b.newCustomer !== undefined) {
+      const qtNewCust = (b.newCustomer || {}) as Record<string, unknown>;
+      if (
+        !assertNotBlacklisted(
+          db,
+          qt.businessId,
+          {
+            customerId: b.customerId ? String(b.customerId) : undefined,
+            name: String(qtNewCust.name || b.customerName || ''),
+            phone: String(qtNewCust.phone || b.customerPhone || ''),
+            email: String(qtNewCust.email || b.customerEmail || ''),
+          },
+          res
+        )
+      ) {
+        return;
+      }
+      const ensuredCustomer = autoEnsureCustomerForDoc(db, req.authUser!, qt.businessId, b);
+      qt.customerId = ensuredCustomer.customerId;
+      qt.customerName = ensuredCustomer.customerName;
+    }
+
+    if (b.pricingTier === 'designer' || b.pricingTier === 'standard') {
+      qt.pricingTier = b.pricingTier;
+    }
+    if (b.branchId !== undefined || b.branchName !== undefined) {
+      const branch = b.branchId
+        ? db.branches.find((br) => br.id === b.branchId && br.businessId === qt.businessId)
+        : undefined;
+      qt.branchId = branch?.id || undefined;
+      qt.branchName = branch?.name || String(b.branchName || '').trim() || undefined;
+    }
+
+    if (b.lines !== undefined) {
+      const rawLines = Array.isArray(b.lines) ? b.lines : [];
+      const normalized = normalizeDocumentLines(rawLines, Number(b.taxRate || 0));
+      if (normalized.lines.length === 0) {
+        res.status(400).json({ error: 'Add at least one line item.' });
+        return;
+      }
+      const pricingTier = (qt.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
+      if (b.autoSaveToCatalog !== false) {
+        autoEnsureCatalogItemsForLines(
+          db,
+          req.authUser!,
+          qt.businessId,
+          normalized.lines,
+          rawLines,
+          pricingTier
+        );
+      }
+      const qtBiz = db.businesses.find((bz) => bz.id === qt.businessId);
+      const qtNetBase = Math.max(0, Math.round((normalized.subtotal - normalized.discountTotal) * 100) / 100);
+      const qtGra = computeBusinessGraTax(qtNetBase, qtBiz);
+      const qtTaxAmount = Math.round((normalized.taxAmount + qtGra.totalGraTax) * 100) / 100;
+      const qtTotal = Math.round((qtNetBase + qtTaxAmount) * 100) / 100;
+      qt.lines = normalized.lines;
+      qt.subtotal = normalized.subtotal;
+      qt.discountTotal = normalized.discountTotal;
+      qt.taxAmount = qtTaxAmount;
+      qt.total = qtTotal;
+      if (qtGra.leviesApplied || qtGra.vatApplied) {
+        qt.leviesApplied = qtGra.leviesApplied;
+        qt.vatApplied = qtGra.vatApplied;
+        qt.nhilRate = qtGra.nhilRate;
+        qt.getfundRate = qtGra.getfundRate;
+        qt.covidRate = qtGra.covidRate;
+        qt.vatRate = qtGra.vatRate;
+        qt.nhilAmount = qtGra.nhilAmount;
+        qt.getfundAmount = qtGra.getfundAmount;
+        qt.covidAmount = qtGra.covidAmount;
+        qt.vatAmount = qtGra.vatAmount;
+      } else {
+        delete qt.leviesApplied;
+        delete qt.vatApplied;
+        delete qt.nhilRate;
+        delete qt.getfundRate;
+        delete qt.covidRate;
+        delete qt.vatRate;
+        delete qt.nhilAmount;
+        delete qt.getfundAmount;
+        delete qt.covidAmount;
+        delete qt.vatAmount;
+      }
+    }
+
     if (b.status === 'draft' || b.status === 'sent' || b.status === 'accepted' || b.status === 'declined') {
       qt.status = b.status;
     }
-    if (b.whatsappSentAt !== undefined) (qt as any).whatsappSentAt = String(b.whatsappSentAt);
+    if (b.whatsappSentAt !== undefined) qt.whatsappSentAt = String(b.whatsappSentAt);
     if (b.notes !== undefined) qt.notes = String(b.notes);
-    if (b.subject !== undefined) (qt as any).subject = String(b.subject).trim() || undefined;
-    if (b.artworkStatus !== undefined) (qt as any).artworkStatus = String(b.artworkStatus).trim() || undefined;
-    appendAudit(db, req.authUser!, 'updated quotation', qt.quoteNumber, qt.status);
+    if (b.subject !== undefined) qt.subject = String(b.subject).trim() || undefined;
+    if (b.jobReference !== undefined) qt.jobReference = String(b.jobReference).trim() || undefined;
+    if (b.deliveryDate !== undefined) qt.deliveryDate = String(b.deliveryDate).trim() || undefined;
+    if (b.artworkStatus !== undefined) qt.artworkStatus = String(b.artworkStatus).trim() || undefined;
+    if (b.quoteDate !== undefined && String(b.quoteDate).trim()) qt.quoteDate = String(b.quoteDate).trim();
+    if (b.expiryDate !== undefined && String(b.expiryDate).trim()) qt.expiryDate = String(b.expiryDate).trim();
+    if (hasDocumentEditFields) {
+      qt.updatedAt = new Date().toISOString();
+      qt.updatedBy = req.authUser!.fullName;
+    }
+    appendAudit(
+      db,
+      req.authUser!,
+      hasDocumentEditFields ? 'edited quotation' : 'updated quotation',
+      qt.quoteNumber,
+      `${qt.customerName} (${qt.status}) — GHS ${Number(qt.total || 0).toFixed(2)}`
+    );
     saveDb(db);
+    broadcastWorkspaceEvent(db, qt.businessId, 'workspace:updated', {
+      reason: 'quotation_updated',
+      quotationId: qt.id,
+    });
     res.json(qt);
   });
 
@@ -10488,7 +10613,46 @@ async function startServer() {
     }
     if (!assertBusinessAccess(db, req.authUser!, inv.businessId, res)) return;
     const b = (req.body || {}) as Record<string, unknown>;
-    if (inv.status === 'draft' && b.status === 'sent') {
+
+    const isDraftIssueOnly =
+      inv.status === 'draft' &&
+      b.status === 'sent' &&
+      b.lines === undefined &&
+      b.customerId === undefined &&
+      b.customerName === undefined &&
+      b.newCustomer === undefined &&
+      b.pricingTier === undefined &&
+      b.branchId === undefined &&
+      b.branchName === undefined &&
+      b.issueDate === undefined &&
+      b.dueDate === undefined &&
+      b.deliveryDate === undefined &&
+      b.jobReference === undefined &&
+      b.subject === undefined &&
+      b.taxRate === undefined;
+
+    const hasCeoEditFields =
+      b.lines !== undefined ||
+      b.customerId !== undefined ||
+      b.customerName !== undefined ||
+      b.newCustomer !== undefined ||
+      b.pricingTier !== undefined ||
+      b.branchId !== undefined ||
+      b.branchName !== undefined ||
+      b.issueDate !== undefined ||
+      b.dueDate !== undefined ||
+      b.deliveryDate !== undefined ||
+      b.jobReference !== undefined ||
+      b.subject !== undefined ||
+      b.taxRate !== undefined ||
+      (b.status !== undefined && !isDraftIssueOnly);
+
+    if (hasCeoEditFields && req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO can edit created invoices.' });
+      return;
+    }
+
+    if (isDraftIssueOnly) {
       const cust = db.customers.find((c) => c.id === inv.customerId);
       if (
         !assertNotBlacklisted(
@@ -10512,11 +10676,261 @@ async function startServer() {
       if (revAcc) revAcc.balance = Math.round((revAcc.balance + netRevenue) * 100) / 100;
       const arAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1100');
       if (arAcc) arAcc.balance = Math.round((arAcc.balance + inv.total) * 100) / 100;
+      if (b.artworkStatus !== undefined) inv.artworkStatus = String(b.artworkStatus).trim() || undefined;
+      if (b.notes !== undefined) inv.notes = String(b.notes);
       appendAudit(db, req.authUser!, 'issued invoice from draft', inv.invoiceNumber, inv.customerName);
+      saveDb(db);
+      broadcastWorkspaceEvent(db, inv.businessId, 'workspace:updated', {
+        reason: 'invoice_issued',
+        invoiceId: inv.id,
+      });
+      res.json(inv);
+      return;
     }
+
+    if (!hasCeoEditFields) {
+      if (b.artworkStatus !== undefined) inv.artworkStatus = String(b.artworkStatus).trim() || undefined;
+      if (b.notes !== undefined) inv.notes = String(b.notes);
+      saveDb(db);
+      res.json(inv);
+      return;
+    }
+
+    // Full CEO edit path with accounting reconciliation
+    const biz = db.businesses.find((bz) => bz.id === inv.businessId);
+    const wasDraft = inv.status === 'draft';
+    const paidAmt = Math.round(Number(inv.paidAmount || 0) * 100) / 100;
+    const oldTotal = Math.round(Number(inv.total || 0) * 100) / 100;
+    const oldNetRevenue = Math.max(
+      0,
+      Math.round((Number(inv.subtotal || 0) - Number(inv.discountTotal || 0)) * 100) / 100
+    );
+    const oldCustomerId = inv.customerId;
+
+    const willBeDraft = b.status === 'draft' ? true : b.status === 'sent' ? false : wasDraft;
+    if (willBeDraft && paidAmt > 0.01) {
+      res.status(409).json({ error: 'Cannot change an invoice with recorded payments back to draft.' });
+      return;
+    }
+
+    const hasCustomerUpdate =
+      b.customerId !== undefined || b.customerName !== undefined || b.newCustomer !== undefined;
+    if (
+      !wasDraft &&
+      paidAmt > 0.01 &&
+      b.customerId !== undefined &&
+      String(b.customerId || '').trim() !== oldCustomerId
+    ) {
+      res.status(409).json({
+        error: 'Cannot change the customer on an invoice that already has recorded payments.',
+      });
+      return;
+    }
+
+    let nextLinesCalc: {
+      lines: any[];
+      subtotal: number;
+      discountTotal: number;
+      taxAmount: number;
+      gra: ReturnType<typeof computeBusinessGraTax>;
+      total: number;
+      netRevenue: number;
+      rawLines: any[];
+    } | null = null;
+
+    if (b.lines !== undefined) {
+      const rawLines = Array.isArray(b.lines) ? b.lines : [];
+      const normalized = normalizeDocumentLines(rawLines, Number(b.taxRate || 0));
+      if (normalized.lines.length === 0) {
+        res.status(400).json({ error: 'Add at least one line item.' });
+        return;
+      }
+      const newNetRevenue = Math.max(0, Math.round((normalized.subtotal - normalized.discountTotal) * 100) / 100);
+      const invGra = computeBusinessGraTax(newNetRevenue, biz);
+      const newTaxAmount = Math.round((normalized.taxAmount + invGra.totalGraTax) * 100) / 100;
+      const newTotal = Math.round((newNetRevenue + newTaxAmount) * 100) / 100;
+      nextLinesCalc = {
+        lines: normalized.lines,
+        subtotal: normalized.subtotal,
+        discountTotal: normalized.discountTotal,
+        taxAmount: newTaxAmount,
+        gra: invGra,
+        total: newTotal,
+        netRevenue: newNetRevenue,
+        rawLines,
+      };
+    }
+
+    const newTotal = nextLinesCalc ? nextLinesCalc.total : oldTotal;
+    const newNetRevenue = nextLinesCalc ? nextLinesCalc.netRevenue : oldNetRevenue;
+
+    if (newTotal < paidAmt - 0.01) {
+      res.status(409).json({
+        error: `Cannot reduce invoice total (GHS ${newTotal.toFixed(2)}) below the amount already paid (GHS ${paidAmt.toFixed(2)}).`,
+      });
+      return;
+    }
+
+    if (!willBeDraft) {
+      const invNewCust = (b.newCustomer || {}) as Record<string, unknown>;
+      const checkCustId = hasCustomerUpdate ? String(b.customerId || '') : oldCustomerId;
+      const existingCheckCust =
+        checkCustId && checkCustId !== 'walk-in' && checkCustId !== 'new-inline'
+          ? db.customers.find((c) => c.id === checkCustId)
+          : undefined;
+      if (
+        !assertNotBlacklisted(
+          db,
+          inv.businessId,
+          {
+            customerId: checkCustId,
+            name: String(invNewCust.name || b.customerName || existingCheckCust?.name || inv.customerName || ''),
+            phone: String(invNewCust.phone || b.customerPhone || existingCheckCust?.phone || ''),
+            email: String(invNewCust.email || b.customerEmail || existingCheckCust?.email || ''),
+          },
+          res
+        )
+      ) {
+        return;
+      }
+
+      if (existingCheckCust && !b.overrideDebtLimit) {
+        const limit = existingCheckCust.debtLimit || biz?.debtLimit || 200;
+        const deltaExposure =
+          wasDraft || existingCheckCust.id !== oldCustomerId
+            ? Math.max(0, newTotal - paidAmt)
+            : Math.max(0, newTotal - oldTotal);
+        if (deltaExposure > 0 && existingCheckCust.balance + deltaExposure > limit) {
+          res.status(409).json({
+            error: `Customer debt limit (GHS ${limit.toFixed(2)}) would be exceeded. Current owed: GHS ${existingCheckCust.balance.toFixed(2)}. Enable manager override to proceed.`,
+          });
+          return;
+        }
+      }
+    }
+
+    if (b.pricingTier === 'designer' || b.pricingTier === 'standard') {
+      inv.pricingTier = b.pricingTier;
+    }
+    if (b.branchId !== undefined || b.branchName !== undefined) {
+      const branch = b.branchId
+        ? db.branches.find((br) => br.id === b.branchId && br.businessId === inv.businessId)
+        : undefined;
+      inv.branchId = branch?.id || undefined;
+      inv.branchName = branch?.name || String(b.branchName || '').trim() || undefined;
+    }
+    if (b.subject !== undefined) inv.subject = String(b.subject).trim() || undefined;
+    if (b.jobReference !== undefined) inv.jobReference = String(b.jobReference).trim() || undefined;
+    if (b.deliveryDate !== undefined) inv.deliveryDate = String(b.deliveryDate).trim() || undefined;
     if (b.artworkStatus !== undefined) inv.artworkStatus = String(b.artworkStatus).trim() || undefined;
+    if (b.issueDate !== undefined && String(b.issueDate).trim()) inv.issueDate = String(b.issueDate).trim();
+    if (b.dueDate !== undefined && String(b.dueDate).trim()) inv.dueDate = String(b.dueDate).trim();
     if (b.notes !== undefined) inv.notes = String(b.notes);
+
+    if (hasCustomerUpdate) {
+      const ensuredCustomer = autoEnsureCustomerForDoc(db, req.authUser!, inv.businessId, b);
+      inv.customerId = ensuredCustomer.customerId;
+      inv.customerName = ensuredCustomer.customerName;
+    }
+
+    if (nextLinesCalc) {
+      const pricingTier = (inv.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
+      if (b.autoSaveToCatalog !== false) {
+        autoEnsureCatalogItemsForLines(
+          db,
+          req.authUser!,
+          inv.businessId,
+          nextLinesCalc.lines,
+          nextLinesCalc.rawLines,
+          pricingTier
+        );
+      }
+      inv.lines = nextLinesCalc.lines;
+      inv.subtotal = nextLinesCalc.subtotal;
+      inv.discountTotal = nextLinesCalc.discountTotal;
+      inv.taxAmount = nextLinesCalc.taxAmount;
+      inv.total = nextLinesCalc.total;
+      const g = nextLinesCalc.gra;
+      if (g.leviesApplied || g.vatApplied) {
+        inv.leviesApplied = g.leviesApplied;
+        inv.vatApplied = g.vatApplied;
+        inv.nhilRate = g.nhilRate;
+        inv.getfundRate = g.getfundRate;
+        inv.covidRate = g.covidRate;
+        inv.vatRate = g.vatRate;
+        inv.nhilAmount = g.nhilAmount;
+        inv.getfundAmount = g.getfundAmount;
+        inv.covidAmount = g.covidAmount;
+        inv.vatAmount = g.vatAmount;
+      } else {
+        delete inv.leviesApplied;
+        delete inv.vatApplied;
+        delete inv.nhilRate;
+        delete inv.getfundRate;
+        delete inv.covidRate;
+        delete inv.vatRate;
+        delete inv.nhilAmount;
+        delete inv.getfundAmount;
+        delete inv.covidAmount;
+        delete inv.vatAmount;
+      }
+    }
+
+    // Reconcile Customer & Ledger Balances
+    const oldCust = db.customers.find((c) => c.id === oldCustomerId);
+    const newCust = db.customers.find((c) => c.id === inv.customerId);
+    const revAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '4000');
+    const arAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1100');
+
+    if (wasDraft && !willBeDraft) {
+      if (newCust) newCust.balance = Math.round((newCust.balance + newTotal) * 100) / 100;
+      if (revAcc) revAcc.balance = Math.round((revAcc.balance + newNetRevenue) * 100) / 100;
+      if (arAcc) arAcc.balance = Math.round((arAcc.balance + newTotal) * 100) / 100;
+    } else if (!wasDraft && willBeDraft) {
+      if (oldCust) oldCust.balance = Math.max(0, Math.round((oldCust.balance - oldTotal) * 100) / 100);
+      if (revAcc) revAcc.balance = Math.max(0, Math.round((revAcc.balance - oldNetRevenue) * 100) / 100);
+      if (arAcc) arAcc.balance = Math.max(0, Math.round((arAcc.balance - oldTotal) * 100) / 100);
+    } else if (!wasDraft && !willBeDraft) {
+      const deltaTotal = Math.round((newTotal - oldTotal) * 100) / 100;
+      const deltaNetRev = Math.round((newNetRevenue - oldNetRevenue) * 100) / 100;
+      if (inv.customerId !== oldCustomerId) {
+        if (oldCust) oldCust.balance = Math.max(0, Math.round((oldCust.balance - oldTotal) * 100) / 100);
+        if (newCust) newCust.balance = Math.round((newCust.balance + newTotal) * 100) / 100;
+      } else if (newCust && deltaTotal !== 0) {
+        newCust.balance = Math.max(0, Math.round((newCust.balance + deltaTotal) * 100) / 100);
+      }
+      if (arAcc && deltaTotal !== 0) {
+        arAcc.balance = Math.max(0, Math.round((arAcc.balance + deltaTotal) * 100) / 100);
+      }
+      if (revAcc && deltaNetRev !== 0) {
+        revAcc.balance = Math.max(0, Math.round((revAcc.balance + deltaNetRev) * 100) / 100);
+      }
+    }
+
+    if (willBeDraft) {
+      inv.status = 'draft';
+    } else if (paidAmt >= newTotal - 0.01 && newTotal > 0) {
+      inv.status = 'paid';
+    } else if (paidAmt > 0.01) {
+      inv.status = 'partial';
+    } else {
+      inv.status = 'sent';
+    }
+
+    inv.updatedAt = new Date().toISOString();
+    inv.updatedBy = req.authUser!.fullName;
+    appendAudit(
+      db,
+      req.authUser!,
+      'edited invoice',
+      inv.invoiceNumber,
+      `${inv.customerName} (${inv.status}) — GHS ${newTotal.toFixed(2)}`
+    );
     saveDb(db);
+    broadcastWorkspaceEvent(db, inv.businessId, 'workspace:updated', {
+      reason: 'invoice_updated',
+      invoiceId: inv.id,
+    });
     res.json(inv);
   });
 
@@ -12533,6 +12947,157 @@ async function startServer() {
     po.status = 'received';
     appendAudit(db, req.authUser!, 'received purchase order', po.poNumber, po.supplierName);
     saveDb(db);
+    res.json(po);
+  });
+
+  app.patch('/api/workspace/purchase-orders/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const po = db.purchaseOrders.find((p) => p.id === req.params.id) as any;
+    if (!po) {
+      res.status(404).json({ error: 'Purchase order not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, po.businessId, res)) return;
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO can edit created purchase orders.' });
+      return;
+    }
+
+    const b = (req.body || {}) as Record<string, unknown>;
+    const oldTotal = Math.round(Number(po.totalAmount || 0) * 100) / 100;
+    const oldAccountId = String(po.moneyAccountId || '').trim();
+    const linkedExp = db.expenses.find(
+      (e) => e.id === po.expenseId || (e.source === 'purchase_order' && e.sourceId === po.id)
+    );
+
+    if (b.supplierId !== undefined || b.supplierName !== undefined || b.supplierPhone !== undefined) {
+      const requestedSupId = String(b.supplierId || '').trim();
+      if (requestedSupId) {
+        const sup = db.suppliers.find((s) => s.id === requestedSupId && s.businessId === po.businessId);
+        if (!sup) {
+          res.status(404).json({ error: 'Selected supplier was not found for this business.' });
+          return;
+        }
+        po.supplierId = sup.id;
+        po.supplierName = sup.name;
+        po.supplierPhone =
+          b.supplierPhone !== undefined
+            ? String(b.supplierPhone || '').trim()
+            : sup.phone || sup.momoNumber || '';
+        po.isUnknownSupplier = false;
+      } else {
+        const cleanName = String(b.supplierName ?? po.supplierName ?? '').trim();
+        if (!cleanName) {
+          res.status(400).json({ error: 'Supplier name is required.' });
+          return;
+        }
+        po.supplierId = undefined;
+        po.supplierName = cleanName;
+        if (b.supplierPhone !== undefined) po.supplierPhone = String(b.supplierPhone || '').trim();
+        po.isUnknownSupplier = b.isUnknownSupplier !== undefined ? Boolean(b.isUnknownSupplier) : true;
+      }
+    }
+
+    if (b.orderDate !== undefined && String(b.orderDate).trim()) {
+      po.orderDate = String(b.orderDate).trim();
+    }
+    if (b.itemsSummary !== undefined) {
+      const itemsSummary = String(b.itemsSummary || '').trim();
+      if (!itemsSummary) {
+        res.status(400).json({ error: 'Items summary is required.' });
+        return;
+      }
+      po.itemsSummary = itemsSummary;
+    }
+    if (
+      b.paymentMethod === 'cash' ||
+      b.paymentMethod === 'mobile_money' ||
+      b.paymentMethod === 'bank_transfer'
+    ) {
+      po.paymentMethod = b.paymentMethod;
+    }
+    if (b.status === 'ordered' || b.status === 'received' || b.status === 'cancelled') {
+      po.status = b.status;
+    }
+
+    const newTotal =
+      b.totalAmount !== undefined
+        ? Math.round(Math.max(0, Number(b.totalAmount || 0)) * 100) / 100
+        : oldTotal;
+    if (b.totalAmount !== undefined && (!Number.isFinite(newTotal) || newTotal < 0)) {
+      res.status(400).json({ error: 'Enter a valid purchase order total amount.' });
+      return;
+    }
+
+    let nextAccId = oldAccountId;
+    if (b.moneyAccountId !== undefined) {
+      const reqAccId = String(b.moneyAccountId || '').trim();
+      if (reqAccId) {
+        const acc = db.moneyAccounts.find((m) => m.id === reqAccId && m.businessId === po.businessId);
+        if (!acc) {
+          res.status(404).json({ error: 'Selected money account was not found.' });
+          return;
+        }
+        nextAccId = acc.id;
+      }
+    }
+
+    // Reconcile money account balance & auto-created expense record
+    if (linkedExp) {
+      const prevExpAccId = String(linkedExp.moneyAccountId || oldAccountId || '').trim();
+      const prevAcc = prevExpAccId ? db.moneyAccounts.find((m) => m.id === prevExpAccId) : undefined;
+      const nextAcc = nextAccId ? db.moneyAccounts.find((m) => m.id === nextAccId) : undefined;
+      if (prevAcc && linkedExp.amount > 0) {
+        prevAcc.balance = Math.round((prevAcc.balance + Number(linkedExp.amount || 0)) * 100) / 100;
+      }
+      if (nextAcc && newTotal > 0) {
+        nextAcc.balance = Math.max(0, Math.round((nextAcc.balance - newTotal) * 100) / 100);
+      }
+      linkedExp.amount = newTotal;
+      linkedExp.date = po.orderDate;
+      linkedExp.moneyAccountId = nextAcc?.id || nextAccId || '';
+      linkedExp.vendor = po.supplierName;
+      linkedExp.description = `Purchase Order ${po.poNumber} (${po.supplierName}): ${po.itemsSummary || 'Materials purchased'}`;
+    } else if (newTotal > 0 && b.totalAmount !== undefined && !po.expenseId) {
+      const nextAcc = nextAccId ? db.moneyAccounts.find((m) => m.id === nextAccId) : undefined;
+      const expenseId = `exp-po-${Date.now()}`;
+      if (nextAcc) {
+        nextAcc.balance = Math.max(0, Math.round((nextAcc.balance - newTotal) * 100) / 100);
+      }
+      db.expenses.unshift({
+        id: expenseId,
+        businessId: po.businessId,
+        date: po.orderDate,
+        category: 'Materials & consumables',
+        description: `Purchase Order ${po.poNumber} (${po.supplierName}): ${po.itemsSummary || 'Materials purchased'}`,
+        amount: newTotal,
+        accountCode: '5000',
+        moneyAccountId: nextAcc?.id || nextAccId || '',
+        vendor: po.supplierName,
+        source: 'purchase_order',
+        sourceId: po.id,
+        reference: po.poNumber,
+        createdAt: new Date().toISOString(),
+      });
+      po.expenseId = expenseId;
+    }
+
+    po.totalAmount = newTotal;
+    po.moneyAccountId = nextAccId;
+    po.updatedAt = new Date().toISOString();
+    po.updatedBy = req.authUser!.fullName;
+    appendAudit(
+      db,
+      req.authUser!,
+      'edited purchase order',
+      po.poNumber,
+      `${po.supplierName} (${po.status}) — GHS ${newTotal.toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, po.businessId, 'workspace:updated', {
+      reason: 'purchase_order_updated',
+      poId: po.id,
+    });
     res.json(po);
   });
 

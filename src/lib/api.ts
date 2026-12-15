@@ -1116,6 +1116,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  updatePurchaseOrder: (id: string, body: Record<string, unknown>) =>
+    request<PurchaseOrder>(`/api/workspace/purchase-orders/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   deletePurchaseOrder: (id: string) =>
     request<{ ok: boolean }>(`/api/workspace/purchase-orders/${encodeURIComponent(id)}`, {
       method: 'DELETE',
