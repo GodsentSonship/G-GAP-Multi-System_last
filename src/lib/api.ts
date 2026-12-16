@@ -65,6 +65,8 @@ import type {
   WhatsAppGroupContact,
   BusinessWhatsappSettings,
   WhatsappSessionStatus,
+  WorkspaceAnnouncementsConfig,
+  WorkspaceAnnouncementTone,
 } from '../types/ggap';
 import type { BlacklistMatch } from './blacklist';
 
@@ -153,6 +155,7 @@ export interface WorkspaceData {
   emailProviderConfigured?: boolean;
   emailProviderName?: string;
   rolePermissions?: RolePermissionConfig;
+  announcements?: WorkspaceAnnouncementsConfig;
   users: SafeUser[];
   boardMembers: BoardMember[];
 }
@@ -1726,5 +1729,19 @@ export const api = {
     request<{ results: { id: string; ok: boolean; error?: string }[] }>('/api/workspace/sync-batch', {
       method: 'POST',
       body: JSON.stringify({ items }),
+    }),
+  updateAnnouncements: (body: {
+    label?: string;
+    speed?: 'slow' | 'normal' | 'fast';
+    items: Array<{
+      id?: string;
+      text: string;
+      tone?: WorkspaceAnnouncementTone;
+      active: boolean;
+    }>;
+  }) =>
+    request<{ ok: boolean; announcements: WorkspaceAnnouncementsConfig }>('/api/workspace/announcements', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
     }),
 };

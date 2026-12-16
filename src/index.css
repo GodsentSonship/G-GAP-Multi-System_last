@@ -203,9 +203,38 @@
   animation: 0.45s cubic-bezier(0.16, 1, 0.3, 1) both public-rise;
 }
 
+@keyframes announcement-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.announcement-marquee-track {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  padding-left: 100%;
+  will-change: transform;
+  animation-name: announcement-marquee;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.announcement-marquee-viewport:hover .announcement-marquee-track,
+.announcement-marquee-viewport:focus-within .announcement-marquee-track {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-in {
     animation: none;
+  }
+  .announcement-marquee-track {
+    animation: none;
+    padding-left: 0;
   }
 }
 

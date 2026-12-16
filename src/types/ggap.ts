@@ -1478,6 +1478,25 @@ export interface GlobalSettings {
   website?: WebsiteContentConfig;
 }
 
+export type WorkspaceAnnouncementTone = 'normal' | 'important' | 'urgent';
+
+export interface WorkspaceAnnouncementItem {
+  id: string;
+  text: string;
+  tone?: WorkspaceAnnouncementTone;
+  active: boolean;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface WorkspaceAnnouncementsConfig {
+  label: string;
+  speed?: 'slow' | 'normal' | 'fast';
+  items: WorkspaceAnnouncementItem[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface InvoiceRequest {
   id: string;
   businessId: string;

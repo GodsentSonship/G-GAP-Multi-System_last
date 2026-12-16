@@ -4,6 +4,7 @@ import {
   Briefcase,
   Download,
   GraduationCap,
+  Megaphone,
   Pencil,
   Plus,
   Printer,
@@ -23,6 +24,7 @@ import { SsnitPaymentModal } from './SsnitPaymentModal';
 import { CagdPayrollSchedule } from './CagdPayrollSchedule';
 import { PayslipDocument } from './PayslipDocument';
 import { WebsiteEditorPanel } from './WebsiteEditorPanel';
+import { AnnouncementsManagerModal } from './AnnouncementTickerBar';
 import { mergeWebsiteContent } from '../lib/websiteDefaults';
 import type { BoardMember, WebsiteContentConfig } from '../types/ggap';
 
@@ -1936,6 +1938,7 @@ export function GlobalSettingsPage() {
   const [restoreCandidate, setRestoreCandidate] = useState<Record<string, unknown> | null>(null);
   const [restoreFileName, setRestoreFileName] = useState('');
   const [restorePassword, setRestorePassword] = useState('');
+  const [announcementsOpen, setAnnouncementsOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -2095,6 +2098,36 @@ export function GlobalSettingsPage() {
       {!isCeo && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
           Read-only view: Only the CEO / Administrator can publish website or global brand updates.
+        </div>
+      )}
+
+      {isCeo && (
+        <div className="rounded-xl border border-border bg-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+              <Megaphone className="size-4" />
+            </span>
+            <div className="min-w-0 space-y-0.5">
+              <h2 className="text-sm font-semibold text-foreground">
+                CEO Screen Announcements ({(workspace?.announcements?.items || []).filter((a) => a.active).length} active)
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Update the scrolling ticker shown below the top bar across every screen of the application.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAnnouncementsOpen(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Pencil className="size-3.5" />
+            Manage Announcements
+          </button>
+          <AnnouncementsManagerModal
+            open={announcementsOpen}
+            onClose={() => setAnnouncementsOpen(false)}
+          />
         </div>
       )}
 

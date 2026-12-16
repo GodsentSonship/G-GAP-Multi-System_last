@@ -70,6 +70,7 @@ import type {
   SupplierPayment,
   UserAccount,
   Vacancy,
+  WorkspaceAnnouncementsConfig,
 } from '../src/types/ggap.ts';
 import { getDefaultWebsiteContent, mergeWebsiteContent } from '../src/lib/websiteDefaults.ts';
 
@@ -131,6 +132,24 @@ export interface DatabaseState {
   bulkSmsCampaigns?: BulkSmsCampaign[];
   emailNotifications?: EmailNotificationLog[];
   rolePermissions: RolePermissionConfig;
+  announcements?: WorkspaceAnnouncementsConfig;
+}
+
+export function getDefaultAnnouncements(): WorkspaceAnnouncementsConfig {
+  return {
+    label: 'Update',
+    speed: 'normal',
+    items: [
+      {
+        id: 'ann-welcome-1',
+        text: "Welcome to G'GAP Multi-System — important team updates and notices from the CEO will scroll here.",
+        tone: 'normal',
+        active: true,
+        updatedAt: '2026-12-01T09:00:00.000Z',
+        updatedBy: 'CEO / Management',
+      },
+    ],
+  };
 }
 
 export function getDefaultLetterTemplates(businessId = 'c5c0789e-787a-456c-958e-2a0cb85d1890'): LetterTemplate[] {
@@ -1376,6 +1395,7 @@ function createInitialState(): DatabaseState {
     customFormQuestions: getDefaultFormQuestions(),
     applicationFormConfigs: getDefaultApplicationFormConfigs(),
     rolePermissions: getDefaultRolePermissions(),
+    announcements: getDefaultAnnouncements(),
   };
 }
 
@@ -1446,6 +1466,19 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     customFormQuestions: Array.isArray(parsed.customFormQuestions) ? parsed.customFormQuestions : [],
     applicationFormConfigs: Array.isArray(parsed.applicationFormConfigs) ? parsed.applicationFormConfigs : [],
     rolePermissions: { ...getDefaultRolePermissions(), ...(parsed.rolePermissions || {}) },
+    announcements:
+      parsed.announcements && typeof parsed.announcements === 'object' && Array.isArray(parsed.announcements.items)
+        ? {
+            label: String(parsed.announcements.label || 'Update').trim() || 'Update',
+            speed:
+              parsed.announcements.speed === 'slow' || parsed.announcements.speed === 'fast'
+                ? parsed.announcements.speed
+                : 'normal',
+            items: parsed.announcements.items,
+            updatedAt: parsed.announcements.updatedAt,
+            updatedBy: parsed.announcements.updatedBy,
+          }
+        : getDefaultAnnouncements(),
   };
 }
 

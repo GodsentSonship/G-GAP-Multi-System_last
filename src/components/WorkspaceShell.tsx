@@ -56,6 +56,7 @@ import { useApp } from '../context/AppContext';
 import { INDUSTRY_LABELS, formatDateTime } from '../lib/format';
 import { readOutbox } from '../lib/outbox';
 import { canAccessPath } from '../lib/permissions';
+import { AnnouncementTickerBar } from './AnnouncementTickerBar';
 
 interface NavItem {
   to: string;
@@ -1318,7 +1319,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
-        <header className="business-toolbar no-print sticky top-0 z-20 flex min-w-0 items-center justify-between gap-2 border-b border-border bg-card/95 backdrop-blur-sm px-3 py-2.5 sm:px-5">
+        <div className="no-print sticky top-0 z-20">
+          <header className="business-toolbar flex min-w-0 items-center justify-between gap-2 border-b border-border bg-card/95 backdrop-blur-sm px-3 py-2.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -1521,6 +1523,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             </button>
           </div>
         </header>
+        <AnnouncementTickerBar />
+        </div>
 
         <main className="business-main min-w-0 flex-1 px-3 py-4 sm:px-5 md:p-6">
           <div className="mx-auto max-w-7xl space-y-4">

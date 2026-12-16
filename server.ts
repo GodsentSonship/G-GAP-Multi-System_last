@@ -8,6 +8,7 @@ import {
   awaitRequestSave,
   checkSupabaseHealth,
   getDb,
+  getDefaultAnnouncements,
   getDefaultRolePermissions,
   getStandardFormSections,
   getStorageStatus,
@@ -67,6 +68,9 @@ import type {
   UserAccount,
   UserRoleCode,
   WebsiteContentConfig,
+  WorkspaceAnnouncementItem,
+  WorkspaceAnnouncementsConfig,
+  WorkspaceAnnouncementTone,
 } from './src/types/ggap.ts';
 import { computeEmployeeAttendanceForPeriod } from './src/lib/attendance.ts';
 import {
@@ -750,6 +754,11 @@ function resolveWorkspacePermission(
     p.startsWith('/api/workspace/free-grants')
   ) {
     return 'hr';
+  }
+
+  // Announcements (CEO-only updates)
+  if (p.startsWith('/api/workspace/announcements') && m !== 'GET') {
+    return 'ceo_only';
   }
 
   // Settings, Branches, Departments & Messages
@@ -5366,6 +5375,7 @@ async function startServer() {
       emailProviderConfigured: getEmailProviderStatus().configured,
       emailProviderName: getEmailProviderStatus().provider,
       rolePermissions: db.rolePermissions || getDefaultRolePermissions(),
+      announcements: db.announcements || getDefaultAnnouncements(),
       users: isAdmin ? db.users.map(sanitizeUser) : [sanitizeUser(user)],
       boardMembers: db.boardMembers,
     });
@@ -15949,6 +15959,76 @@ async function startServer() {
       ...db.settings,
       website: mergeWebsiteContent(db.settings?.website),
     });
+  });
+
+  app.patch('/api/workspace/announcements', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can update workspace announcements.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const existing = db.announcements || getDefaultAnnouncements();
+    const stripControls = (val: unknown, maxLen: number) =>
+      String(val || '')
+        .replace(/[\x00-\x1F\x7F]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+
+    const nextLabel =
+      body.label !== undefined ? stripControls(body.label, 24) || 'Update' : existing.label || 'Update';
+    const nextSpeed: 'slow' | 'normal' | 'fast' =
+      body.speed === 'slow' || body.speed === 'fast' || body.speed === 'normal'
+        ? body.speed
+        : existing.speed || 'normal';
+
+    if (!Array.isArray(body.items)) {
+      res.status(400).json({ error: 'Announcements items array is required.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const authorName = req.authUser!.fullName || req.authUser!.email || 'CEO';
+    const nextItems: WorkspaceAnnouncementItem[] = [];
+    for (let i = 0; i < Math.min(body.items.length, 20); i += 1) {
+      const raw = (body.items[i] || {}) as Record<string, unknown>;
+      const text = stripControls(raw.text, 400);
+      if (!text) continue;
+      const rawTone = String(raw.tone || '').trim().toLowerCase();
+      const tone: WorkspaceAnnouncementTone =
+        rawTone === 'important' || rawTone === 'urgent' ? rawTone : 'normal';
+      const id = stripControls(raw.id, 64) || `ann-${Date.now()}-${i}`;
+      nextItems.push({
+        id,
+        text,
+        tone,
+        active: raw.active !== false,
+        updatedAt: nowIso,
+        updatedBy: authorName,
+      });
+    }
+
+    const updatedConfig: WorkspaceAnnouncementsConfig = {
+      label: nextLabel,
+      speed: nextSpeed,
+      items: nextItems,
+      updatedAt: nowIso,
+      updatedBy: authorName,
+    };
+    db.announcements = updatedConfig;
+
+    const activeCount = nextItems.filter((it) => it.active).length;
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated announcements',
+      `${activeCount} active / ${nextItems.length} total`,
+      nextItems.find((it) => it.active)?.text.slice(0, 80) || 'Announcements cleared'
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, '', 'workspace:updated', { reason: 'announcements_updated' });
+    res.json({ ok: true, announcements: updatedConfig });
   });
 
   app.put('/api/workspace/board-members', requireAuth, (req: AuthedRequest, res) => {
