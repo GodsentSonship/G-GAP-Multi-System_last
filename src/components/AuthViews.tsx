@@ -86,7 +86,7 @@ function GlassyChamferCard({
     <div className={`relative ${className}`}>
       <ChamferCornerBrackets />
       <div className="auth-chamfer-frame">
-        <div className="auth-chamfer-inner p-6 sm:p-8 text-slate-100">{children}</div>
+        <div className="auth-chamfer-inner p-5 sm:p-8 text-slate-100">{children}</div>
       </div>
     </div>
   );
@@ -107,7 +107,7 @@ function GlassyAuthStage({
     <div className="auth-obsidian-stage flex min-h-screen flex-col items-center justify-center px-4 py-8 sm:px-6">
       <div className="auth-light-ribbon" aria-hidden="true" />
 
-      <div className={`relative z-10 mb-5 flex w-full ${maxWidthClass} items-center justify-between gap-4`}>
+      <div className={`relative z-10 mb-5 flex w-full ${maxWidthClass} items-center justify-between gap-2 sm:gap-4`}>
         <button
           type="button"
           onClick={onBack}
@@ -116,7 +116,7 @@ function GlassyAuthStage({
           <ArrowLeft className="size-4" />
           {backLabel}
         </button>
-        <span className="text-xs font-medium tracking-wide text-slate-400 whitespace-nowrap shrink-0">
+        <span className="truncate text-xs font-medium tracking-wide text-slate-400">
           G&apos;GAP Multi-System
         </span>
       </div>
@@ -604,7 +604,7 @@ export function AuthPage() {
           >
             <GlassyChamferCard>
               <div className="mb-6 space-y-1.5">
-                <h1 className="text-3xl font-bold tracking-tight text-white">
+                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
                   Welcome <span className="text-sky-400">Back</span>
                 </h1>
                 <p className="text-sm text-slate-300">
@@ -764,7 +764,7 @@ export function AuthPage() {
               {backMode === 'signup' && !signupLocked ? (
                 <>
                   <div className="mb-5 space-y-1.5">
-                    <h2 className="text-3xl font-bold tracking-tight text-white">
+                    <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
                       Create <span className="text-sky-400">Account</span>
                     </h2>
                     <p className="text-sm text-slate-300">
@@ -974,7 +974,7 @@ export function AuthPage() {
             setGooglePassword('');
           }}
         >
-          <div className="w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
+          <div className="max-h-[90vh] w-full max-w-sm overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <GlassyChamferCard>
               <div className="mb-4 flex items-center justify-between border-b border-white/10 pb-3">
                 <h2 className="flex items-center gap-2 text-base font-semibold text-white">

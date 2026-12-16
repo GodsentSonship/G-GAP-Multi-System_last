@@ -108,7 +108,7 @@ export function PublicLayout({
   }, [path]);
 
   return (
-    <div className="corporate-website min-h-screen bg-background text-foreground flex flex-col">
+    <div className="corporate-website min-h-screen overflow-x-clip bg-background text-foreground flex flex-col">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"
@@ -118,11 +118,11 @@ export function PublicLayout({
 
       {/* Single-Row Top Bar Contract: [Brand] — [Single-Line Nav] — [1 Primary CTA] */}
       <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-10">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6 lg:px-10">
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="flex min-w-0 items-center gap-2.5 text-left cursor-pointer shrink-0"
+            className="flex min-w-0 flex-1 xl:flex-initial items-center gap-2 sm:gap-2.5 text-left cursor-pointer"
             aria-label={`${groupName} home`}
           >
             {settings?.logoUrl ? (
@@ -138,7 +138,7 @@ export function PublicLayout({
                 G
               </span>
             )}
-            <span className="max-w-[170px] truncate text-sm font-bold tracking-tight text-primary sm:max-w-[210px] sm:text-[15px]">
+            <span className="min-w-0 truncate text-sm font-bold tracking-tight text-primary sm:max-w-[210px] sm:text-[15px]">
               {groupName}
             </span>
           </button>
@@ -216,7 +216,7 @@ export function PublicLayout({
         )}
       </header>
 
-      <main id="main-content" tabIndex={-1} className="flex-1">
+      <main id="main-content" tabIndex={-1} className="min-w-0 flex-1">
         {children}
       </main>
 
@@ -549,7 +549,7 @@ export function HomePage() {
                 <p className="text-xs font-bold uppercase tracking-widest text-primary">
                   {fp.businessesEyebrow || "The G'GAP Group"}
                 </p>
-                <h2 className="mt-2 text-3xl font-semibold">
+                <h2 className="mt-2 text-2xl sm:text-3xl font-semibold">
                   {fp.businessesHeadline || 'Discover our businesses'}
                 </h2>
                 {fp.businessesSubtext && (
@@ -669,7 +669,7 @@ export function HomePage() {
             <p className="text-xs font-bold uppercase tracking-widest text-accent">
               {fp.opportunitiesEyebrow || "Opportunities at G'GAP"}
             </p>
-            <h2 className="mt-3 text-3xl font-semibold leading-tight">
+            <h2 className="mt-3 text-2xl sm:text-3xl font-semibold leading-tight">
               {fp.opportunitiesHeadline || 'Be part of our next chapter.'}
             </h2>
             <p className="mt-3 text-sm leading-6 text-hero-muted">
@@ -746,7 +746,7 @@ export function AboutPage() {
             <p className="text-xs font-bold uppercase tracking-widest text-primary">
               {ap.storyEyebrow || 'The group'}
             </p>
-            <h2 className="mt-3 text-3xl font-semibold leading-tight">
+            <h2 className="mt-3 text-2xl sm:text-3xl font-semibold leading-tight">
               {ap.storyHeadline || 'Growing together, working with purpose.'}
             </h2>
             <div className="mt-5 space-y-4 text-base leading-7 text-muted-foreground">
@@ -806,7 +806,7 @@ export function AboutPage() {
           <p className="text-xs font-bold uppercase tracking-widest text-primary">
             {ap.businessesEyebrow || 'Our businesses'}
           </p>
-          <h2 className="mt-2 text-3xl font-semibold">{ap.businessesTitle || 'The work we do'}</h2>
+          <h2 className="mt-2 text-2xl sm:text-3xl font-semibold">{ap.businessesTitle || 'The work we do'}</h2>
           <div className="mt-8 grid gap-6 md:grid-cols-2">
             {businesses.map((biz) => (
               <article key={biz.id} className="rounded-xl border border-border bg-card p-6 flex flex-col justify-between gap-4">
@@ -1877,7 +1877,7 @@ export function ApprenticeshipPage() {
 
   const portalModal = portalOpen ? (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-md rounded-2xl border border-[#dce4df] bg-white p-6 shadow-xl text-[#111815]">
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#dce4df] bg-white p-5 sm:p-6 shadow-xl text-[#111815]">
         <div className="flex items-center justify-between border-b border-[#e5ebe7] pb-3">
           <h3 className="text-lg font-semibold">Apprenticeship Code Portal</h3>
           <button

@@ -1152,7 +1152,7 @@ export function DataRestoreResetPage() {
           <form
             onSubmit={confirmReset}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl space-y-4"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 sm:p-6 shadow-xl space-y-4"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2 text-destructive">
@@ -1273,7 +1273,7 @@ export function DataRestoreResetPage() {
           <form
             onSubmit={confirmRollback}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl space-y-4"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 sm:p-6 shadow-xl space-y-4"
           >
             <div className="flex items-start justify-between gap-2">
               <h3 className="text-base font-semibold">Roll Back to Snapshot</h3>

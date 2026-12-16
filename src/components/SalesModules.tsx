@@ -783,7 +783,7 @@ export function CustomersPage() {
           <form
             onSubmit={submitBlacklistAction}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 sm:p-6 space-y-4 shadow-xl"
           >
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -3134,7 +3134,7 @@ export function ItemsPage() {
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
+        <div className="relative w-full flex-1 sm:min-w-[220px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <input
             value={search}
@@ -5705,7 +5705,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
   );
 
   return (
-    <div className="max-w-5xl space-y-5">
+    <div className="w-full min-w-0 max-w-5xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
@@ -5739,7 +5739,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
         }}
         className="rounded-xl border border-border bg-card overflow-hidden"
       >
-        <div className="border-b border-border px-6 py-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="border-b border-border px-4 py-3.5 sm:px-6 sm:py-4 flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-xl font-semibold tracking-tight">
             {isEditing
               ? `Edit ${isInvoice ? `Invoice ${existingInv?.invoiceNumber || ''}` : `Quotation ${existingQt?.quoteNumber || ''}`}`
@@ -5764,7 +5764,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           )}
         </div>
 
-        <div className="p-6 space-y-6">
+        <div className="p-4 sm:p-6 space-y-6">
           {exceedsDebtLimit && (
             <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs space-y-2">
               <div className="flex items-center gap-2 font-semibold text-amber-700 dark:text-amber-400">
@@ -6881,7 +6881,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           <form
             onSubmit={saveQuickCustomer}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 sm:p-6 space-y-4 shadow-xl"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold">{vocab.newCustomerLabel}</h2>
@@ -6970,7 +6970,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           <form
             onSubmit={saveQuickItem}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 sm:p-6 space-y-4 shadow-xl"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold">{vocab.newItemLabel}</h2>
@@ -7093,7 +7093,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                     />
                   </div>
                   {quickItemLfCalc && (
-                    <div className="rounded border border-primary/20 bg-background px-2.5 py-2 grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+                    <div className="rounded border border-primary/20 bg-background px-2.5 py-2 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] tabular-nums">
                       <div>
                         <div className="text-muted-foreground">Area</div>
                         <div className="font-semibold">{quickItemLfCalc.areaSqft} sq.ft</div>
@@ -8900,7 +8900,7 @@ export function DebtorsPage() {
             </button>
           ))}
         </div>
-        <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+        <div className="relative w-full sm:min-w-[220px] flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <input
             value={search}

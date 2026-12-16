@@ -825,7 +825,7 @@ export function PeopleAccessPage() {
                   onChange={(e) => setTestEmailTo(e.target.value)}
                   placeholder="recipient@example.com"
                   required
-                  className="min-w-[220px] flex-1 rounded-md border border-border bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  className="w-full sm:min-w-[220px] flex-1 rounded-md border border-border bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
                 />
                 <button
                   type="submit"

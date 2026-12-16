@@ -1478,7 +1478,7 @@ export function GraTaxesPage() {
                 className="size-4 accent-primary"
               />
             </label>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <label className="block space-y-1 text-[11px] text-muted-foreground">
                 <span>NHIL (%)</span>
                 <input
@@ -2235,7 +2235,7 @@ export function ServiceReviewsPage() {
       ) : (
         <>
           <div className="grid gap-5 lg:grid-cols-2">
-            <div className="rounded-xl border border-border bg-card p-5 space-y-2">
+            <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-2">
               <h2 className="text-sm font-semibold">Average Score by Dimension (out of 5)</h2>
               <div className="h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">
@@ -2249,7 +2249,7 @@ export function ServiceReviewsPage() {
                 </ResponsiveContainer>
               </div>
             </div>
-            <div className="rounded-xl border border-border bg-card p-5 space-y-2">
+            <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-2">
               <h2 className="text-sm font-semibold">Star Rating Distribution</h2>
               <div className="h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">

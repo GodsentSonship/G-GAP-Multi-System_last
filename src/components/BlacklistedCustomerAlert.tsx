@@ -547,7 +547,7 @@ export function BlacklistedCustomerModal({
                       placeholder="Optional note (e.g. Verified settlement / Approved by Admin)"
                       value={adminNote}
                       onChange={(e) => setAdminNote(e.target.value)}
-                      className="h-9 flex-1 min-w-[220px] rounded-md border border-input bg-background px-3 text-xs"
+                      className="h-9 w-full flex-1 sm:min-w-[220px] rounded-md border border-input bg-background px-3 text-xs"
                     />
                     <button
                       type="button"

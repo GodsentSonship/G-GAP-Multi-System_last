@@ -1277,7 +1277,7 @@ export function StockLevelsPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <form
             onSubmit={submitReceive}
-            className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl space-y-4"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 sm:p-6 shadow-xl space-y-4"
           >
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -1486,7 +1486,7 @@ function EditPurchaseOrderModal({
       <form
         onSubmit={submitEdit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+        className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-border bg-card p-5 sm:p-6 space-y-4 shadow-xl"
       >
         <div className="flex items-center justify-between border-b border-border pb-3">
           <div>

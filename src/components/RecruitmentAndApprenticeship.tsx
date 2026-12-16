@@ -3801,7 +3801,7 @@ export function ApprenticeshipAdminPage() {
               value={dashProgFilter}
               onChange={(e) => setDashProgFilter(e.target.value)}
               aria-label="Filter dashboard by programme"
-              className="h-10 min-w-[220px] rounded-sm border border-border bg-card px-3 text-sm text-foreground"
+              className="h-10 w-full sm:w-auto sm:min-w-[220px] rounded-sm border border-border bg-card px-3 text-sm text-foreground"
             >
               <option value="all">All programmes</option>
               {programmes.map((p) => (
@@ -4530,7 +4530,7 @@ export function ApprenticeshipAdminPage() {
           </div>
 
           {/* Summary strip */}
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-lg border border-border bg-card p-4">
               <p className="text-xs text-muted-foreground">Total issued</p>
               <p className="mt-1 text-2xl font-bold tabular-nums text-foreground">

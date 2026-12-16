@@ -652,7 +652,7 @@ export function BankAndMomoPanel({
 
             <div className="space-y-1.5">
               <span className="text-xs font-medium text-foreground block">Account Channel Type</span>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
                 {(['momo', 'bank', 'cash'] as const).map((k) => {
                   const selected = modal.kind === k;
                   return (
@@ -670,7 +670,7 @@ export function BankAndMomoPanel({
                               : modal.provider,
                         });
                       }}
-                      className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`flex min-h-[42px] items-center justify-center gap-1 sm:gap-1.5 rounded-lg border px-2 sm:px-3 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                         selected
                           ? 'border-primary bg-primary/10 text-primary'
                           : 'border-border bg-background text-muted-foreground hover:text-foreground'

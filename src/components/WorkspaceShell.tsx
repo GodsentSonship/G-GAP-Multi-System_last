@@ -1321,22 +1321,22 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
         <div className="no-print sticky top-0 z-20">
           <header className="business-toolbar flex min-w-0 items-center justify-between gap-2 border-b border-border bg-card/95 backdrop-blur-sm px-3 py-2.5 sm:px-5">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="Open navigation menu"
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-border bg-background md:hidden cursor-pointer"
+              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-md border border-border bg-background md:hidden cursor-pointer"
             >
               <Menu className="size-5" />
             </button>
 
             {/* Business Switcher */}
-            <div className="relative min-w-0">
+            <div className="relative min-w-0 flex-1 sm:flex-initial">
               <button
                 type="button"
                 onClick={() => setBizMenuOpen((o) => !o)}
-                className="inline-flex min-h-[40px] max-w-[210px] sm:max-w-xs items-center gap-2 rounded-md border border-border bg-background px-3 py-1.5 text-sm font-medium hover:bg-secondary cursor-pointer"
+                className="inline-flex min-h-[40px] w-full max-w-full sm:w-auto sm:max-w-xs items-center gap-2 rounded-md border border-border bg-background px-2.5 sm:px-3 py-1.5 text-sm font-medium hover:bg-secondary cursor-pointer"
               >
                 <Building2 className="size-4 shrink-0 text-primary" />
                 <span className="truncate">{activeBusiness?.name || 'Select Business'}</span>
@@ -1344,7 +1344,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
               </button>
 
               {bizMenuOpen && (
-                <div className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-border bg-popover p-1.5 shadow-xl">
+                <div className="absolute left-0 top-full z-40 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover p-1.5 shadow-xl">
                   <div className="px-2.5 py-1.5 text-xs font-medium text-muted-foreground">
                     Switch active business
                   </div>
@@ -1527,7 +1527,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </div>
 
         <main className="business-main min-w-0 flex-1 px-3 py-4 sm:px-5 md:p-6">
-          <div className="mx-auto max-w-7xl space-y-4">
+          <div className="mx-auto w-full min-w-0 max-w-7xl space-y-4">
             {acceptedQuotations.length > 0 && !path.startsWith(`/sales/quotations/${acceptedQuotations[0].id}`) && (
               <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-900 dark:text-emerald-200">
                 <span>
@@ -1578,7 +1578,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           onClick={() => setSearchOpen(false)}
         >
           <div
-            className="w-full max-w-xl overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-2xl"
+            className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-2 border-b border-border px-4 py-3">

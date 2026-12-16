@@ -247,7 +247,7 @@ export function SamplePricesListPage() {
       </div>
 
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3.5">
-        <div className="relative flex-1 min-w-[220px]">
+        <div className="relative w-full flex-1 sm:min-w-[220px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <input
             type="search"
@@ -1096,7 +1096,7 @@ export function NewSamplePriceListPage() {
   }
 
   return (
-    <div className="max-w-6xl space-y-6">
+    <div className="w-full min-w-0 max-w-6xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <button
@@ -1347,7 +1347,7 @@ export function NewSamplePriceListPage() {
       {/* Main Two-Column Picker + Selected Price List */}
       <div className="grid gap-5 lg:grid-cols-12 items-start">
         {/* Left: Catalogue Selector */}
-        <div className="lg:col-span-5 rounded-xl border border-border bg-card p-4 space-y-3">
+        <div className="min-w-0 lg:col-span-5 rounded-xl border border-border bg-card p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold">1. Select from Price List</h2>
@@ -1381,7 +1381,7 @@ export function NewSamplePriceListPage() {
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <div className="relative flex-1 min-w-[160px]">
+            <div className="relative w-full flex-1 sm:min-w-[160px]">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <input
                 type="search"
@@ -1519,7 +1519,7 @@ export function NewSamplePriceListPage() {
         </div>
 
         {/* Right: Selected Sample Price List */}
-        <div className="lg:col-span-7 rounded-xl border border-border bg-card p-4 space-y-4">
+        <div className="min-w-0 lg:col-span-7 rounded-xl border border-border bg-card p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold">
@@ -1551,7 +1551,7 @@ export function NewSamplePriceListPage() {
             </div>
           ) : (
             <div className="overflow-x-auto rounded-lg border border-border">
-              <table className="w-full text-xs">
+              <table className="w-full min-w-[540px] text-xs">
                 <thead className="border-b border-border bg-muted/40 text-muted-foreground">
                   <tr>
                     <th className="px-3 py-2.5 text-left font-medium">Item / Service</th>
@@ -1771,7 +1771,7 @@ export function NewSamplePriceListPage() {
           <form
             onSubmit={saveQuickCustomer}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 sm:p-6 space-y-4 shadow-xl"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold">{newCustomerLabel}</h2>
@@ -1866,7 +1866,7 @@ export function NewSamplePriceListPage() {
           <form
             onSubmit={saveQuickItem}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-border bg-card p-6 space-y-4 shadow-xl"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 sm:p-6 space-y-4 shadow-xl"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold">New Price List Item</h2>
@@ -2222,7 +2222,7 @@ export function SamplePriceDetailPage({ sampleId }: { sampleId: string }) {
   }
 
   return (
-    <div className="max-w-4xl space-y-5">
+    <div className="w-full min-w-0 max-w-4xl space-y-5">
       <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"

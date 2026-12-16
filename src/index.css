@@ -128,6 +128,15 @@
   * {
     border-color: var(--border);
   }
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+  #root {
+    min-width: 0;
+    max-width: 100%;
+  }
   body {
     background-color: var(--background);
     color: var(--foreground);
@@ -405,17 +414,29 @@
   background-color: #d4fa5e;
 }
 
+.sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.42) rgba(255, 255, 255, 0.08);
+}
+
 .sidebar-scroll::-webkit-scrollbar {
-  width: 4px;
+  width: 7px;
 }
 
 .sidebar-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.42);
   border-radius: 999px;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.65);
 }
 
 .sidebar-scroll::-webkit-scrollbar-track {
-  background: transparent;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  margin-block: 4px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -440,7 +461,8 @@
     radial-gradient(ellipse 68% 48% at 50% 48%, rgba(14, 116, 174, 0.24) 0%, rgba(8, 47, 73, 0.14) 45%, transparent 75%),
     radial-gradient(circle at 20% 82%, rgba(6, 78, 118, 0.22) 0%, transparent 48%),
     radial-gradient(circle at 82% 18%, rgba(56, 189, 248, 0.16) 0%, transparent 46%);
-  overflow-x: hidden;
+  overflow-x: clip;
+  max-width: 100%;
 }
 
 .auth-light-ribbon {

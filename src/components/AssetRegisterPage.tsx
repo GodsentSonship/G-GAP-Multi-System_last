@@ -655,7 +655,7 @@ export function AssetRegisterPage() {
       {/* Analytics + Attention Row */}
       {assets.length > 0 && (
         <div className="grid gap-5 lg:grid-cols-3">
-          <div className="lg:col-span-2 rounded-xl border border-border bg-card p-5 space-y-3">
+          <div className="min-w-0 lg:col-span-2 rounded-xl border border-border bg-card p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold">Acquisition Cost vs Net Book Value</h2>
@@ -684,7 +684,7 @@ export function AssetRegisterPage() {
             )}
           </div>
 
-          <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+          <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold">Maintenance &amp; Expiry Watch</h2>
               <span className="text-xs text-muted-foreground tabular-nums">{attentionList.length} due</span>
@@ -1026,8 +1026,8 @@ export function AssetRegisterPage() {
             onClick={(e) => e.stopPropagation()}
           >
             {/* Drawer Header */}
-            <div className="flex items-start justify-between gap-3 border-b border-border px-6 py-4">
-              <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 sm:px-6 py-4">
+              <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground font-mono">
                   <span>{inspectedEntry.asset.assetTag}</span>
                   <span aria-hidden="true">·</span>
@@ -1042,7 +1042,7 @@ export function AssetRegisterPage() {
                   {inspectedEntry.asset.name}
                 </h2>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setTagAsset(inspectedEntry.asset)}
@@ -1902,7 +1902,7 @@ export function AssetRegisterPage() {
           onClick={() => setTagAsset(null)}
         >
           <div
-            className="w-full max-w-sm rounded-xl border border-border bg-white text-slate-900 p-6 shadow-2xl space-y-4"
+            className="max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-xl border border-border bg-white text-slate-900 p-5 sm:p-6 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="border-b border-slate-200 pb-3 flex items-center justify-between">

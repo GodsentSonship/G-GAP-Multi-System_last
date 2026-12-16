@@ -547,7 +547,7 @@ export function GlobalHubPage() {
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Overall score
               </p>
-              <p className="text-3xl font-semibold tabular-nums">{reviewStats.overall} / 5</p>
+              <p className="text-2xl font-semibold tabular-nums sm:text-3xl">{reviewStats.overall} / 5</p>
               <div className="flex items-center gap-1 text-accent">
                 {[1, 2, 3, 4, 5].map((n) => (
                   <Star
@@ -562,7 +562,7 @@ export function GlobalHubPage() {
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Happy customers
               </p>
-              <p className="text-3xl font-semibold tabular-nums">{reviewStats.happyRate}%</p>
+              <p className="text-2xl font-semibold tabular-nums sm:text-3xl">{reviewStats.happyRate}%</p>
               <p className="text-xs text-muted-foreground">
                 {reviewStats.unhappy} unhappy review{reviewStats.unhappy === 1 ? '' : 's'} to follow up
               </p>
@@ -572,7 +572,7 @@ export function GlobalHubPage() {
               <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Reviews received
               </p>
-              <p className="text-3xl font-semibold tabular-nums">{reviews.length}</p>
+              <p className="text-2xl font-semibold tabular-nums sm:text-3xl">{reviews.length}</p>
               <p className="text-xs text-muted-foreground">All service areas rated</p>
             </div>
           </div>
@@ -1650,8 +1650,8 @@ export function BusinessDetailPage({
           )}
 
           <div className={`grid gap-4 ${isCeo ? 'lg:grid-cols-3' : 'grid-cols-1'}`}>
-            <div className={`rounded-xl border border-border bg-card overflow-hidden ${isCeo ? 'lg:col-span-2' : ''}`}>
-              <div className="flex items-center justify-between border-b border-border p-4">
+            <div className={`min-w-0 rounded-xl border border-border bg-card overflow-hidden ${isCeo ? 'lg:col-span-2' : ''}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-4">
                 <div>
                   <h3 className="font-semibold">{isCeo ? 'Top debtors' : 'Debtors list & balance'}</h3>
                   <p className="text-xs text-muted-foreground">
@@ -1716,7 +1716,7 @@ export function BusinessDetailPage({
             </div>
 
             {isCeo && (
-              <div className="space-y-4">
+              <div className="min-w-0 space-y-4">
                 <div className="rounded-xl border border-border bg-card p-5 grid grid-cols-2 gap-4">
                   <div>
                     <div className="text-xs uppercase tracking-wide text-muted-foreground">Branches</div>
@@ -2058,7 +2058,7 @@ function ProductionCostTab({ business, readOnly }: { business: Business; readOnl
                 onChange={(e) =>
                   setSlices((prev) => prev.map((s, i) => (i === idx ? { ...s, name: e.target.value } : s)))
                 }
-                className="h-9 flex-1 min-w-[180px] rounded-md border border-input bg-background px-2.5 text-sm disabled:border-transparent disabled:bg-transparent disabled:px-0"
+                className="h-9 w-full sm:w-auto sm:flex-1 sm:min-w-[180px] rounded-md border border-input bg-background px-2.5 text-sm disabled:border-transparent disabled:bg-transparent disabled:px-0"
               />
               <div className="flex items-center gap-2">
                 <input
@@ -2105,7 +2105,7 @@ function ProductionCostTab({ business, readOnly }: { business: Business; readOnl
               placeholder="New cost slice (e.g. Ink & Toners)"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              className="h-9 flex-1 min-w-[200px] rounded-md border border-input bg-background px-3 text-sm"
+              className="h-9 w-full flex-1 sm:min-w-[200px] rounded-md border border-input bg-background px-3 text-sm"
             />
             <input
               type="number"
@@ -3697,7 +3697,7 @@ function DeleteBusinessModal({
     >
       <form
         onSubmit={handleConfirm}
-        className="w-full max-w-md rounded-xl border border-destructive/40 bg-card p-6 shadow-xl space-y-4"
+        className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-destructive/40 bg-card p-5 sm:p-6 shadow-xl space-y-4"
       >
         <div className="space-y-1.5">
           <div className="inline-flex size-10 items-center justify-center rounded-lg bg-destructive/10 text-destructive">

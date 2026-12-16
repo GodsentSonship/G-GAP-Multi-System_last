@@ -656,7 +656,7 @@ export function WhatsappLinkSettingsCard({
 
               {linkMethod === 'qr' ? (
                 <div className="grid gap-4 sm:grid-cols-[auto_1fr] items-center">
-                  <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-white p-3 min-w-[220px] min-h-[220px]">
+                  <div className="mx-auto sm:mx-0 flex flex-col items-center justify-center rounded-xl border border-border bg-white p-3 w-full max-w-[240px] sm:w-[220px] min-h-[220px]">
                     {session?.qrCodeDataUrl ? (
                       <img
                         src={session.qrCodeDataUrl}
@@ -720,7 +720,7 @@ export function WhatsappLinkSettingsCard({
                     Link Without Scanning QR (Best if you are using this app on your phone)
                   </div>
                   <div className="flex flex-wrap items-end gap-2">
-                    <label className="block space-y-1 flex-1 min-w-[200px]">
+                    <label className="block space-y-1 w-full flex-1 sm:min-w-[200px]">
                       <span className="text-[11px] font-medium text-foreground">
                         Your WhatsApp Phone Number (e.g. 0551234567 or 233551234567)
                       </span>

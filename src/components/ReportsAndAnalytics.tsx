@@ -1761,7 +1761,7 @@ export function FinancialSummaryPage() {
 
       {/* Revenue vs Collections vs Expenses */}
       <div className="grid gap-5 lg:grid-cols-3">
-        <div className="lg:col-span-2 rounded-xl border border-border bg-card p-5 space-y-3">
+        <div className="min-w-0 lg:col-span-2 rounded-xl border border-border bg-card p-5 space-y-3">
           <h2 className="text-sm font-semibold">Revenue vs Collections vs Expenses</h2>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -1778,7 +1778,7 @@ export function FinancialSummaryPage() {
           </div>
         </div>
 
-        <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+        <div className="min-w-0 rounded-xl border border-border bg-card p-5 space-y-3">
           <h2 className="text-sm font-semibold">Payment Methods Share</h2>
           {methodMix.length === 0 ? (
             <p className="text-xs text-muted-foreground pt-8 text-center">No receipts recorded yet.</p>
@@ -1824,7 +1824,7 @@ export function FinancialSummaryPage() {
           <p className="text-xs text-muted-foreground">Create finalized invoices to see which products and services customers buy most.</p>
         ) : (
           <div className="grid gap-5 lg:grid-cols-2">
-            <div className="h-72 w-full">
+            <div className="min-w-0 h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={patronised.slice(0, 8)} layout="vertical" margin={{ left: 10 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" />
@@ -1832,16 +1832,16 @@ export function FinancialSummaryPage() {
                   <YAxis
                     dataKey="name"
                     type="category"
-                    width={140}
+                    width={110}
                     tick={{ fontSize: 10 }}
-                    tickFormatter={(v: string) => (v.length > 22 ? `${v.slice(0, 20)}…` : v)}
+                    tickFormatter={(v: string) => (v.length > 18 ? `${v.slice(0, 16)}…` : v)}
                   />
                   <Tooltip formatter={(v) => formatMoney(Number(v ?? 0), currency)} />
                   <Bar dataKey="revenue" name="Revenue" fill="#7c185c" radius={[0, 4, 4, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
-            <div className="overflow-x-auto rounded-lg border border-border">
+            <div className="min-w-0 overflow-x-auto rounded-lg border border-border">
               <table className="w-full text-sm">
                 <thead className="bg-muted/50 text-xs text-muted-foreground">
                   <tr>
