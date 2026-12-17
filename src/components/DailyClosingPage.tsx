@@ -967,8 +967,43 @@ export function DailyClosingPage() {
     cashDepositsOut + cashExpensesAll + totals.susuCash + netCashRetainedActual
   );
 
-  // End-of-day balancing equation:
-  // Total money received today (system + off-system across Cash, MoMo & Bank)
+  // Cash & MoMo Income Generated Proof (matches user's end-of-day Cash + MoMo equation):
+  // MoMo received (sys + outside) + Physical cash received (sys + outside)
+  // === (Cash left at EOD + Cash deposit to bank + MoMo balance left + MoMo deposit to bank
+  //      + Cash & MoMo expenses & Susu - Bank->Cash withdrawals)
+  //     - (Physical cash from previous day + Previous MoMo balance)
+  const previousClosingRecord = useMemo(
+    () => closings.find((c) => (c.closingDate || '') < closingDate) || null,
+    [closings, closingDate]
+  );
+  const cashAndMomoIncomeGenerated = round2(totalCashReceivedToday + totalMomoReceivedToday);
+  const cashAndMomoOutflowsAndSusu = round2(
+    systemExpensesBreakdown.cash +
+      systemExpensesBreakdown.momo +
+      totals.officeExpCash +
+      totals.officeExpMomo +
+      totals.personalExpCash +
+      totals.personalExpMomo +
+      totals.susuTotal
+  );
+  const cashAndMomoAccountedGross = round2(
+    actualCashNum +
+      totals.cashDepositToBank +
+      actualMomoNum +
+      totals.momoDepositToBank +
+      cashAndMomoOutflowsAndSusu -
+      totals.bankDrawToCash
+  );
+  const cashAndMomoOpeningPrevDay = round2(openingBeforeTodayCash + openingBeforeTodayMomo);
+  const cashAndMomoAccountedIncome = round2(
+    cashAndMomoAccountedGross - cashAndMomoOpeningPrevDay
+  );
+  const cashAndMomoIncomeDiff = round2(
+    cashAndMomoAccountedIncome - cashAndMomoIncomeGenerated
+  );
+
+  // End-of-day balancing equation (All channels: Cash + MoMo + Direct Bank Transfers):
+  // Total day's income generated (system + off-system across Cash, MoMo & Bank)
   // MUST equal all outflows today (system + off-system expenses, drawings, susu)
   // + net counted retained change across Cash, MoMo & Bank.
   const totalOutflowsToday = round2(
@@ -992,6 +1027,7 @@ export function DailyClosingPage() {
     Math.abs(cashVar) < 0.01 &&
     Math.abs(momoVar) < 0.01 &&
     isBankReconciled &&
+    Math.abs(cashAndMomoIncomeDiff) < 0.01 &&
     Math.abs(dayBalanceDiff) < 0.01;
 
   function resetAllFormFields() {
@@ -1698,24 +1734,58 @@ export function DailyClosingPage() {
               </p>
             </div>
 
-            {/* Live combined receipts summary (System + Off-System across Cash, MoMo & Bank) */}
+            {/* Previous Day Carry-Forward (Opening Balances) */}
+            <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-foreground">
+                  Carried Forward from Previous Day (Start of {formatDate(closingDate)})
+                </span>
+                {previousClosingRecord && (
+                  <span className="text-[11px] text-muted-foreground">
+                    Previous closing: {formatDate(previousClosingRecord.closingDate)}
+                  </span>
+                )}
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-3 text-xs tabular-nums">
+                <div className="rounded-md border border-border/70 bg-background px-3 py-2">
+                  <div className="text-muted-foreground">Physical cash from previous day</div>
+                  <div className="text-sm font-bold text-foreground mt-0.5">
+                    {formatMoney(openingBeforeTodayCash, currency)}
+                  </div>
+                </div>
+                <div className="rounded-md border border-border/70 bg-background px-3 py-2">
+                  <div className="text-muted-foreground">MoMo balance (previous day)</div>
+                  <div className="text-sm font-bold text-foreground mt-0.5">
+                    {formatMoney(openingBeforeTodayMomo, currency)}
+                  </div>
+                </div>
+                <div className="rounded-md border border-border/70 bg-background px-3 py-2">
+                  <div className="text-muted-foreground">Bank balance (previous day)</div>
+                  <div className="text-sm font-bold text-foreground mt-0.5">
+                    {formatMoney(openingBeforeTodayBank, currency)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Live combined receipts summary (Day's Income Generated: System + Off-System) */}
             <div className="grid gap-2.5 sm:grid-cols-4 rounded-lg border border-border bg-muted/25 p-3 text-xs tabular-nums">
               <div>
-                <div className="text-muted-foreground">Cash Received Today</div>
+                <div className="text-muted-foreground">Physical Cash Received</div>
                 <div className="text-sm font-bold text-foreground mt-0.5">
                   {formatMoney(totalCashReceivedToday, currency)}
                 </div>
                 <div className="text-[10px] text-muted-foreground">
-                  Sys {formatMoney(systemReceiptsBreakdown.cash, currency)} + Off {formatMoney(cashOutsideBox, currency)}
+                  Sys {formatMoney(systemReceiptsBreakdown.cash, currency)} + Outside {formatMoney(cashOutsideBox, currency)}
                 </div>
               </div>
               <div>
-                <div className="text-muted-foreground">MoMo Received Today</div>
+                <div className="text-muted-foreground">MoMo Received</div>
                 <div className="text-sm font-bold text-foreground mt-0.5">
                   {formatMoney(totalMomoReceivedToday, currency)}
                 </div>
                 <div className="text-[10px] text-muted-foreground">
-                  Sys {formatMoney(systemReceiptsBreakdown.momo, currency)} + Off {formatMoney(momoOutsideBox, currency)}
+                  Sys {formatMoney(systemReceiptsBreakdown.momo, currency)} + Outside {formatMoney(momoOutsideBox, currency)}
                 </div>
               </div>
               <div>
@@ -1724,16 +1794,17 @@ export function DailyClosingPage() {
                   {formatMoney(totalBankReceivedToday, currency)}
                 </div>
                 <div className="text-[10px] text-muted-foreground">
-                  Sys {formatMoney(systemReceiptsBreakdown.bank, currency)} + Off {formatMoney(bankOutsideBox, currency)}
+                  Sys {formatMoney(systemReceiptsBreakdown.bank, currency)} + Outside {formatMoney(bankOutsideBox, currency)}
                 </div>
               </div>
               <div className="sm:border-l sm:border-border sm:pl-3">
-                <div className="text-muted-foreground font-medium">Total Money Received</div>
+                <div className="text-muted-foreground font-medium">Day&apos;s Income Generated</div>
                 <div className="text-base font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
                   {formatMoney(effectiveTotalReceived, currency)}
                 </div>
                 <div className="text-[10px] text-muted-foreground">
-                  System {formatMoney(systemReceiptsBreakdown.total, currency)} + Off {formatMoney(salesNotInSystem, currency)}
+                  Cash+MoMo {formatMoney(cashAndMomoIncomeGenerated, currency)}
+                  {totalBankReceivedToday > 0 ? ` + Bank ${formatMoney(totalBankReceivedToday, currency)}` : ''}
                 </div>
               </div>
             </div>
@@ -2612,14 +2683,14 @@ export function DailyClosingPage() {
                 Physical Cash Calculation
               </div>
               <div className="flex items-start justify-between gap-4 text-muted-foreground">
-                <span>Opening physical cash (start of day)</span>
+                <span>Physical cash from previous day</span>
                 <span className="whitespace-nowrap font-medium text-foreground">
                   {formatMoney(openingBeforeTodayCash, currency)}
                 </span>
               </div>
               <div className="flex items-start justify-between gap-4 text-emerald-700 dark:text-emerald-400">
                 <span>
-                  + Physical cash received today (System {formatMoney(systemReceiptsBreakdown.cash, currency)} + Off-system{' '}
+                  + Physical cash received (System {formatMoney(systemReceiptsBreakdown.cash, currency)} + Outside system{' '}
                   {formatMoney(totals.offSystemCash, currency)})
                 </span>
                 <span className="whitespace-nowrap font-semibold">
@@ -2638,7 +2709,7 @@ export function DailyClosingPage() {
                 </div>
               )}
               <div className="flex items-start justify-between gap-4 text-muted-foreground">
-                <span>− Cash deposited to bank</span>
+                <span>− Cash deposit to the bank</span>
                 <span className="whitespace-nowrap">−{formatMoney(totals.cashDepositToBank, currency)}</span>
               </div>
               {totals.cashDepositToMomo > 0 && (
@@ -2660,7 +2731,7 @@ export function DailyClosingPage() {
               </div>
 
               <div className="border-t border-border pt-3 flex items-start justify-between gap-4 text-base font-bold text-foreground">
-                <span>Physical cash you should have now</span>
+                <span>Cash left at the end of the business day</span>
                 <span className="whitespace-nowrap">{formatMoney(expectedCash, currency)}</span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -2763,9 +2834,9 @@ export function DailyClosingPage() {
               </div>
             )}
 
-            {/* Master End-of-Day Reconciliation Proof */}
+            {/* Day's Income Generated Reconciliation Proof */}
             <div
-              className={`rounded-lg border p-3.5 text-xs tabular-nums space-y-1.5 ${
+              className={`rounded-lg border p-3.5 text-xs tabular-nums space-y-3 ${
                 isDayBalanced
                   ? 'border-emerald-500/40 bg-emerald-500/10'
                   : 'border-rose-500/40 bg-rose-500/10'
@@ -2778,7 +2849,7 @@ export function DailyClosingPage() {
                   ) : (
                     <AlertTriangle className="size-4 text-rose-700 dark:text-rose-400" />
                   )}
-                  End-of-day balance check (Cash + MoMo + Bank)
+                  Day&apos;s Income Generated Balance Check
                 </span>
                 <span
                   className={
@@ -2790,54 +2861,94 @@ export function DailyClosingPage() {
                   {isDayBalanced ? 'Balanced (0.00)' : 'Not balanced'}
                 </span>
               </div>
-              <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
-                <span>
-                  Total received today (Cash {formatMoney(totalCashReceivedToday, currency)} + MoMo{' '}
-                  {formatMoney(totalMomoReceivedToday, currency)} + Bank {formatMoney(totalBankReceivedToday, currency)})
-                </span>
-                <strong className="text-foreground">{formatMoney(totalMoneyReceivedForBalance, currency)}</strong>
+
+              {/* Cash & MoMo Income Generated Proof (User's exact 6-part check) */}
+              <div className="rounded-md border border-border/60 bg-background/70 p-2.5 space-y-1">
+                <div className="font-semibold text-foreground text-[11px] uppercase tracking-wide">
+                  Cash &amp; MoMo Income Proof
+                </div>
+                <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                  <span>
+                    MoMo received (Sys {formatMoney(systemReceiptsBreakdown.momo, currency)} + Outside{' '}
+                    {formatMoney(totals.offSystemMomo, currency)}) + Physical cash received (Sys{' '}
+                    {formatMoney(systemReceiptsBreakdown.cash, currency)} + Outside{' '}
+                    {formatMoney(totals.offSystemCash, currency)})
+                  </span>
+                  <strong className="text-foreground">{formatMoney(cashAndMomoIncomeGenerated, currency)}</strong>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                  <span>
+                    Cash left at end of day ({formatMoney(actualCashNum, currency)}) + Cash deposit to bank (
+                    {formatMoney(totals.cashDepositToBank, currency)}) + MoMo balance left (
+                    {formatMoney(actualMomoNum, currency)}) + MoMo deposit to bank (
+                    {formatMoney(totals.momoDepositToBank, currency)})
+                    {cashAndMomoOutflowsAndSusu > 0
+                      ? ` + Cash & MoMo Expenses/Susu (${formatMoney(cashAndMomoOutflowsAndSusu, currency)})`
+                      : ''}
+                    {totals.bankDrawToCash > 0
+                      ? ` − Bank→Cash (${formatMoney(totals.bankDrawToCash, currency)})`
+                      : ''}
+                    {' '}− Physical cash from previous day ({formatMoney(openingBeforeTodayCash, currency)}) − Previous MoMo balance (
+                    {formatMoney(openingBeforeTodayMomo, currency)})
+                  </span>
+                  <strong className="text-foreground">{formatMoney(cashAndMomoAccountedIncome, currency)}</strong>
+                </div>
+                <div className="flex justify-between border-t border-border/60 pt-1 font-semibold">
+                  <span>Cash &amp; MoMo Income vs. Accounted</span>
+                  <span
+                    className={
+                      Math.abs(cashAndMomoIncomeDiff) < 0.01
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-700 dark:text-rose-400'
+                    }
+                  >
+                    {cashAndMomoIncomeDiff >= 0 ? '+' : ''}
+                    {formatMoney(cashAndMomoIncomeDiff, currency)}
+                  </span>
+                </div>
               </div>
-              <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
-                <span>
-                  All outflows today (Expenses {formatMoney(round2(systemExpensesBreakdown.total + totals.officeExpTotal), currency)}, Personal{' '}
-                  {formatMoney(round2(totals.personalExpTotal + totals.bankDrawPersonal), currency)}, Susu {formatMoney(totals.susuTotal, currency)})
-                </span>
-                <span className="text-foreground">{formatMoney(totalOutflowsToday, currency)}</span>
-              </div>
-              <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
-                <span>
-                  Net counted retained change (Cash {netCashRetainedActual >= 0 ? '+' : ''}
-                  {formatMoney(netCashRetainedActual, currency)}, MoMo{' '}
-                  {round2(actualMomoNum - openingBeforeTodayMomo) >= 0 ? '+' : ''}
-                  {formatMoney(round2(actualMomoNum - openingBeforeTodayMomo), currency)}, Bank{' '}
-                  {round2(actualBankNum - openingBeforeTodayBank) >= 0 ? '+' : ''}
-                  {formatMoney(round2(actualBankNum - openingBeforeTodayBank), currency)})
-                </span>
-                <span className="text-foreground">{formatMoney(totalDayMoneyRetainedActual, currency)}</span>
-              </div>
-              <div className="flex flex-wrap justify-between gap-2 text-[11px] text-muted-foreground">
-                <span>
-                  Transfers reconciled: Cash→Bank {formatMoney(totals.cashDepositToBank, currency)} · MoMo→Bank{' '}
-                  {formatMoney(totals.momoDepositToBank, currency)} · Cash→MoMo {formatMoney(totals.cashDepositToMomo, currency)} · Withdrawals→Cash{' '}
-                  {formatMoney(cashWithdrawalsIn, currency)}
-                </span>
-                <span className="text-foreground">
-                  Cash proof: {formatMoney(totalPhysicalCashAccounted, currency)} / {formatMoney(totalPhysicalCashAvailable, currency)}
-                </span>
-              </div>
-              <div className="flex justify-between border-t border-border/70 pt-1.5 font-bold text-foreground">
-                <span>Total accounted for vs. total received</span>
-                <span
-                  className={
-                    Math.abs(dayBalanceDiff) < 0.01
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-rose-700 dark:text-rose-400'
-                  }
-                >
-                  {formatMoney(totalMoneyAccountedFor, currency)} (
-                  {dayBalanceDiff >= 0 ? '+' : ''}
-                  {formatMoney(dayBalanceDiff, currency)})
-                </span>
+
+              {/* All-Channel Summary (includes Direct Bank Transfers) */}
+              <div className="space-y-1">
+                <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                  <span>
+                    Total day&apos;s income generated (Cash {formatMoney(totalCashReceivedToday, currency)} + MoMo{' '}
+                    {formatMoney(totalMomoReceivedToday, currency)} + Bank Transfer {formatMoney(totalBankReceivedToday, currency)})
+                  </span>
+                  <strong className="text-foreground">{formatMoney(totalMoneyReceivedForBalance, currency)}</strong>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                  <span>
+                    All outflows today (Expenses {formatMoney(round2(systemExpensesBreakdown.total + totals.officeExpTotal), currency)}, Personal{' '}
+                    {formatMoney(round2(totals.personalExpTotal + totals.bankDrawPersonal), currency)}, Susu {formatMoney(totals.susuTotal, currency)})
+                  </span>
+                  <span className="text-foreground">{formatMoney(totalOutflowsToday, currency)}</span>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                  <span>
+                    Net counted retained change (Cash {netCashRetainedActual >= 0 ? '+' : ''}
+                    {formatMoney(netCashRetainedActual, currency)}, MoMo{' '}
+                    {round2(actualMomoNum - openingBeforeTodayMomo) >= 0 ? '+' : ''}
+                    {formatMoney(round2(actualMomoNum - openingBeforeTodayMomo), currency)}, Bank{' '}
+                    {round2(actualBankNum - openingBeforeTodayBank) >= 0 ? '+' : ''}
+                    {formatMoney(round2(actualBankNum - openingBeforeTodayBank), currency)})
+                  </span>
+                  <span className="text-foreground">{formatMoney(totalDayMoneyRetainedActual, currency)}</span>
+                </div>
+                <div className="flex justify-between border-t border-border/70 pt-1.5 font-bold text-foreground">
+                  <span>Total accounted for vs. day&apos;s income generated</span>
+                  <span
+                    className={
+                      Math.abs(dayBalanceDiff) < 0.01
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-700 dark:text-rose-400'
+                    }
+                  >
+                    {formatMoney(totalMoneyAccountedFor, currency)} (
+                    {dayBalanceDiff >= 0 ? '+' : ''}
+                    {formatMoney(dayBalanceDiff, currency)})
+                  </span>
+                </div>
               </div>
             </div>
           </section>
@@ -2850,7 +2961,7 @@ export function DailyClosingPage() {
               <div>
                 <h2 className="text-lg font-bold text-foreground">3. Count your cash &amp; reconcile bank</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Enter physical cash in hand and verify MoMo and bank balances match today&apos;s movements.
+                  Enter cash left at the end of the business day and verify MoMo and bank balances match today&apos;s movements.
                 </p>
               </div>
               <button
@@ -2870,7 +2981,7 @@ export function DailyClosingPage() {
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <label className="block text-sm font-semibold text-foreground" htmlFor="dc-cash-in-hand">
-                  Cash in hand now
+                  Cash left at the end of the business day
                 </label>
                 <input
                   id="dc-cash-in-hand"
@@ -2898,7 +3009,7 @@ export function DailyClosingPage() {
 
               <div className="space-y-1.5">
                 <label className="block text-sm font-semibold text-foreground" htmlFor="dc-momo-now">
-                  MoMo float balance now
+                  MoMo balance (end of day)
                 </label>
                 <input
                   id="dc-momo-now"
@@ -3420,7 +3531,7 @@ export function DailyClosingPage() {
                   <thead className="bg-muted/50 text-muted-foreground">
                     <tr>
                       <th className="px-3 py-2 text-left font-medium">Channel</th>
-                      <th className="px-3 py-2 text-right font-medium">Opening</th>
+                      <th className="px-3 py-2 text-right font-medium">Pre-Closing Bal</th>
                       <th className="px-3 py-2 text-right font-medium">Expected</th>
                       <th className="px-3 py-2 text-right font-medium">Actual</th>
                       <th className="px-3 py-2 text-right font-medium">Variance</th>
