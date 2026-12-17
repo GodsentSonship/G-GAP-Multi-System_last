@@ -10524,7 +10524,7 @@ async function startServer() {
         : undefined;
     const limit = existingCust?.debtLimit || biz?.debtLimit || 200;
     const initialPayReq = req.body.initialPayment as
-      | { amount?: number; method?: string; moneyAccountId?: string; reference?: string }
+      | { amount?: number; method?: string; moneyAccountId?: string; reference?: string; paymentDate?: string }
       | undefined;
     const initPayAmt =
       !isDraft && initialPayReq && Number(initialPayReq.amount) > 0
@@ -10630,8 +10630,6 @@ async function startServer() {
       if (arAcc) arAcc.balance = Math.round((arAcc.balance + total) * 100) / 100;
 
       if (initPayAmt > 0) {
-        const defaultAcc = db.moneyAccounts.find((m) => m.businessId === inv.businessId)?.id || 'acc-momo';
-        const chosenAccId = initialPayReq?.moneyAccountId || defaultAcc;
         const payMethod = (
           initialPayReq?.method === 'cash' ||
           initialPayReq?.method === 'bank_transfer' ||
@@ -10639,6 +10637,17 @@ async function startServer() {
             ? initialPayReq.method
             : 'mobile_money'
         ) as 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+        const desiredKind =
+          payMethod === 'cash' ? 'cash' : payMethod === 'mobile_money' ? 'momo' : 'bank';
+        const requestedInitAccId = String(initialPayReq?.moneyAccountId || '').trim();
+        const ma =
+          (requestedInitAccId
+            ? db.moneyAccounts.find((m) => m.id === requestedInitAccId && m.businessId === inv.businessId)
+            : undefined) ||
+          db.moneyAccounts.find((m) => m.businessId === inv.businessId && m.kind === desiredKind) ||
+          db.moneyAccounts.find((m) => m.businessId === inv.businessId);
+        const chosenAccId = ma?.id || (desiredKind === 'cash' ? 'acc-cash' : desiredKind === 'bank' ? 'acc-bank' : 'acc-momo');
+        const initPaymentDate = String(initialPayReq?.paymentDate || issueDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
         const payment = {
           id: `pay-${Date.now() + 1}`,
           businessId: inv.businessId,
@@ -10647,7 +10656,7 @@ async function startServer() {
           customerId: inv.customerId,
           customerName: inv.customerName,
           receiptNumber: `RCT-2026-${String(db.payments.length + 4).padStart(4, '0')}`,
-          paymentDate: issueDate,
+          paymentDate: /^\d{4}-\d{2}-\d{2}$/.test(initPaymentDate) ? initPaymentDate : issueDate,
           amount: initPayAmt,
           method: payMethod,
           reference: String(initialPayReq?.reference || '').trim(),
@@ -10657,7 +10666,6 @@ async function startServer() {
         };
         db.payments.unshift(payment);
         if (cust) cust.balance = Math.max(0, Math.round((cust.balance - initPayAmt) * 100) / 100);
-        const ma = db.moneyAccounts.find((m) => m.id === chosenAccId);
         if (ma) ma.balance = Math.round((ma.balance + initPayAmt) * 100) / 100;
         if (arAcc) arAcc.balance = Math.max(0, Math.round((arAcc.balance - initPayAmt) * 100) / 100);
         const cashAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1000');
@@ -11186,15 +11194,27 @@ async function startServer() {
       return;
     }
     const amount = Math.min(remaining, Math.round(rawAmount * 100) / 100);
+    const payMethod = (
+      req.body.method === 'cash' ||
+      req.body.method === 'bank_transfer' ||
+      req.body.method === 'card'
+        ? req.body.method
+        : 'mobile_money'
+    ) as 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+    const desiredKind =
+      payMethod === 'cash' ? 'cash' : payMethod === 'mobile_money' ? 'momo' : 'bank';
     const requestedAccId = String(req.body.moneyAccountId || '').trim();
-    let targetAccount = requestedAccId
+    const targetAccount = requestedAccId
       ? db.moneyAccounts.find((m) => m.id === requestedAccId && m.businessId === inv.businessId)
-      : db.moneyAccounts.find((m) => m.businessId === inv.businessId);
+      : db.moneyAccounts.find((m) => m.businessId === inv.businessId && m.kind === desiredKind) ||
+        db.moneyAccounts.find((m) => m.businessId === inv.businessId);
     if (requestedAccId && !targetAccount) {
       res.status(400).json({ error: 'Selected money account does not belong to this business.' });
       return;
     }
-    const defaultAcc = targetAccount?.id || 'acc-momo';
+    const defaultAcc =
+      targetAccount?.id ||
+      (desiredKind === 'cash' ? 'acc-cash' : desiredKind === 'bank' ? 'acc-bank' : 'acc-momo');
     const payment = {
       id: `pay-${Date.now()}`,
       businessId: inv.businessId,
@@ -11205,7 +11225,7 @@ async function startServer() {
       receiptNumber: `RCT-2026-${String(db.payments.length + 4).padStart(4, '0')}`,
       paymentDate: req.body.paymentDate || new Date().toISOString().slice(0, 10),
       amount,
-      method: req.body.method || 'mobile_money',
+      method: payMethod,
       reference: req.body.reference || '',
       notes: req.body.notes || '',
       moneyAccountId: defaultAcc,
@@ -12455,8 +12475,101 @@ async function startServer() {
     }
   }
 
+  function computeAccountBalancesAsOfClosingDate(
+    db: DatabaseState,
+    businessId: string,
+    closingDate: string,
+    excludeClosingId?: string
+  ): Map<string, number> {
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const bizAccounts = db.moneyAccounts.filter((a) => a.businessId === businessId);
+    const balMap = new Map<string, number>();
+    for (const a of bizAccounts) {
+      balMap.set(a.id, Number(a.balance || 0));
+    }
+
+    const findAccount = (kind: DailyClosingChannel, preferredId?: string) =>
+      (preferredId ? bizAccounts.find((a) => a.id === preferredId && a.kind === kind) : undefined) ||
+      bizAccounts.find((a) => a.kind === kind);
+    const adj = (id: string | undefined, delta: number) => {
+      if (!id || !balMap.has(id)) return;
+      balMap.set(id, round2((balMap.get(id) || 0) + delta));
+    };
+
+    // Reverse payments dated strictly after closingDate
+    for (const p of db.payments || []) {
+      if (p.businessId !== businessId) continue;
+      const d = (p.paymentDate || '').slice(0, 10);
+      if (d && d > closingDate && p.moneyAccountId && balMap.has(p.moneyAccountId)) {
+        adj(p.moneyAccountId, -Number(p.amount || 0));
+      }
+    }
+
+    // Reverse non-closing expenses dated strictly after closingDate
+    for (const e of db.expenses || []) {
+      if (e.businessId !== businessId || e.source === 'daily_closing') continue;
+      const d = (e.date || '').slice(0, 10);
+      if (d && d > closingDate && e.moneyAccountId && balMap.has(e.moneyAccountId)) {
+        adj(e.moneyAccountId, Number(e.amount || 0));
+      }
+    }
+
+    // Reverse posted daily closings dated strictly after closingDate
+    for (const c of db.dailyClosings || []) {
+      if (c.businessId !== businessId || c.id === excludeClosingId) continue;
+      if ((c.closingDate || '') <= closingDate) continue;
+      if (c.postedToAccounts === false || !Array.isArray(c.entries) || c.entries.length === 0) continue;
+      for (const entry of c.entries) {
+        const amt = Number(entry.amount || 0);
+        if (!Number.isFinite(amt) || amt <= 0) continue;
+        if (entry.type === 'off_system_sale') {
+          adj(findAccount(entry.channel, entry.moneyAccountId)?.id, -amt);
+        } else if (entry.type === 'office_expense' || entry.type === 'personal_expense') {
+          adj(findAccount(entry.channel, entry.moneyAccountId)?.id, amt);
+        } else if (entry.type === 'bank_drawing') {
+          adj(findAccount('bank', entry.moneyAccountId)?.id, amt);
+          if (entry.drawingPurpose === 'to_cash') adj(findAccount('cash')?.id, -amt);
+        } else if (entry.type === 'cash_deposit') {
+          adj(findAccount('cash')?.id, amt);
+          adj(findAccount('bank', entry.targetAccountId || entry.moneyAccountId)?.id, -amt);
+        } else if (entry.type === 'momo_to_bank') {
+          adj(findAccount('momo', entry.moneyAccountId)?.id, amt);
+          adj(findAccount('bank', entry.targetAccountId || entry.moneyAccountId)?.id, -amt);
+        } else if (entry.type === 'momo_withdrawal') {
+          adj(findAccount('momo', entry.moneyAccountId)?.id, amt);
+          adj(findAccount('cash')?.id, -amt);
+        } else if (entry.type === 'cash_to_momo') {
+          adj(findAccount('cash')?.id, amt);
+          adj(findAccount('momo', entry.targetAccountId || entry.moneyAccountId)?.id, -amt);
+        } else if (entry.type === 'susu') {
+          adj(findAccount(entry.channel === 'momo' ? 'momo' : 'cash', entry.moneyAccountId)?.id, amt);
+        }
+      }
+    }
+
+    return balMap;
+  }
+
+  function resolvePaymentChannelKind(
+    p: DatabaseState['payments'][number],
+    bizAccountKindById: Map<string, 'cash' | 'momo' | 'bank'>
+  ): DailyClosingChannel {
+    const accKind = p.moneyAccountId ? bizAccountKindById.get(p.moneyAccountId) : undefined;
+    if (accKind) return accKind;
+    const m = String(p.method || '').toLowerCase();
+    if (m.includes('momo') || m.includes('mobile')) return 'momo';
+    if (m.includes('bank') || m.includes('card') || m.includes('cheque') || m.includes('transfer')) {
+      return 'bank';
+    }
+    return 'cash';
+  }
+
   function buildBankReconciliations(
     bankAccounts: DatabaseState['moneyAccounts'],
+    bizAccounts: DatabaseState['moneyAccounts'],
+    asOfBalanceById: Map<string, number>,
+    paymentsOnDate: DatabaseState['payments'],
+    expensesOnDate: DatabaseState['expenses'],
     entries: DailyClosingEntry[],
     rawBankActuals: unknown
   ): DailyClosingBankReconciliation[] {
@@ -12472,30 +12585,53 @@ async function startServer() {
       }
     }
     const defaultBankId = bankAccounts[0]?.id;
+    const kindById = new Map<string, 'cash' | 'momo' | 'bank'>();
+    for (const a of bizAccounts) kindById.set(a.id, a.kind);
+
     return bankAccounts.map((ba) => {
-      let cashIn = 0;
-      let cashOut = 0;
+      let sysIn = 0;
+      let sysOut = 0;
+      for (const p of paymentsOnDate) {
+        const ch = resolvePaymentChannelKind(p, kindById);
+        if (ch !== 'bank') continue;
+        const targetId = p.moneyAccountId && kindById.get(p.moneyAccountId) === 'bank'
+          ? p.moneyAccountId
+          : defaultBankId;
+        if (targetId === ba.id) sysIn += Number(p.amount || 0);
+      }
+      for (const ex of expensesOnDate) {
+        const accKind = ex.moneyAccountId ? kindById.get(ex.moneyAccountId) : undefined;
+        if (accKind !== 'bank') continue;
+        if (ex.moneyAccountId === ba.id) sysOut += Number(ex.amount || 0);
+      }
+
+      let offIn = 0;
+      let offOut = 0;
       for (const e of entries) {
         if (e.type === 'cash_deposit') {
           const targetId = e.targetAccountId || e.moneyAccountId || defaultBankId;
-          if (targetId === ba.id) cashIn += e.amount;
+          if (targetId === ba.id) offIn += e.amount;
         } else if (e.type === 'momo_to_bank') {
           const targetId = e.targetAccountId || defaultBankId;
-          if (targetId === ba.id) cashIn += e.amount;
+          if (targetId === ba.id) offIn += e.amount;
         } else if (e.type === 'off_system_sale' && e.channel === 'bank') {
           const targetId = e.moneyAccountId || defaultBankId;
-          if (targetId === ba.id) cashIn += e.amount;
+          if (targetId === ba.id) offIn += e.amount;
         } else if (e.type === 'bank_drawing') {
           const targetId = e.moneyAccountId || defaultBankId;
-          if (targetId === ba.id) cashOut += e.amount;
+          if (targetId === ba.id) offOut += e.amount;
         } else if ((e.type === 'office_expense' || e.type === 'personal_expense') && e.channel === 'bank') {
           const targetId = e.moneyAccountId || defaultBankId;
-          if (targetId === ba.id) cashOut += e.amount;
+          if (targetId === ba.id) offOut += e.amount;
         }
       }
-      const openingBalance = round2(Number(ba.balance || 0));
-      const inR = round2(cashIn);
-      const outR = round2(cashOut);
+
+      const asOfSystemBal = round2(asOfBalanceById.get(ba.id) ?? Number(ba.balance || 0));
+      const sysInR = round2(sysIn);
+      const sysOutR = round2(sysOut);
+      const openingBalance = round2(asOfSystemBal - sysInR + sysOutR);
+      const inR = round2(sysInR + offIn);
+      const outR = round2(sysOutR + offOut);
       const expectedClosing = round2(openingBalance + inR - outR);
       const actualClosing = actualMap.has(ba.id) ? actualMap.get(ba.id)! : expectedClosing;
       const variance = round2(actualClosing - expectedClosing);
@@ -12505,6 +12641,8 @@ async function startServer() {
         openingBalance,
         cashIn: inR,
         cashOut: outR,
+        systemIn: sysInR,
+        systemOut: sysOutR,
         expectedClosing,
         actualClosing,
         variance,
@@ -12565,17 +12703,22 @@ async function startServer() {
 
     const round2 = (n: number) => Math.round(n * 100) / 100;
 
-    // Authoritative system balances BEFORE applying this closing's off-system entries
+    // Authoritative system balances as of closingDate BEFORE applying this closing's off-system entries
     const bizAccounts = db.moneyAccounts.filter((a) => a.businessId === businessId);
     const bizBankAccounts = bizAccounts.filter((a) => a.kind === 'bank');
+    const asOfBalanceById = computeAccountBalancesAsOfClosingDate(db, businessId, closingDate);
     const systemExpectedCash = round2(
-      bizAccounts.filter((a) => a.kind === 'cash').reduce((s, a) => s + Number(a.balance || 0), 0)
+      bizAccounts
+        .filter((a) => a.kind === 'cash')
+        .reduce((s, a) => s + (asOfBalanceById.get(a.id) ?? Number(a.balance || 0)), 0)
     );
     const systemExpectedMomo = round2(
-      bizAccounts.filter((a) => a.kind === 'momo').reduce((s, a) => s + Number(a.balance || 0), 0)
+      bizAccounts
+        .filter((a) => a.kind === 'momo')
+        .reduce((s, a) => s + (asOfBalanceById.get(a.id) ?? Number(a.balance || 0)), 0)
     );
     const systemExpectedBank = round2(
-      bizBankAccounts.reduce((s, a) => s + Number(a.balance || 0), 0)
+      bizBankAccounts.reduce((s, a) => s + (asOfBalanceById.get(a.id) ?? Number(a.balance || 0)), 0)
     );
 
     const rawEntries = Array.isArray(req.body.entries) ? req.body.entries : [];
@@ -12585,8 +12728,19 @@ async function startServer() {
     const expectedMomo = round2(systemExpectedMomo + parsed.momoDelta);
     const expectedBank = round2(systemExpectedBank + parsed.bankDelta);
 
+    const paymentsOnDate = db.payments.filter(
+      (p) => p.businessId === businessId && (p.paymentDate || '').startsWith(closingDate)
+    );
+    const expensesOnDate = db.expenses.filter(
+      (e) => e.businessId === businessId && (e.date || '').startsWith(closingDate)
+    );
+
     const bankReconciliations = buildBankReconciliations(
       bizBankAccounts,
+      bizAccounts,
+      asOfBalanceById,
+      paymentsOnDate,
+      expensesOnDate,
       parsed.entries,
       req.body.bankReconciliations
     );
@@ -12603,15 +12757,19 @@ async function startServer() {
       return;
     }
 
+    const cashVariance = round2(actualCash - expectedCash);
+    const momoVariance = round2(actualMomo - expectedMomo);
     const bankVariance = round2(actualBank - expectedBank);
     const bankReconciled =
       Math.abs(bankVariance) < 0.01 && bankReconciliations.every((br) => br.reconciled);
+    const allChannelsBalanced =
+      Math.abs(cashVariance) < 0.01 && Math.abs(momoVariance) < 0.01 && bankReconciled;
     const notes = String(req.body.notes || '').trim();
 
-    if (!bankReconciled && !notes) {
+    if (!allChannelsBalanced && !notes) {
       res.status(400).json({
         error:
-          'Bank balance does not reconcile with recorded cash movements. Please reconcile the bank balance or enter an explanation in Closing Notes.',
+          'Cash, MoMo, or Bank balances do not reconcile with recorded movements. Reconcile all channels or enter an explanation in Closing Notes.',
       });
       return;
     }
@@ -12620,12 +12778,12 @@ async function startServer() {
     const applyToAccounts = req.body.applyToAccounts !== false && parsed.entries.length > 0;
 
     // System receipts & expenses already recorded for closingDate BEFORE adding this closing's expenses
-    const systemReceiptsToday = db.payments
-      .filter((p) => p.businessId === businessId && (p.paymentDate || '').startsWith(closingDate))
-      .reduce((s, p) => s + Number(p.amount || 0), 0);
-    const systemExpensesToday = db.expenses
-      .filter((e) => e.businessId === businessId && (e.date || '').startsWith(closingDate))
-      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const systemReceiptsToday = round2(
+      paymentsOnDate.reduce((s, p) => s + Number(p.amount || 0), 0)
+    );
+    const systemExpensesToday = round2(
+      expensesOnDate.reduce((s, e) => s + Number(e.amount || 0), 0)
+    );
 
     if (applyToAccounts) {
       applyClosingEntriesToAccounts(db, businessId, closingId, closingDate, parsed.entries, 1);
@@ -12696,6 +12854,13 @@ async function startServer() {
         ? round2(rawReported)
         : totalReceiptsToday;
 
+    const totalBankInflows = round2(
+      bankReconciliations.reduce((s, br) => s + Number(br.cashIn || 0), 0) || parsed.totalBankInflows
+    );
+    const totalBankOutflows = round2(
+      bankReconciliations.reduce((s, br) => s + Number(br.cashOut || 0), 0) || parsed.totalBankOutflows
+    );
+
     const closing: DailyClosingRecord = {
       id: closingId,
       businessId,
@@ -12710,8 +12875,8 @@ async function startServer() {
       actualMomo,
       expectedBank,
       actualBank,
-      cashVariance: round2(actualCash - expectedCash),
-      momoVariance: round2(actualMomo - expectedMomo),
+      cashVariance,
+      momoVariance,
       bankVariance,
       totalReceiptsToday,
       totalExpensesToday,
@@ -12727,8 +12892,8 @@ async function startServer() {
       momoDepositsToBank: parsed.momoDepositsToBank,
       momoWithdrawalsToCash: parsed.momoWithdrawalsToCash,
       cashDepositsToMomo: parsed.cashDepositsToMomo,
-      totalBankInflows: parsed.totalBankInflows,
-      totalBankOutflows: parsed.totalBankOutflows,
+      totalBankInflows,
+      totalBankOutflows,
       bankReconciled,
       bankReconciliations,
       susuContributionsTotal: parsed.susuContributionsTotal,
@@ -12750,7 +12915,7 @@ async function startServer() {
       req.authUser!,
       'closed day',
       closingDate,
-      `Receipts GHS ${closing.totalReceiptsToday.toFixed(2)} (off-system GHS ${offSystemTotalSales.toFixed(2)}) · Office Exp GHS ${parsed.officeExpensesTotal.toFixed(2)} · Personal GHS ${parsed.personalExpensesTotal.toFixed(2)} · Bank In GHS ${parsed.totalBankInflows.toFixed(2)} · Bank Out GHS ${parsed.totalBankOutflows.toFixed(2)} · Bank Var GHS ${bankVariance.toFixed(2)} · Susu GHS ${parsed.susuContributionsTotal.toFixed(2)}`
+      `Receipts GHS ${closing.totalReceiptsToday.toFixed(2)} (off-system GHS ${offSystemTotalSales.toFixed(2)}) · Office Exp GHS ${parsed.officeExpensesTotal.toFixed(2)} · Personal GHS ${parsed.personalExpensesTotal.toFixed(2)} · Bank In GHS ${totalBankInflows.toFixed(2)} · Bank Out GHS ${totalBankOutflows.toFixed(2)} · Bank Var GHS ${bankVariance.toFixed(2)} · Susu GHS ${parsed.susuContributionsTotal.toFixed(2)}`
     );
     saveDb(db);
     broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { reason: 'daily_closing_created' });
@@ -12792,28 +12957,46 @@ async function startServer() {
     const rawEntries = Array.isArray(req.body.entries) ? req.body.entries : existing.entries || [];
     const parsed = parseDailyClosingEntries(rawEntries, bizAccounts);
 
-    const systemExpectedCash =
-      existing.systemExpectedCash !== undefined
-        ? round2(existing.systemExpectedCash)
-        : round2(bizAccounts.filter((a) => a.kind === 'cash').reduce((s, a) => s + Number(a.balance || 0), 0));
-    const systemExpectedMomo =
-      existing.systemExpectedMomo !== undefined
-        ? round2(existing.systemExpectedMomo)
-        : round2(bizAccounts.filter((a) => a.kind === 'momo').reduce((s, a) => s + Number(a.balance || 0), 0));
-    const systemExpectedBank =
-      existing.systemExpectedBank !== undefined
-        ? round2(existing.systemExpectedBank)
-        : round2(bizBankAccounts.reduce((s, a) => s + Number(a.balance || 0), 0));
+    const asOfBalanceById = computeAccountBalancesAsOfClosingDate(
+      db,
+      businessId,
+      closingDate,
+      existing.id
+    );
+    const systemExpectedCash = round2(
+      bizAccounts
+        .filter((a) => a.kind === 'cash')
+        .reduce((s, a) => s + (asOfBalanceById.get(a.id) ?? Number(a.balance || 0)), 0)
+    );
+    const systemExpectedMomo = round2(
+      bizAccounts
+        .filter((a) => a.kind === 'momo')
+        .reduce((s, a) => s + (asOfBalanceById.get(a.id) ?? Number(a.balance || 0)), 0)
+    );
+    const systemExpectedBank = round2(
+      bizBankAccounts.reduce((s, a) => s + (asOfBalanceById.get(a.id) ?? Number(a.balance || 0)), 0)
+    );
 
     const expectedCash = round2(systemExpectedCash + parsed.cashDelta);
     const expectedMomo = round2(systemExpectedMomo + parsed.momoDelta);
     const expectedBank = round2(systemExpectedBank + parsed.bankDelta);
 
+    const paymentsOnDate = db.payments.filter(
+      (p) => p.businessId === businessId && (p.paymentDate || '').startsWith(closingDate)
+    );
+    const expensesOnDate = db.expenses.filter(
+      (e) =>
+        e.businessId === businessId &&
+        (e.date || '').startsWith(closingDate) &&
+        !(e.source === 'daily_closing' && e.sourceId === existing.id)
+    );
+
     const bankReconciliations = buildBankReconciliations(
-      bizBankAccounts.map((ba) => {
-        const priorRec = existing.bankReconciliations?.find((r) => r.moneyAccountId === ba.id);
-        return priorRec ? { ...ba, balance: priorRec.openingBalance } : ba;
-      }),
+      bizBankAccounts,
+      bizAccounts,
+      asOfBalanceById,
+      paymentsOnDate,
+      expensesOnDate,
       parsed.entries,
       req.body.bankReconciliations ?? existing.bankReconciliations
     );
@@ -12826,11 +13009,30 @@ async function startServer() {
         : round2(Number(req.body.actualBank ?? existing.actualBank));
 
     if (!Number.isFinite(actualCash) || !Number.isFinite(actualMomo) || !Number.isFinite(actualBank)) {
-      // Restore prior postings before returning validation error
       if (wasPosted && existing.entries) {
         applyClosingEntriesToAccounts(db, businessId, existing.id, closingDate, existing.entries, 1);
       }
       res.status(400).json({ error: 'Actual counted balances must be valid numbers.' });
+      return;
+    }
+
+    const cashVariance = round2(actualCash - expectedCash);
+    const momoVariance = round2(actualMomo - expectedMomo);
+    const bankVariance = round2(actualBank - expectedBank);
+    const bankReconciled =
+      Math.abs(bankVariance) < 0.01 && bankReconciliations.every((br) => br.reconciled);
+    const allChannelsBalanced =
+      Math.abs(cashVariance) < 0.01 && Math.abs(momoVariance) < 0.01 && bankReconciled;
+    const nextNotes = req.body.notes !== undefined ? String(req.body.notes || '').trim() : existing.notes;
+
+    if (!allChannelsBalanced && !nextNotes) {
+      if (wasPosted && existing.entries) {
+        applyClosingEntriesToAccounts(db, businessId, existing.id, closingDate, existing.entries, 1);
+      }
+      res.status(400).json({
+        error:
+          'Cash, MoMo, or Bank balances do not reconcile with recorded movements. Reconcile all channels or enter an explanation in Closing Notes.',
+      });
       return;
     }
 
@@ -12843,24 +13045,22 @@ async function startServer() {
       applyClosingEntriesToAccounts(db, businessId, existing.id, closingDate, parsed.entries, 1);
     }
 
-    const systemReceiptsToday = db.payments
-      .filter((p) => p.businessId === businessId && (p.paymentDate || '').startsWith(closingDate))
-      .reduce((s, p) => s + Number(p.amount || 0), 0);
-    const systemExpensesToday = db.expenses
-      .filter(
-        (e) =>
-          e.businessId === businessId &&
-          (e.date || '').startsWith(closingDate) &&
-          !(e.source === 'daily_closing' && e.sourceId === existing.id)
-      )
-      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const systemReceiptsToday = round2(
+      paymentsOnDate.reduce((s, p) => s + Number(p.amount || 0), 0)
+    );
+    const systemExpensesToday = round2(
+      expensesOnDate.reduce((s, e) => s + Number(e.amount || 0), 0)
+    );
 
     const offSystemTotalSales = round2(
       parsed.offSystemCashSales + parsed.offSystemMomoSales + parsed.offSystemBankSales
     );
-    const bankVariance = round2(actualBank - expectedBank);
-    const bankReconciled =
-      Math.abs(bankVariance) < 0.01 && bankReconciliations.every((br) => br.reconciled);
+    const totalBankInflows = round2(
+      bankReconciliations.reduce((s, br) => s + Number(br.cashIn || 0), 0) || parsed.totalBankInflows
+    );
+    const totalBankOutflows = round2(
+      bankReconciliations.reduce((s, br) => s + Number(br.cashOut || 0), 0) || parsed.totalBankOutflows
+    );
     const editReason = String(req.body.editReason || '').trim() || undefined;
 
     existing.systemExpectedCash = systemExpectedCash;
@@ -12872,8 +13072,8 @@ async function startServer() {
     existing.actualMomo = actualMomo;
     existing.expectedBank = expectedBank;
     existing.actualBank = actualBank;
-    existing.cashVariance = round2(actualCash - expectedCash);
-    existing.momoVariance = round2(actualMomo - expectedMomo);
+    existing.cashVariance = cashVariance;
+    existing.momoVariance = momoVariance;
     existing.bankVariance = bankVariance;
     existing.totalReceiptsToday = round2(systemReceiptsToday + offSystemTotalSales);
     if (req.body.totalMoneyReceivedReported !== undefined) {
@@ -12894,14 +13094,14 @@ async function startServer() {
     existing.momoDepositsToBank = parsed.momoDepositsToBank;
     existing.momoWithdrawalsToCash = parsed.momoWithdrawalsToCash;
     existing.cashDepositsToMomo = parsed.cashDepositsToMomo;
-    existing.totalBankInflows = parsed.totalBankInflows;
-    existing.totalBankOutflows = parsed.totalBankOutflows;
+    existing.totalBankInflows = totalBankInflows;
+    existing.totalBankOutflows = totalBankOutflows;
     existing.bankReconciled = bankReconciled;
     existing.bankReconciliations = bankReconciliations;
     existing.susuContributionsTotal = parsed.susuContributionsTotal;
     existing.entries = parsed.entries;
     existing.postedToAccounts = shouldPost;
-    existing.notes = req.body.notes !== undefined ? String(req.body.notes || '').trim() : existing.notes;
+    existing.notes = nextNotes;
     existing.locked = true;
     existing.lastEditedBy = req.authUser!.fullName;
     existing.lastEditedAt = new Date().toISOString();
@@ -12912,7 +13112,7 @@ async function startServer() {
       req.authUser!,
       'edited daily closing',
       closingDate,
-      `${editReason ? `Reason: ${editReason} · ` : ''}Off-system GHS ${offSystemTotalSales.toFixed(2)} · Bank In GHS ${parsed.totalBankInflows.toFixed(2)} · Bank Out GHS ${parsed.totalBankOutflows.toFixed(2)} · Bank Var GHS ${bankVariance.toFixed(2)}`
+      `${editReason ? `Reason: ${editReason} · ` : ''}Off-system GHS ${offSystemTotalSales.toFixed(2)} · Bank In GHS ${totalBankInflows.toFixed(2)} · Bank Out GHS ${totalBankOutflows.toFixed(2)} · Bank Var GHS ${bankVariance.toFixed(2)}`
     );
     saveDb(db);
     broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { reason: 'daily_closing_updated' });

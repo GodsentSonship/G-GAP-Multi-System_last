@@ -644,6 +644,8 @@ export interface DailyClosingBankReconciliation {
   openingBalance: number;
   cashIn: number;
   cashOut: number;
+  systemIn?: number;
+  systemOut?: number;
   expectedClosing: number;
   actualClosing: number;
   variance: number;

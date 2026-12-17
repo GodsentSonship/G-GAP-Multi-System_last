@@ -24,6 +24,9 @@ import type {
   DailyClosingEntry,
   DailyClosingEntryType,
   DailyClosingRecord,
+  ExpenseRecord,
+  Invoice,
+  Payment,
 } from '../types/ggap';
 
 const OFFICE_EXPENSE_CATEGORIES = [
@@ -330,30 +333,21 @@ export function DailyClosingPage() {
     [workspace?.dailyClosings, bizId]
   );
 
-  const systemCash = useMemo(
-    () => round2(accounts.filter((a) => a.kind === 'cash').reduce((s, a) => s + Number(a.balance || 0), 0)),
-    [accounts]
-  );
-  const systemMomo = useMemo(
-    () => round2(accounts.filter((a) => a.kind === 'momo').reduce((s, a) => s + Number(a.balance || 0), 0)),
-    [accounts]
-  );
-  const systemBank = useMemo(
-    () => round2(accounts.filter((a) => a.kind === 'bank').reduce((s, a) => s + Number(a.balance || 0), 0)),
-    [accounts]
-  );
-
-  // Core closing date
+  // Core closing date & CEO edit state (must be defined before as-of balance computation)
   const [closingDate, setClosingDate] = useState(today);
+  const [editingClosing, setEditingClosing] = useState<DailyClosingRecord | null>(null);
+  const [editReason, setEditReason] = useState('');
+  const [viewingClosing, setViewingClosing] = useState<DailyClosingRecord | null>(null);
 
-  // Card 1: Top summary inputs (preloaded from system income when untouched)
-  const [totalMoneyReceivedStr, setTotalMoneyReceivedStr] = useState<string | null>(null);
+  // Card 1: Explicit off-system receipts per channel (system receipts are preloaded separately)
+  const [cashOutsideStr, setCashOutsideStr] = useState('');
   const [momoOutsideStr, setMomoOutsideStr] = useState('');
   const [receivingMomoAccountId, setReceivingMomoAccountId] = useState('');
   const [bankOutsideStr, setBankOutsideStr] = useState('');
   const [receivingBankAccountId, setReceivingBankAccountId] = useState('');
+  const [showSystemDetails, setShowSystemDetails] = useState(false);
 
-  // Inline dynamic lists (matching screenshot "+ Add ..." buttons)
+  // Inline dynamic lists
   const [cashDeposits, setCashDeposits] = useState<DepositRow[]>([]);
   const [momoToBanks, setMomoToBanks] = useState<MomoToBankRow[]>([]);
   const [accountMovements, setAccountMovements] = useState<AccountMovementRow[]>([]);
@@ -375,56 +369,223 @@ export function DailyClosingPage() {
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // CEO edit mode & View modal
-  const [editingClosing, setEditingClosing] = useState<DailyClosingRecord | null>(null);
-  const [editReason, setEditReason] = useState('');
-  const [viewingClosing, setViewingClosing] = useState<DailyClosingRecord | null>(null);
-
   const existingClosingForDate = useMemo(
     () => closings.find((c) => c.closingDate === closingDate) || null,
     [closings, closingDate]
   );
 
+  // Compute authoritative per-account balances as of closingDate BEFORE this closing's off-system entries
+  // (mirrors server.ts computeAccountBalancesAsOfClosingDate + reverses editingClosing when editing)
+  const asOfBalanceById = useMemo(() => {
+    const balMap = new Map<string, number>();
+    for (const a of accounts) balMap.set(a.id, Number(a.balance || 0));
+
+    const findAccount = (kind: DailyClosingChannel, preferredId?: string) =>
+      (preferredId ? accounts.find((a) => a.id === preferredId && a.kind === kind) : undefined) ||
+      accounts.find((a) => a.kind === kind);
+    const adj = (id: string | undefined, delta: number) => {
+      if (!id || !balMap.has(id)) return;
+      balMap.set(id, round2((balMap.get(id) || 0) + delta));
+    };
+
+    const reverseEntries = (entries: DailyClosingEntry[]) => {
+      for (const entry of entries) {
+        const amt = Number(entry.amount || 0);
+        if (!Number.isFinite(amt) || amt <= 0) continue;
+        if (entry.type === 'off_system_sale') {
+          adj(findAccount(entry.channel, entry.moneyAccountId)?.id, -amt);
+        } else if (entry.type === 'office_expense' || entry.type === 'personal_expense') {
+          adj(findAccount(entry.channel, entry.moneyAccountId)?.id, amt);
+        } else if (entry.type === 'bank_drawing') {
+          adj(findAccount('bank', entry.moneyAccountId)?.id, amt);
+          if (entry.drawingPurpose === 'to_cash') adj(findAccount('cash')?.id, -amt);
+        } else if (entry.type === 'cash_deposit') {
+          adj(findAccount('cash')?.id, amt);
+          adj(findAccount('bank', entry.targetAccountId || entry.moneyAccountId)?.id, -amt);
+        } else if (entry.type === 'momo_to_bank') {
+          adj(findAccount('momo', entry.moneyAccountId)?.id, amt);
+          adj(findAccount('bank', entry.targetAccountId || entry.moneyAccountId)?.id, -amt);
+        } else if (entry.type === 'momo_withdrawal') {
+          adj(findAccount('momo', entry.moneyAccountId)?.id, amt);
+          adj(findAccount('cash')?.id, -amt);
+        } else if (entry.type === 'cash_to_momo') {
+          adj(findAccount('cash')?.id, amt);
+          adj(findAccount('momo', entry.targetAccountId || entry.moneyAccountId)?.id, -amt);
+        } else if (entry.type === 'susu') {
+          adj(findAccount(entry.channel === 'momo' ? 'momo' : 'cash', entry.moneyAccountId)?.id, amt);
+        }
+      }
+    };
+
+    // If CEO is editing an existing posted closing, reverse its old postings first
+    if (
+      editingClosing &&
+      editingClosing.postedToAccounts !== false &&
+      Array.isArray(editingClosing.entries) &&
+      editingClosing.entries.length > 0
+    ) {
+      reverseEntries(editingClosing.entries);
+    }
+
+    // Reverse payments dated strictly after closingDate
+    for (const p of workspace?.payments || []) {
+      if (p.businessId !== bizId) continue;
+      const d = (p.paymentDate || '').slice(0, 10);
+      if (d && d > closingDate && p.moneyAccountId && balMap.has(p.moneyAccountId)) {
+        adj(p.moneyAccountId, -Number(p.amount || 0));
+      }
+    }
+
+    // Reverse non-closing expenses dated strictly after closingDate
+    for (const e of workspace?.expenses || []) {
+      if (e.businessId !== bizId || e.source === 'daily_closing') continue;
+      const d = (e.date || '').slice(0, 10);
+      if (d && d > closingDate && e.moneyAccountId && balMap.has(e.moneyAccountId)) {
+        adj(e.moneyAccountId, Number(e.amount || 0));
+      }
+    }
+
+    // Reverse posted daily closings dated strictly after closingDate
+    for (const c of closings) {
+      if (c.businessId !== bizId || c.id === editingClosing?.id) continue;
+      if ((c.closingDate || '') <= closingDate) continue;
+      if (c.postedToAccounts === false || !Array.isArray(c.entries) || c.entries.length === 0) continue;
+      reverseEntries(c.entries);
+    }
+
+    return balMap;
+  }, [accounts, workspace?.payments, workspace?.expenses, closings, bizId, closingDate, editingClosing]);
+
+  const systemCash = useMemo(
+    () =>
+      round2(
+        accounts
+          .filter((a) => a.kind === 'cash')
+          .reduce((s, a) => s + (asOfBalanceById.get(a.id) ?? Number(a.balance || 0)), 0)
+      ),
+    [accounts, asOfBalanceById]
+  );
+  const systemMomo = useMemo(
+    () =>
+      round2(
+        accounts
+          .filter((a) => a.kind === 'momo')
+          .reduce((s, a) => s + (asOfBalanceById.get(a.id) ?? Number(a.balance || 0)), 0)
+      ),
+    [accounts, asOfBalanceById]
+  );
+  const systemBank = useMemo(
+    () =>
+      round2(
+        accounts
+          .filter((a) => a.kind === 'bank')
+          .reduce((s, a) => s + (asOfBalanceById.get(a.id) ?? Number(a.balance || 0)), 0)
+      ),
+    [accounts, asOfBalanceById]
+  );
+
+  const accountNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const a of accounts) m.set(a.id, a.name);
+    return m;
+  }, [accounts]);
+
+  const invoiceById = useMemo(() => {
+    const m = new Map<string, Invoice>();
+    for (const inv of workspace?.invoices || []) {
+      if (inv.businessId === bizId) m.set(inv.id, inv);
+    }
+    return m;
+  }, [workspace?.invoices, bizId]);
+
+  const resolvePaymentChannel = (p: Payment): DailyClosingChannel => {
+    const accKind = p.moneyAccountId ? accountKindById.get(p.moneyAccountId) : undefined;
+    if (accKind) return accKind;
+    const m = String(p.method || '').toLowerCase();
+    if (m.includes('momo') || m.includes('mobile')) return 'momo';
+    if (m.includes('bank') || m.includes('card') || m.includes('cheque') || m.includes('transfer')) {
+      return 'bank';
+    }
+    return 'cash';
+  };
+
   // Preloaded system income already in the system for closingDate (Cash / MoMo / Bank Transfer)
-  const systemReceiptsBreakdown = useMemo(() => {
+  const systemReceiptsData = useMemo(() => {
     let cash = 0;
     let momo = 0;
     let bank = 0;
-    let count = 0;
+    const items: Array<{
+      payment: Payment;
+      channel: DailyClosingChannel;
+      accountName: string;
+      sourceKind: 'New Invoice Deposit' | 'Invoice / Debt Payment' | 'Online / Paystack';
+    }> = [];
+
     for (const p of workspace?.payments || []) {
       if (p.businessId !== bizId || !(p.paymentDate || '').startsWith(closingDate)) continue;
       const amt = Number(p.amount || 0);
-      count += 1;
-      const accKind = p.moneyAccountId ? accountKindById.get(p.moneyAccountId) : undefined;
-      const m = String(p.method || '').toLowerCase();
-      if (m.includes('momo') || m.includes('mobile') || accKind === 'momo') momo += amt;
-      else if (
-        m.includes('bank') ||
-        m.includes('card') ||
-        m.includes('cheque') ||
-        m.includes('transfer') ||
-        accKind === 'bank'
-      ) {
-        bank += amt;
-      } else {
-        cash += amt;
+      const channel = resolvePaymentChannel(p);
+      if (channel === 'momo') momo += amt;
+      else if (channel === 'bank') bank += amt;
+      else cash += amt;
+
+      const inv = p.invoiceId ? invoiceById.get(p.invoiceId) : undefined;
+      const noteLow = `${p.notes || ''} ${p.reference || ''}`.toLowerCase();
+      let sourceKind: 'New Invoice Deposit' | 'Invoice / Debt Payment' | 'Online / Paystack' =
+        'Invoice / Debt Payment';
+      if (noteLow.includes('paystack') || noteLow.includes('online')) {
+        sourceKind = 'Online / Paystack';
+      } else if (inv) {
+        const invDate = (inv.issueDate || '').slice(0, 10);
+        const payDate = (p.paymentDate || '').slice(0, 10);
+        const dtMs = Math.abs(
+          new Date(p.createdAt || '').getTime() - new Date(inv.createdAt || '').getTime()
+        );
+        if (
+          invDate === payDate &&
+          ((Number.isFinite(dtMs) && dtMs < 120_000) || noteLow.includes('initial'))
+        ) {
+          sourceKind = 'New Invoice Deposit';
+        }
       }
+
+      const defaultAccName =
+        accounts.find((a) => a.kind === channel)?.name ||
+        (channel === 'momo' ? 'MoMo' : channel === 'bank' ? 'Bank' : 'Cash Desk');
+      items.push({
+        payment: p,
+        channel,
+        accountName: (p.moneyAccountId && accountNameById.get(p.moneyAccountId)) || defaultAccName,
+        sourceKind,
+      });
     }
+
     return {
-      cash: round2(cash),
-      momo: round2(momo),
-      bank: round2(bank),
-      total: round2(cash + momo + bank),
-      count,
+      breakdown: {
+        cash: round2(cash),
+        momo: round2(momo),
+        bank: round2(bank),
+        total: round2(cash + momo + bank),
+        count: items.length,
+      },
+      items,
     };
-  }, [workspace?.payments, bizId, closingDate, accountKindById]);
+  }, [workspace?.payments, bizId, closingDate, accountKindById, accounts, accountNameById, invoiceById]);
+
+  const systemReceiptsBreakdown = systemReceiptsData.breakdown;
+  const systemReceiptsList = systemReceiptsData.items;
 
   // Preloaded system expenses already in the system for closingDate (Cash / MoMo / Bank Transfer)
-  const systemExpensesBreakdown = useMemo(() => {
+  const systemExpensesData = useMemo(() => {
     let cash = 0;
     let momo = 0;
     let bank = 0;
-    let count = 0;
+    const items: Array<{
+      expense: ExpenseRecord;
+      channel: DailyClosingChannel;
+      accountName: string;
+    }> = [];
+
     for (const e of workspace?.expenses || []) {
       if (
         e.businessId !== bizId ||
@@ -434,61 +595,61 @@ export function DailyClosingPage() {
         continue;
       }
       const amt = Number(e.amount || 0);
-      count += 1;
       const accKind = e.moneyAccountId ? accountKindById.get(e.moneyAccountId) : undefined;
-      if (accKind === 'momo') momo += amt;
-      else if (accKind === 'bank') bank += amt;
+      const channel: DailyClosingChannel =
+        accKind === 'momo' ? 'momo' : accKind === 'bank' ? 'bank' : 'cash';
+      if (channel === 'momo') momo += amt;
+      else if (channel === 'bank') bank += amt;
       else cash += amt;
-    }
-    return {
-      cash: round2(cash),
-      momo: round2(momo),
-      bank: round2(bank),
-      total: round2(cash + momo + bank),
-      count,
-    };
-  }, [workspace?.expenses, bizId, closingDate, editingClosing, accountKindById]);
 
+      const defaultAccName =
+        accounts.find((a) => a.kind === channel)?.name ||
+        (channel === 'momo' ? 'MoMo' : channel === 'bank' ? 'Bank' : 'Cash Desk');
+      items.push({
+        expense: e,
+        channel,
+        accountName: (e.moneyAccountId && accountNameById.get(e.moneyAccountId)) || defaultAccName,
+      });
+    }
+
+    return {
+      breakdown: {
+        cash: round2(cash),
+        momo: round2(momo),
+        bank: round2(bank),
+        total: round2(cash + momo + bank),
+        count: items.length,
+      },
+      items,
+    };
+  }, [workspace?.expenses, bizId, closingDate, editingClosing, accountKindById, accounts, accountNameById]);
+
+  const systemExpensesBreakdown = systemExpensesData.breakdown;
+  const systemExpensesList = systemExpensesData.items;
+
+  const cashOutsideBox = Math.max(0, round2(Number(cashOutsideStr || 0)));
   const momoOutsideBox = Math.max(0, round2(Number(momoOutsideStr || 0)));
   const bankOutsideBox = Math.max(0, round2(Number(bankOutsideStr || 0)));
 
-  const preloadedTotalReceived = round2(
-    systemReceiptsBreakdown.total + momoOutsideBox + bankOutsideBox
+  const totalCashReceivedToday = round2(systemReceiptsBreakdown.cash + cashOutsideBox);
+  const totalMomoReceivedToday = round2(systemReceiptsBreakdown.momo + momoOutsideBox);
+  const totalBankReceivedToday = round2(systemReceiptsBreakdown.bank + bankOutsideBox);
+  const effectiveTotalReceived = round2(
+    totalCashReceivedToday + totalMomoReceivedToday + totalBankReceivedToday
   );
-  const reportedTotalInput =
-    totalMoneyReceivedStr === null || totalMoneyReceivedStr.trim() === ''
-      ? null
-      : Math.max(0, round2(Number(totalMoneyReceivedStr || 0)));
-
-  // Sales not in the system = Total money received - Receipts already in the system
-  const effectiveTotalReceived =
-    reportedTotalInput !== null ? reportedTotalInput : preloadedTotalReceived;
-
-  const isReportedBelowSystem =
-    reportedTotalInput !== null && reportedTotalInput + 0.009 < systemReceiptsBreakdown.total;
-  const salesNotInSystem = Math.max(
-    0,
-    round2(effectiveTotalReceived - systemReceiptsBreakdown.total)
-  );
-  const derivedOutsideCashFromTotal =
-    reportedTotalInput !== null
-      ? Math.max(0, round2(salesNotInSystem - momoOutsideBox - bankOutsideBox))
-      : 0;
-  const isOutsideNonCashExceedingSales =
-    reportedTotalInput !== null &&
-    momoOutsideBox + bankOutsideBox > salesNotInSystem + 0.009;
+  const salesNotInSystem = round2(cashOutsideBox + momoOutsideBox + bankOutsideBox);
 
   // Compile all form sections into canonical DailyClosingEntry[] for the backend
   const compiledEntries: DailyClosingEntry[] = useMemo(() => {
     const list: DailyClosingEntry[] = [];
 
-    if (derivedOutsideCashFromTotal > 0) {
+    if (cashOutsideBox > 0) {
       list.push({
         id: 'auto-offsys-cash',
         type: 'off_system_sale',
         channel: 'cash',
-        description: 'Off-system cash sales (derived from total received)',
-        amount: derivedOutsideCashFromTotal,
+        description: 'Physical cash received (outside the system)',
+        amount: cashOutsideBox,
       });
     }
     if (momoOutsideBox > 0) {
@@ -636,7 +797,7 @@ export function DailyClosingPage() {
 
     return list;
   }, [
-    derivedOutsideCashFromTotal,
+    cashOutsideBox,
     momoOutsideBox,
     receivingMomoAccountId,
     bankOutsideBox,
@@ -651,21 +812,12 @@ export function DailyClosingPage() {
 
   const totals = useMemo(() => computeClosingTotals(compiledEntries), [compiledEntries]);
 
-  // Base opening balances (anchor to original opening balances when CEO edits a submitted closing)
-  const baseSystemCash =
-    editingClosing && editingClosing.systemExpectedCash !== undefined
-      ? round2(editingClosing.systemExpectedCash)
-      : systemCash;
-  const baseSystemMomo =
-    editingClosing && editingClosing.systemExpectedMomo !== undefined
-      ? round2(editingClosing.systemExpectedMomo)
-      : systemMomo;
-  const baseSystemBank =
-    editingClosing && editingClosing.systemExpectedBank !== undefined
-      ? round2(editingClosing.systemExpectedBank)
-      : systemBank;
+  // Base balances as of closingDate (before this closing's off-system entries)
+  const baseSystemCash = systemCash;
+  const baseSystemMomo = systemMomo;
+  const baseSystemBank = systemBank;
 
-  // Today's per-channel net movement (includes preloaded system income & system expenses)
+  // Today's per-channel net movement (includes preloaded system receipts & expenses + off-system & transfers)
   const expectedCashTodayNet = round2(
     systemReceiptsBreakdown.cash +
       totals.offSystemCash +
@@ -701,7 +853,7 @@ export function DailyClosingPage() {
       totals.personalExpBank
   );
 
-  // Opening balance BEFORE today's preloaded system receipts/expenses
+  // Opening balance BEFORE closingDate's preloaded system receipts/expenses
   const openingBeforeTodayCash = round2(
     baseSystemCash - (systemReceiptsBreakdown.cash - systemExpensesBreakdown.cash)
   );
@@ -712,34 +864,52 @@ export function DailyClosingPage() {
     baseSystemBank - (systemReceiptsBreakdown.bank - systemExpensesBreakdown.bank)
   );
 
-  // Expected closing balances (matches server formula: current account balance + off-system delta)
+  // Expected closing balances (matches server formula: asOfSystemBalance + off-system delta)
   const expectedCash = round2(baseSystemCash + totals.cashDelta);
   const expectedMomo = round2(baseSystemMomo + totals.momoDelta);
   const expectedBank = round2(baseSystemBank + totals.bankDelta);
 
-  // Per-bank account reconciliation
+  // Per-bank account reconciliation (includes system bank receipts & expenses, matching server buildBankReconciliations)
   const perBankRows: DailyClosingBankReconciliation[] = useMemo(() => {
     const defaultBankId = bankAccounts[0]?.id;
     return bankAccounts.map((ba) => {
-      const priorRec = editingClosing?.bankReconciliations?.find((r) => r.moneyAccountId === ba.id);
-      const openingBalance = priorRec ? round2(priorRec.openingBalance) : round2(Number(ba.balance || 0));
-      let cashIn = 0;
-      let cashOut = 0;
+      let sysIn = 0;
+      let sysOut = 0;
+      for (const item of systemReceiptsList) {
+        if (item.channel !== 'bank') continue;
+        const targetId =
+          item.payment.moneyAccountId && accountKindById.get(item.payment.moneyAccountId) === 'bank'
+            ? item.payment.moneyAccountId
+            : defaultBankId;
+        if (targetId === ba.id) sysIn += Number(item.payment.amount || 0);
+      }
+      for (const item of systemExpensesList) {
+        if (item.channel !== 'bank') continue;
+        if (item.expense.moneyAccountId === ba.id) sysOut += Number(item.expense.amount || 0);
+      }
+
+      let offIn = 0;
+      let offOut = 0;
       for (const e of compiledEntries) {
         if (e.type === 'cash_deposit') {
-          if ((e.targetAccountId || e.moneyAccountId || defaultBankId) === ba.id) cashIn += e.amount;
+          if ((e.targetAccountId || e.moneyAccountId || defaultBankId) === ba.id) offIn += e.amount;
         } else if (e.type === 'momo_to_bank') {
-          if ((e.targetAccountId || defaultBankId) === ba.id) cashIn += e.amount;
+          if ((e.targetAccountId || defaultBankId) === ba.id) offIn += e.amount;
         } else if (e.type === 'off_system_sale' && e.channel === 'bank') {
-          if ((e.moneyAccountId || defaultBankId) === ba.id) cashIn += e.amount;
+          if ((e.moneyAccountId || defaultBankId) === ba.id) offIn += e.amount;
         } else if (e.type === 'bank_drawing') {
-          if ((e.moneyAccountId || defaultBankId) === ba.id) cashOut += e.amount;
+          if ((e.moneyAccountId || defaultBankId) === ba.id) offOut += e.amount;
         } else if ((e.type === 'office_expense' || e.type === 'personal_expense') && e.channel === 'bank') {
-          if ((e.moneyAccountId || defaultBankId) === ba.id) cashOut += e.amount;
+          if ((e.moneyAccountId || defaultBankId) === ba.id) offOut += e.amount;
         }
       }
-      const inR = round2(cashIn);
-      const outR = round2(cashOut);
+
+      const asOfSystemBal = round2(asOfBalanceById.get(ba.id) ?? Number(ba.balance || 0));
+      const sysInR = round2(sysIn);
+      const sysOutR = round2(sysOut);
+      const openingBalance = round2(asOfSystemBal - sysInR + sysOutR);
+      const inR = round2(sysInR + offIn);
+      const outR = round2(sysOutR + offOut);
       const expectedClosing = round2(openingBalance + inR - outR);
       const rawInput = bankActualInputs[ba.id];
       const actualClosing =
@@ -751,13 +921,23 @@ export function DailyClosingPage() {
         openingBalance,
         cashIn: inR,
         cashOut: outR,
+        systemIn: sysInR,
+        systemOut: sysOutR,
         expectedClosing,
         actualClosing: Number.isFinite(actualClosing) ? actualClosing : expectedClosing,
         variance: Number.isFinite(variance) ? variance : 0,
         reconciled: Math.abs(variance) < 0.01,
       };
     });
-  }, [bankAccounts, compiledEntries, bankActualInputs, editingClosing]);
+  }, [
+    bankAccounts,
+    systemReceiptsList,
+    systemExpensesList,
+    accountKindById,
+    compiledEntries,
+    asOfBalanceById,
+    bankActualInputs,
+  ]);
 
   const hasPerBankOverrides = Object.keys(bankActualInputs).length > 0 && perBankRows.length > 0;
   const perBankActualSum = round2(perBankRows.reduce((s, r) => s + r.actualClosing, 0));
@@ -773,12 +953,24 @@ export function DailyClosingPage() {
   const cashVar = round2(actualCashNum - expectedCash);
   const momoVar = round2(actualMomoNum - expectedMomo);
   const bankVar = round2(actualBankNum - expectedBank);
-  const netVar = round2(cashVar + momoVar + bankVar);
   const isBankReconciled = Math.abs(bankVar) < 0.01 && perBankRows.every((br) => br.reconciled);
 
+  // Physical cash inflows & outflows reconciliation proof
+  const cashWithdrawalsIn = round2(totals.bankDrawToCash + totals.momoWithdrawToCash);
+  const cashExpensesAll = round2(
+    systemExpensesBreakdown.cash + totals.officeExpCash + totals.personalExpCash
+  );
+  const cashDepositsOut = round2(totals.cashDepositToBank + totals.cashDepositToMomo);
+  const totalPhysicalCashAvailable = round2(totalCashReceivedToday + cashWithdrawalsIn);
+  const netCashRetainedActual = round2(actualCashNum - openingBeforeTodayCash);
+  const totalPhysicalCashAccounted = round2(
+    cashDepositsOut + cashExpensesAll + totals.susuCash + netCashRetainedActual
+  );
+
   // End-of-day balancing equation:
-  // Total money received today MUST equal all outflows today (system expenses + off-system business
-  // expenses + personal expenses/drawings + susu) + net counted change retained across Cash, MoMo & Bank.
+  // Total money received today (system + off-system across Cash, MoMo & Bank)
+  // MUST equal all outflows today (system + off-system expenses, drawings, susu)
+  // + net counted retained change across Cash, MoMo & Bank.
   const totalOutflowsToday = round2(
     systemExpensesBreakdown.total +
       totals.officeExpTotal +
@@ -797,15 +989,13 @@ export function DailyClosingPage() {
   );
   const dayBalanceDiff = round2(totalMoneyAccountedFor - totalMoneyReceivedForBalance);
   const isDayBalanced =
-    !isReportedBelowSystem &&
-    !isOutsideNonCashExceedingSales &&
     Math.abs(cashVar) < 0.01 &&
     Math.abs(momoVar) < 0.01 &&
     isBankReconciled &&
     Math.abs(dayBalanceDiff) < 0.01;
 
   function resetAllFormFields() {
-    setTotalMoneyReceivedStr(null);
+    setCashOutsideStr('');
     setMomoOutsideStr('');
     setReceivingMomoAccountId('');
     setBankOutsideStr('');
@@ -829,12 +1019,8 @@ export function DailyClosingPage() {
     resetAllFormFields();
     setEditingClosing(c);
     setClosingDate(c.closingDate);
-    setTotalMoneyReceivedStr(
-      c.totalMoneyReceivedReported !== undefined
-        ? String(c.totalMoneyReceivedReported)
-        : String(c.totalReceiptsToday || 0)
-    );
 
+    let legacyCashOutside = 0;
     let legacyMomoOutside = 0;
     let legacyMomoAcc = '';
     let legacyBankOutside = 0;
@@ -848,8 +1034,9 @@ export function DailyClosingPage() {
 
     for (const e of c.entries || []) {
       if (e.type === 'off_system_sale') {
-        if (e.channel === 'cash') continue; // auto-derived from totalMoneyReceived
-        if (e.channel === 'momo') {
+        if (e.channel === 'cash') {
+          legacyCashOutside = round2(legacyCashOutside + Number(e.amount || 0));
+        } else if (e.channel === 'momo') {
           legacyMomoOutside = round2(legacyMomoOutside + Number(e.amount || 0));
           if (!legacyMomoAcc && e.moneyAccountId) legacyMomoAcc = e.moneyAccountId;
         } else if (e.channel === 'bank') {
@@ -932,6 +1119,8 @@ export function DailyClosingPage() {
       }
     }
 
+    if (legacyCashOutside > 0) setCashOutsideStr(String(legacyCashOutside));
+    else if ((c.offSystemCashSales || 0) > 0) setCashOutsideStr(String(c.offSystemCashSales));
     if (legacyMomoOutside > 0) setMomoOutsideStr(String(legacyMomoOutside));
     if (legacyMomoAcc) setReceivingMomoAccountId(legacyMomoAcc);
     if (legacyBankOutside > 0) setBankOutsideStr(String(legacyBankOutside));
@@ -963,23 +1152,9 @@ export function DailyClosingPage() {
 
   async function submitClosing(e: React.FormEvent) {
     e.preventDefault();
-    if (isReportedBelowSystem) {
-      toast(
-        `Total money received (${formatMoney(effectiveTotalReceived, currency)}) cannot be lower than preloaded system income (${formatMoney(systemReceiptsBreakdown.total, currency)}).`,
-        'error'
-      );
-      return;
-    }
-    if (isOutsideNonCashExceedingSales) {
-      toast(
-        `Off-system MoMo & Bank received (${formatMoney(round2(momoOutsideBox + bankOutsideBox), currency)}) exceed total sales not in the system (${formatMoney(salesNotInSystem, currency)}). Increase "Total money received today" first.`,
-        'error'
-      );
-      return;
-    }
     if (!isDayBalanced) {
       toast(
-        `Money received for the day does not balance yet (difference: ${dayBalanceDiff >= 0 ? '+' : ''}${formatMoney(dayBalanceDiff, currency)}). Record any missing expense, deposit, withdrawal, or recount Cash, MoMo & Bank until balanced.`,
+        `Day does not balance yet (difference: ${dayBalanceDiff >= 0 ? '+' : ''}${formatMoney(dayBalanceDiff, currency)}). Record any missing expense, deposit, or withdrawal, or recount Cash, MoMo & Bank until balanced.`,
         'error'
       );
       return;
@@ -1243,7 +1418,6 @@ export function DailyClosingPage() {
               disabled={Boolean(editingClosing)}
               onChange={(e) => {
                 setClosingDate(e.target.value);
-                setTotalMoneyReceivedStr(null);
               }}
               className="block h-10 w-48 rounded-lg border border-input bg-card px-3 text-sm font-medium text-foreground shadow-2xs disabled:opacity-60"
             />
@@ -1270,10 +1444,22 @@ export function DailyClosingPage() {
             <span className="font-semibold text-foreground">
               Preloaded from system ({formatDate(closingDate)})
             </span>
-            <span className="text-muted-foreground">
-              {systemReceiptsBreakdown.count} {systemReceiptsBreakdown.count === 1 ? 'receipt' : 'receipts'} ·{' '}
-              {systemExpensesBreakdown.count} {systemExpensesBreakdown.count === 1 ? 'expense' : 'expenses'}
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-muted-foreground">
+                {systemReceiptsBreakdown.count} {systemReceiptsBreakdown.count === 1 ? 'receipt' : 'receipts'} ·{' '}
+                {systemExpensesBreakdown.count} {systemExpensesBreakdown.count === 1 ? 'expense' : 'expenses'}
+              </span>
+              {(systemReceiptsList.length > 0 || systemExpensesList.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => setShowSystemDetails((v) => !v)}
+                  className="inline-flex items-center gap-1 font-medium text-primary hover:underline cursor-pointer"
+                >
+                  {showSystemDetails ? 'Hide' : 'View'} itemized ({systemReceiptsList.length + systemExpensesList.length})
+                  {showSystemDetails ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                </button>
+              )}
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs tabular-nums">
@@ -1339,6 +1525,95 @@ export function DailyClosingPage() {
               </tbody>
             </table>
           </div>
+
+          {showSystemDetails && (systemReceiptsList.length > 0 || systemExpensesList.length > 0) && (
+            <div className="border-t border-border bg-muted/10 p-4 space-y-4">
+              {systemReceiptsList.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-foreground">
+                    Customer Receipts in System ({systemReceiptsList.length}) — Invoice Creation Deposits &amp; Invoice Payments
+                  </div>
+                  <div className="overflow-x-auto rounded-lg border border-border bg-card">
+                    <table className="w-full text-xs tabular-nums">
+                      <thead className="bg-muted/40 text-muted-foreground border-b border-border">
+                        <tr>
+                          <th className="px-3 py-1.5 text-left font-medium">Receipt / Invoice</th>
+                          <th className="px-3 py-1.5 text-left font-medium">Customer</th>
+                          <th className="px-3 py-1.5 text-left font-medium">Source</th>
+                          <th className="px-3 py-1.5 text-left font-medium">Account</th>
+                          <th className="px-3 py-1.5 text-right font-medium">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/60">
+                        {systemReceiptsList.map(({ payment: p, channel, accountName, sourceKind }) => (
+                          <tr key={p.id}>
+                            <td className="px-3 py-1.5 whitespace-nowrap">
+                              <div className="font-medium text-foreground">{p.receiptNumber}</div>
+                              <div className="text-[10px] text-muted-foreground">{p.invoiceNumber || '—'}</div>
+                            </td>
+                            <td className="px-3 py-1.5">{p.customerName || 'Walk-in'}</td>
+                            <td className="px-3 py-1.5 whitespace-nowrap">
+                              <span
+                                className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                  sourceKind === 'New Invoice Deposit'
+                                    ? 'border-sky-300 bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300'
+                                    : sourceKind === 'Online / Paystack'
+                                      ? 'border-violet-300 bg-violet-50 text-violet-800 dark:bg-violet-950/40 dark:text-violet-300'
+                                      : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                }`}
+                              >
+                                {sourceKind}
+                              </span>
+                            </td>
+                            <td className="px-3 py-1.5 whitespace-nowrap text-muted-foreground">
+                              {channel === 'momo' ? 'MoMo' : channel === 'bank' ? 'Bank' : 'Cash'} · {accountName}
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                              +{formatMoney(p.amount, currency)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {systemExpensesList.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-foreground">
+                    Expenses Recorded in System ({systemExpensesList.length})
+                  </div>
+                  <div className="overflow-x-auto rounded-lg border border-border bg-card">
+                    <table className="w-full text-xs tabular-nums">
+                      <thead className="bg-muted/40 text-muted-foreground border-b border-border">
+                        <tr>
+                          <th className="px-3 py-1.5 text-left font-medium">Description</th>
+                          <th className="px-3 py-1.5 text-left font-medium">Category</th>
+                          <th className="px-3 py-1.5 text-left font-medium">Paid From</th>
+                          <th className="px-3 py-1.5 text-right font-medium">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/60">
+                        {systemExpensesList.map(({ expense: ex, channel, accountName }) => (
+                          <tr key={ex.id}>
+                            <td className="px-3 py-1.5 font-medium text-foreground">{ex.description}</td>
+                            <td className="px-3 py-1.5 text-muted-foreground">{ex.category}</td>
+                            <td className="px-3 py-1.5 whitespace-nowrap text-muted-foreground">
+                              {channel === 'momo' ? 'MoMo' : channel === 'bank' ? 'Bank' : 'Cash'} · {accountName}
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-semibold text-rose-700 dark:text-rose-400 whitespace-nowrap">
+                              −{formatMoney(ex.amount, currency)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1419,62 +1694,76 @@ export function DailyClosingPage() {
             <div>
               <h2 className="text-lg font-bold text-foreground">1. All money for today</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Fill in what happened today. Leave a box empty if it&apos;s zero.
+                System payments (new invoice deposits &amp; subsequent invoice payments) are already loaded above. Enter only money received or spent outside the system, plus bank/MoMo deposits, withdrawals, and susu.
               </p>
             </div>
 
-            {/* Total money received today */}
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="block text-sm font-semibold text-foreground" htmlFor="dc-total-received">
-                  Total money received today
-                </label>
-                {totalMoneyReceivedStr !== null && (
-                  <button
-                    type="button"
-                    onClick={() => setTotalMoneyReceivedStr(null)}
-                    className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
-                  >
-                    Reset to preloaded ({formatMoney(preloadedTotalReceived, currency)})
-                  </button>
-                )}
+            {/* Live combined receipts summary (System + Off-System across Cash, MoMo & Bank) */}
+            <div className="grid gap-2.5 sm:grid-cols-4 rounded-lg border border-border bg-muted/25 p-3 text-xs tabular-nums">
+              <div>
+                <div className="text-muted-foreground">Cash Received Today</div>
+                <div className="text-sm font-bold text-foreground mt-0.5">
+                  {formatMoney(totalCashReceivedToday, currency)}
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  Sys {formatMoney(systemReceiptsBreakdown.cash, currency)} + Off {formatMoney(cashOutsideBox, currency)}
+                </div>
               </div>
-              <input
-                id="dc-total-received"
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder={preloadedTotalReceived.toFixed(2)}
-                value={
-                  totalMoneyReceivedStr !== null
-                    ? totalMoneyReceivedStr
-                    : preloadedTotalReceived > 0
-                      ? preloadedTotalReceived.toFixed(2)
-                      : ''
-                }
-                onChange={(e) => setTotalMoneyReceivedStr(e.target.value)}
-                className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/40"
-              />
-              <p className="text-xs text-muted-foreground">
-                Preloaded with today&apos;s system income ({formatMoney(systemReceiptsBreakdown.total, currency)}). Increase this if you also collected cash, MoMo, or bank transfers outside the system.
-                {isReportedBelowSystem && (
-                  <span className="ml-1 text-destructive font-semibold">
-                    Cannot be lower than system income ({formatMoney(systemReceiptsBreakdown.total, currency)}).
-                  </span>
-                )}
-                {!isReportedBelowSystem && isOutsideNonCashExceedingSales && (
-                  <span className="ml-1 text-destructive font-semibold">
-                    Off-system MoMo &amp; Bank exceed total sales not in the system ({formatMoney(salesNotInSystem, currency)}).
-                  </span>
-                )}
-              </p>
+              <div>
+                <div className="text-muted-foreground">MoMo Received Today</div>
+                <div className="text-sm font-bold text-foreground mt-0.5">
+                  {formatMoney(totalMomoReceivedToday, currency)}
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  Sys {formatMoney(systemReceiptsBreakdown.momo, currency)} + Off {formatMoney(momoOutsideBox, currency)}
+                </div>
+              </div>
+              <div>
+                <div className="text-muted-foreground">Bank Transfer Received</div>
+                <div className="text-sm font-bold text-foreground mt-0.5">
+                  {formatMoney(totalBankReceivedToday, currency)}
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  Sys {formatMoney(systemReceiptsBreakdown.bank, currency)} + Off {formatMoney(bankOutsideBox, currency)}
+                </div>
+              </div>
+              <div className="sm:border-l sm:border-border sm:pl-3">
+                <div className="text-muted-foreground font-medium">Total Money Received</div>
+                <div className="text-base font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                  {formatMoney(effectiveTotalReceived, currency)}
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  System {formatMoney(systemReceiptsBreakdown.total, currency)} + Off {formatMoney(salesNotInSystem, currency)}
+                </div>
+              </div>
             </div>
 
-            {/* MoMo received (not in the system) + receiving account */}
-            <div className="grid gap-4 sm:grid-cols-2">
+            {/* Off-system receipts per channel */}
+            <div className="grid gap-4 sm:grid-cols-3">
+              {/* Physical cash received (outside the system) */}
+              <div className="space-y-1.5">
+                <label className="block text-sm font-semibold text-foreground" htmlFor="dc-cash-outside">
+                  Physical cash (not in system)
+                </label>
+                <input
+                  id="dc-cash-outside"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="0.00"
+                  value={cashOutsideStr}
+                  onChange={(e) => setCashOutsideStr(e.target.value)}
+                  className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+                <p className="text-xs text-muted-foreground">
+                  Physical cash collected today with no invoice/receipt in the system.
+                </p>
+              </div>
+
+              {/* MoMo received (not in the system) + receiving account */}
               <div className="space-y-1.5">
                 <label className="block text-sm font-semibold text-foreground" htmlFor="dc-momo-outside">
-                  MoMo received (not in the system)
+                  MoMo received (not in system)
                 </label>
                 <input
                   id="dc-momo-outside"
@@ -1486,9 +1775,6 @@ export function DailyClosingPage() {
                   onChange={(e) => setMomoOutsideStr(e.target.value)}
                   className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/40"
                 />
-                <p className="text-xs text-muted-foreground">
-                  MoMo money that has no receipt in the system.
-                </p>
                 <select
                   value={receivingMomoAccountId}
                   onChange={(e) => setReceivingMomoAccountId(e.target.value)}
@@ -1496,21 +1782,21 @@ export function DailyClosingPage() {
                 >
                   <option value="">
                     {momoAccounts.length > 0
-                      ? `Choose receiving MoMo account (${momoAccounts[0].name})`
+                      ? `MoMo account (${momoAccounts[0].name})`
                       : 'Choose receiving MoMo account'}
                   </option>
                   {momoAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.name} ({formatMoney(acc.balance, currency)})
+                      {acc.name} ({formatMoney(asOfBalanceById.get(acc.id) ?? acc.balance, currency)})
                     </option>
                   ))}
                 </select>
               </div>
 
-              {/* Optional Bank transfer received (not in the system) */}
+              {/* Bank transfer received (not in the system) + receiving account */}
               <div className="space-y-1.5">
                 <label className="block text-sm font-semibold text-foreground" htmlFor="dc-bank-outside">
-                  Bank transfer received (not in the system)
+                  Bank transfer (not in system)
                 </label>
                 <input
                   id="dc-bank-outside"
@@ -1522,9 +1808,6 @@ export function DailyClosingPage() {
                   onChange={(e) => setBankOutsideStr(e.target.value)}
                   className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/40"
                 />
-                <p className="text-xs text-muted-foreground">
-                  Direct customer transfers to bank with no system receipt.
-                </p>
                 <select
                   value={receivingBankAccountId}
                   onChange={(e) => setReceivingBankAccountId(e.target.value)}
@@ -1532,12 +1815,12 @@ export function DailyClosingPage() {
                 >
                   <option value="">
                     {bankAccounts.length > 0
-                      ? `Choose receiving bank account (${bankAccounts[0].name})`
+                      ? `Bank account (${bankAccounts[0].name})`
                       : 'Choose receiving bank account'}
                   </option>
                   {bankAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.name} ({formatMoney(acc.balance, currency)})
+                      {acc.name} ({formatMoney(asOfBalanceById.get(acc.id) ?? acc.balance, currency)})
                     </option>
                   ))}
                 </select>
@@ -2201,14 +2484,16 @@ export function DailyClosingPage() {
                             prev.map((x) => (x.id === row.id ? { ...x, description: e.target.value } : x))
                           )
                         }
-                        className="h-9 rounded-md border border-input bg-background px-2.5 text-xs sm:col-span-5"
+                        className="h-9 rounded-md border border-input bg-background px-2.5 text-xs sm:col-span-3"
                       />
                       <select
                         value={row.channel}
                         onChange={(e) =>
                           setSusuRows((prev) =>
                             prev.map((x) =>
-                              x.id === row.id ? { ...x, channel: e.target.value as 'cash' | 'momo' } : x
+                              x.id === row.id
+                                ? { ...x, channel: e.target.value as 'cash' | 'momo', accountId: '' }
+                                : x
                             )
                           )
                         }
@@ -2217,16 +2502,49 @@ export function DailyClosingPage() {
                         <option value="cash">Cash</option>
                         <option value="momo">MoMo</option>
                       </select>
+                      {row.channel === 'momo' && momoAccounts.length > 0 ? (
+                        <select
+                          value={row.accountId}
+                          onChange={(e) =>
+                            setSusuRows((prev) =>
+                              prev.map((x) => (x.id === row.id ? { ...x, accountId: e.target.value } : x))
+                            )
+                          }
+                          className="h-9 rounded-md border border-input bg-background px-2 text-xs sm:col-span-2"
+                        >
+                          <option value="">{momoAccounts[0].name}</option>
+                          {momoAccounts.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          placeholder="Card / ref"
+                          value={row.reference}
+                          onChange={(e) =>
+                            setSusuRows((prev) =>
+                              prev.map((x) => (x.id === row.id ? { ...x, reference: e.target.value } : x))
+                            )
+                          }
+                          className="h-9 rounded-md border border-input bg-background px-2.5 text-xs sm:col-span-2"
+                        />
+                      )}
                       <input
                         type="text"
-                        placeholder="Card / ref"
-                        value={row.reference}
+                        placeholder={row.channel === 'momo' ? 'Ref (optional)' : 'Note (optional)'}
+                        value={row.channel === 'momo' ? row.reference : ''}
+                        disabled={row.channel !== 'momo'}
                         onChange={(e) =>
                           setSusuRows((prev) =>
                             prev.map((x) => (x.id === row.id ? { ...x, reference: e.target.value } : x))
                           )
                         }
-                        className="h-9 rounded-md border border-input bg-background px-2.5 text-xs sm:col-span-2"
+                        className={`h-9 rounded-md border border-input bg-background px-2.5 text-xs sm:col-span-2 ${
+                          row.channel !== 'momo' ? 'hidden sm:block sm:invisible' : ''
+                        }`}
                       />
                       <input
                         type="number"
@@ -2288,107 +2606,70 @@ export function DailyClosingPage() {
               </button>
             </div>
 
-            <div className="space-y-2.5 text-sm tabular-nums">
-              <div className="flex items-start justify-between gap-4">
-                <span className="text-foreground font-medium">Total money received today</span>
-                <span className="font-semibold whitespace-nowrap">
-                  {formatMoney(effectiveTotalReceived, currency)}
-                </span>
+            {/* Physical Cash Waterfall — adds up 100% identically to expectedCash */}
+            <div className="space-y-2 text-sm tabular-nums">
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Physical Cash Calculation
               </div>
               <div className="flex items-start justify-between gap-4 text-muted-foreground">
+                <span>Opening physical cash (start of day)</span>
+                <span className="whitespace-nowrap font-medium text-foreground">
+                  {formatMoney(openingBeforeTodayCash, currency)}
+                </span>
+              </div>
+              <div className="flex items-start justify-between gap-4 text-emerald-700 dark:text-emerald-400">
                 <span>
-                  − System income preloaded (cash {formatMoney(systemReceiptsBreakdown.cash, currency)}, MoMo{' '}
-                  {formatMoney(systemReceiptsBreakdown.momo, currency)}, bank{' '}
-                  {formatMoney(systemReceiptsBreakdown.bank, currency)})
+                  + Physical cash received today (System {formatMoney(systemReceiptsBreakdown.cash, currency)} + Off-system{' '}
+                  {formatMoney(totals.offSystemCash, currency)})
                 </span>
-                <span className="whitespace-nowrap">
-                  {formatMoney(systemReceiptsBreakdown.total, currency)}
+                <span className="whitespace-nowrap font-semibold">
+                  +{formatMoney(totalCashReceivedToday, currency)}
                 </span>
               </div>
-
-              <div className="border-t border-border pt-2.5 flex items-start justify-between gap-4 font-bold text-foreground">
-                <span>Sales not in the system</span>
-                <span className="whitespace-nowrap">{formatMoney(salesNotInSystem, currency)}</span>
-              </div>
-
-              <div className="flex items-start justify-between gap-4 text-muted-foreground">
-                <span>− MoMo received (outside the system)</span>
-                <span className="whitespace-nowrap">{formatMoney(totals.offSystemMomo, currency)}</span>
-              </div>
-              {totals.offSystemBank > 0 && (
-                <div className="flex items-start justify-between gap-4 text-muted-foreground">
-                  <span>− Bank transfers received (outside the system)</span>
-                  <span className="whitespace-nowrap">{formatMoney(totals.offSystemBank, currency)}</span>
+              {cashWithdrawalsIn > 0 && (
+                <div className="flex items-start justify-between gap-4 text-emerald-700 dark:text-emerald-400">
+                  <span>
+                    + Withdrawals to cash (Bank→Cash {formatMoney(totals.bankDrawToCash, currency)}, MoMo→Cash{' '}
+                    {formatMoney(totals.momoWithdrawToCash, currency)})
+                  </span>
+                  <span className="whitespace-nowrap font-semibold">
+                    +{formatMoney(cashWithdrawalsIn, currency)}
+                  </span>
                 </div>
               )}
               <div className="flex items-start justify-between gap-4 text-muted-foreground">
-                <span>
-                  − System expenses preloaded (cash {formatMoney(systemExpensesBreakdown.cash, currency)}, MoMo{' '}
-                  {formatMoney(systemExpensesBreakdown.momo, currency)}, bank{' '}
-                  {formatMoney(systemExpensesBreakdown.bank, currency)})
-                </span>
-                <span className="whitespace-nowrap">
-                  {formatMoney(systemExpensesBreakdown.total, currency)}
-                </span>
+                <span>− Cash deposited to bank</span>
+                <span className="whitespace-nowrap">−{formatMoney(totals.cashDepositToBank, currency)}</span>
               </div>
-              <div className="flex items-start justify-between gap-4 text-muted-foreground">
-                <span>− Cash deposited to the bank</span>
-                <span className="whitespace-nowrap">{formatMoney(totals.cashDepositToBank, currency)}</span>
-              </div>
-              {totals.momoDepositToBank > 0 && (
-                <div className="flex items-start justify-between gap-4 text-muted-foreground">
-                  <span>• MoMo deposited to the bank (MoMo → Bank)</span>
-                  <span className="whitespace-nowrap">{formatMoney(totals.momoDepositToBank, currency)}</span>
-                </div>
-              )}
               {totals.cashDepositToMomo > 0 && (
                 <div className="flex items-start justify-between gap-4 text-muted-foreground">
                   <span>− Cash deposited to MoMo</span>
-                  <span className="whitespace-nowrap">{formatMoney(totals.cashDepositToMomo, currency)}</span>
+                  <span className="whitespace-nowrap">−{formatMoney(totals.cashDepositToMomo, currency)}</span>
                 </div>
               )}
-              {(totals.bankDrawToCash > 0 || totals.momoWithdrawToCash > 0) && (
-                <div className="flex items-start justify-between gap-4 text-emerald-700">
-                  <span>+ Withdrawals brought into shop cash</span>
-                  <span className="whitespace-nowrap">
-                    +{formatMoney(round2(totals.bankDrawToCash + totals.momoWithdrawToCash), currency)}
-                  </span>
-                </div>
-              )}
-              {totals.officeExpTotal > 0 && (
-                <div className="flex items-start justify-between gap-4 text-muted-foreground">
-                  <span>
-                    − Off-system business expenses (cash {formatMoney(totals.officeExpCash, currency)}, MoMo{' '}
-                    {formatMoney(totals.officeExpMomo, currency)}, bank{' '}
-                    {formatMoney(totals.officeExpBank, currency)})
-                  </span>
-                  <span className="whitespace-nowrap">{formatMoney(totals.officeExpTotal, currency)}</span>
-                </div>
-              )}
-              {(totals.personalExpTotal > 0 || totals.bankDrawPersonal > 0) && (
-                <div className="flex items-start justify-between gap-4 text-muted-foreground">
-                  <span>− Personal expenses &amp; bank drawings</span>
-                  <span className="whitespace-nowrap">
-                    {formatMoney(round2(totals.personalExpTotal + totals.bankDrawPersonal), currency)}
-                  </span>
-                </div>
-              )}
-              {totals.susuTotal > 0 && (
-                <div className="flex items-start justify-between gap-4 text-muted-foreground">
-                  <span>− Susu contributions</span>
-                  <span className="whitespace-nowrap">{formatMoney(totals.susuTotal, currency)}</span>
-                </div>
-              )}
+              <div className="flex items-start justify-between gap-4 text-muted-foreground">
+                <span>
+                  − Cash expenses (System {formatMoney(systemExpensesBreakdown.cash, currency)}, Business{' '}
+                  {formatMoney(totals.officeExpCash, currency)}, Personal {formatMoney(totals.personalExpCash, currency)})
+                </span>
+                <span className="whitespace-nowrap">−{formatMoney(cashExpensesAll, currency)}</span>
+              </div>
+              <div className="flex items-start justify-between gap-4 text-muted-foreground">
+                <span>− Cash Susu contribution</span>
+                <span className="whitespace-nowrap">−{formatMoney(totals.susuCash, currency)}</span>
+              </div>
 
               <div className="border-t border-border pt-3 flex items-start justify-between gap-4 text-base font-bold text-foreground">
-                <span>Cash you should have now</span>
+                <span>Physical cash you should have now</span>
                 <span className="whitespace-nowrap">{formatMoney(expectedCash, currency)}</span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span>
-                  Start-of-day cash {formatMoney(openingBeforeTodayCash, currency)}{' '}
-                  {expectedCashTodayNet >= 0 ? '+' : '−'}{' '}
-                  {formatMoney(Math.abs(expectedCashTodayNet), currency)} today&apos;s net cash
+                  Today&apos;s physical cash available ({formatMoney(totalPhysicalCashAvailable, currency)}) = Deposits (
+                  {formatMoney(cashDepositsOut, currency)}) + Cash Expenses &amp; Susu (
+                  {formatMoney(round2(cashExpensesAll + totals.susuCash), currency)}) + Net Cash Retained (
+                  {netCashRetainedActual >= 0 ? '+' : ''}
+                  {formatMoney(netCashRetainedActual, currency)})
                 </span>
                 <span className="whitespace-nowrap">
                   Today&apos;s cash net: {expectedCashTodayNet >= 0 ? '+' : ''}
@@ -2397,7 +2678,7 @@ export function DailyClosingPage() {
               </div>
             </div>
 
-            {/* Expandable 3-channel summary showing preloaded system income/expenses + off-system */}
+            {/* Expandable 3-channel summary showing Opening + System + Off-System + Transfers - Expenses/Susu = Closing */}
             {showChannelBridge && (
               <div className="grid gap-3 pt-2 sm:grid-cols-3 text-xs tabular-nums">
                 {[
@@ -2405,27 +2686,33 @@ export function DailyClosingPage() {
                     label: 'Cash',
                     open: openingBeforeTodayCash,
                     sysIn: systemReceiptsBreakdown.cash,
+                    offIn: totals.offSystemCash,
+                    xferIn: cashWithdrawalsIn,
+                    xferOut: cashDepositsOut,
                     sysOut: systemExpensesBreakdown.cash,
-                    dayNet: expectedCashTodayNet,
-                    offDelta: totals.cashDelta,
+                    offOut: round2(totals.officeExpCash + totals.personalExpCash + totals.susuCash),
                     exp: expectedCash,
                   },
                   {
                     label: 'Mobile Money (MoMo)',
                     open: openingBeforeTodayMomo,
                     sysIn: systemReceiptsBreakdown.momo,
+                    offIn: totals.offSystemMomo,
+                    xferIn: totals.cashDepositToMomo,
+                    xferOut: round2(totals.momoDepositToBank + totals.momoWithdrawToCash),
                     sysOut: systemExpensesBreakdown.momo,
-                    dayNet: expectedMomoTodayNet,
-                    offDelta: totals.momoDelta,
+                    offOut: round2(totals.officeExpMomo + totals.personalExpMomo + totals.susuMomo),
                     exp: expectedMomo,
                   },
                   {
                     label: 'Bank Transfer',
                     open: openingBeforeTodayBank,
                     sysIn: systemReceiptsBreakdown.bank,
+                    offIn: totals.offSystemBank,
+                    xferIn: round2(totals.cashDepositToBank + totals.momoDepositToBank),
+                    xferOut: totals.bankDrawToCash,
                     sysOut: systemExpensesBreakdown.bank,
-                    dayNet: expectedBankTodayNet,
-                    offDelta: totals.bankDelta,
+                    offOut: round2(totals.officeExpBank + totals.personalExpBank + totals.bankDrawPersonal),
                     exp: expectedBank,
                   },
                 ].map((ch) => (
@@ -2436,20 +2723,37 @@ export function DailyClosingPage() {
                       <span>{formatMoney(ch.open, currency)}</span>
                     </div>
                     <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
-                      <span>+ System income</span>
+                      <span>+ System receipts</span>
                       <span>+{formatMoney(ch.sysIn, currency)}</span>
                     </div>
+                    {ch.offIn > 0 && (
+                      <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                        <span>+ Off-system received</span>
+                        <span>+{formatMoney(ch.offIn, currency)}</span>
+                      </div>
+                    )}
+                    {ch.xferIn > 0 && (
+                      <div className="flex justify-between text-sky-700 dark:text-sky-400">
+                        <span>+ Transfers / deposits in</span>
+                        <span>+{formatMoney(ch.xferIn, currency)}</span>
+                      </div>
+                    )}
+                    {ch.xferOut > 0 && (
+                      <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                        <span>− Transfers / withdrawals out</span>
+                        <span>−{formatMoney(ch.xferOut, currency)}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-rose-700 dark:text-rose-400">
                       <span>− System expenses</span>
                       <span>−{formatMoney(ch.sysOut, currency)}</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Off-system / transfers</span>
-                      <span className={ch.offDelta >= 0 ? 'text-emerald-700' : 'text-rose-700'}>
-                        {ch.offDelta >= 0 ? '+' : ''}
-                        {formatMoney(ch.offDelta, currency)}
-                      </span>
-                    </div>
+                    {ch.offOut > 0 && (
+                      <div className="flex justify-between text-rose-700 dark:text-rose-400">
+                        <span>− Off-sys exp / Susu / Draw</span>
+                        <span>−{formatMoney(ch.offOut, currency)}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between border-t border-border pt-1 font-bold text-foreground">
                       <span>Expected closing</span>
                       <span>{formatMoney(ch.exp, currency)}</span>
@@ -2459,7 +2763,7 @@ export function DailyClosingPage() {
               </div>
             )}
 
-            {/* End-of-day Money Balance Proof */}
+            {/* Master End-of-Day Reconciliation Proof */}
             <div
               className={`rounded-lg border p-3.5 text-xs tabular-nums space-y-1.5 ${
                 isDayBalanced
@@ -2474,7 +2778,7 @@ export function DailyClosingPage() {
                   ) : (
                     <AlertTriangle className="size-4 text-rose-700 dark:text-rose-400" />
                   )}
-                  End-of-day balance check
+                  End-of-day balance check (Cash + MoMo + Bank)
                 </span>
                 <span
                   className={
@@ -2486,20 +2790,43 @@ export function DailyClosingPage() {
                   {isDayBalanced ? 'Balanced (0.00)' : 'Not balanced'}
                 </span>
               </div>
-              <div className="flex justify-between text-muted-foreground">
-                <span>Total money received today (system + off-system)</span>
+              <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                <span>
+                  Total received today (Cash {formatMoney(totalCashReceivedToday, currency)} + MoMo{' '}
+                  {formatMoney(totalMomoReceivedToday, currency)} + Bank {formatMoney(totalBankReceivedToday, currency)})
+                </span>
                 <strong className="text-foreground">{formatMoney(totalMoneyReceivedForBalance, currency)}</strong>
               </div>
-              <div className="flex justify-between text-muted-foreground">
-                <span>Total outflows today (system &amp; off-system expenses, drawings, susu)</span>
+              <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                <span>
+                  All outflows today (Expenses {formatMoney(round2(systemExpensesBreakdown.total + totals.officeExpTotal), currency)}, Personal{' '}
+                  {formatMoney(round2(totals.personalExpTotal + totals.bankDrawPersonal), currency)}, Susu {formatMoney(totals.susuTotal, currency)})
+                </span>
                 <span className="text-foreground">{formatMoney(totalOutflowsToday, currency)}</span>
               </div>
-              <div className="flex justify-between text-muted-foreground">
-                <span>Net counted money retained in Cash, MoMo &amp; Bank</span>
+              <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                <span>
+                  Net counted retained change (Cash {netCashRetainedActual >= 0 ? '+' : ''}
+                  {formatMoney(netCashRetainedActual, currency)}, MoMo{' '}
+                  {round2(actualMomoNum - openingBeforeTodayMomo) >= 0 ? '+' : ''}
+                  {formatMoney(round2(actualMomoNum - openingBeforeTodayMomo), currency)}, Bank{' '}
+                  {round2(actualBankNum - openingBeforeTodayBank) >= 0 ? '+' : ''}
+                  {formatMoney(round2(actualBankNum - openingBeforeTodayBank), currency)})
+                </span>
                 <span className="text-foreground">{formatMoney(totalDayMoneyRetainedActual, currency)}</span>
               </div>
+              <div className="flex flex-wrap justify-between gap-2 text-[11px] text-muted-foreground">
+                <span>
+                  Transfers reconciled: Cash→Bank {formatMoney(totals.cashDepositToBank, currency)} · MoMo→Bank{' '}
+                  {formatMoney(totals.momoDepositToBank, currency)} · Cash→MoMo {formatMoney(totals.cashDepositToMomo, currency)} · Withdrawals→Cash{' '}
+                  {formatMoney(cashWithdrawalsIn, currency)}
+                </span>
+                <span className="text-foreground">
+                  Cash proof: {formatMoney(totalPhysicalCashAccounted, currency)} / {formatMoney(totalPhysicalCashAvailable, currency)}
+                </span>
+              </div>
               <div className="flex justify-between border-t border-border/70 pt-1.5 font-bold text-foreground">
-                <span>Total accounted for vs. received</span>
+                <span>Total accounted for vs. total received</span>
                 <span
                   className={
                     Math.abs(dayBalanceDiff) < 0.01
@@ -2638,10 +2965,20 @@ export function DailyClosingPage() {
                             {formatMoney(br.openingBalance, currency)}
                           </td>
                           <td className="px-3 py-2 text-right text-emerald-700">
-                            +{formatMoney(br.cashIn, currency)}
+                            <div>+{formatMoney(br.cashIn, currency)}</div>
+                            {(br.systemIn || 0) > 0 && (
+                              <div className="text-[10px] text-muted-foreground">
+                                Sys +{formatMoney(br.systemIn || 0, currency)}
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-2 text-right text-rose-700">
-                            −{formatMoney(br.cashOut, currency)}
+                            <div>−{formatMoney(br.cashOut, currency)}</div>
+                            {(br.systemOut || 0) > 0 && (
+                              <div className="text-[10px] text-muted-foreground">
+                                Sys −{formatMoney(br.systemOut || 0, currency)}
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-2 text-right font-semibold">
                             {formatMoney(br.expectedClosing, currency)}
@@ -2722,11 +3059,7 @@ export function DailyClosingPage() {
                 <div>
                   <strong className="block">Day must balance before closing</strong>
                   <span>
-                    {isReportedBelowSystem
-                      ? `Total money received (${formatMoney(effectiveTotalReceived, currency)}) is lower than preloaded system income (${formatMoney(systemReceiptsBreakdown.total, currency)}).`
-                      : isOutsideNonCashExceedingSales
-                        ? `Off-system MoMo & Bank received exceed total sales not in the system (${formatMoney(salesNotInSystem, currency)}).`
-                        : `Difference of ${dayBalanceDiff >= 0 ? '+' : ''}${formatMoney(dayBalanceDiff, currency)} detected (Cash ${cashVar >= 0 ? '+' : ''}${formatMoney(cashVar, currency)}, MoMo ${momoVar >= 0 ? '+' : ''}${formatMoney(momoVar, currency)}, Bank ${bankVar >= 0 ? '+' : ''}${formatMoney(bankVar, currency)}). Record any missing expense, deposit, or withdrawal, or recount so all channels balance to ${formatMoney(0, currency)}.`}
+                    {`Difference of ${dayBalanceDiff >= 0 ? '+' : ''}${formatMoney(dayBalanceDiff, currency)} detected (Cash ${cashVar >= 0 ? '+' : ''}${formatMoney(cashVar, currency)}, MoMo ${momoVar >= 0 ? '+' : ''}${formatMoney(momoVar, currency)}, Bank ${bankVar >= 0 ? '+' : ''}${formatMoney(bankVar, currency)}). Record any missing expense, deposit, or withdrawal, or recount so all channels balance to ${formatMoney(0, currency)}.`}
                   </span>
                 </div>
               </div>

@@ -2093,12 +2093,17 @@ export function PurchaseOrdersPage() {
           />
           <select
             value={form.paymentMethod}
-            onChange={(e) =>
+            onChange={(e) => {
+              const nextMethod = e.target.value as 'cash' | 'mobile_money' | 'bank_transfer';
+              const desiredKind = nextMethod === 'cash' ? 'cash' : nextMethod === 'mobile_money' ? 'momo' : 'bank';
+              const matchedAcct =
+                moneyAccounts.find((a) => a.kind === desiredKind)?.id || moneyAccounts[0]?.id || '';
               setForm({
                 ...form,
-                paymentMethod: e.target.value as 'cash' | 'mobile_money' | 'bank_transfer',
-              })
-            }
+                paymentMethod: nextMethod,
+                moneyAccountId: matchedAcct,
+              });
+            }}
             className="h-10 rounded-md border border-input bg-background px-3 text-sm"
           >
             <option value="cash">Paid by Cash</option>
@@ -2110,7 +2115,12 @@ export function PurchaseOrdersPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex flex-wrap items-center gap-3">
             <select
-              value={form.moneyAccountId || moneyAccounts[0]?.id || ''}
+              value={
+                form.moneyAccountId ||
+                moneyAccounts.find((a) => a.kind === (form.paymentMethod === 'cash' ? 'cash' : form.paymentMethod === 'mobile_money' ? 'momo' : 'bank'))?.id ||
+                moneyAccounts[0]?.id ||
+                ''
+              }
               onChange={(e) => setForm({ ...form, moneyAccountId: e.target.value })}
               className="h-9 rounded-md border border-input bg-background px-3 text-xs"
             >

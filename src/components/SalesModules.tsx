@@ -4879,12 +4879,28 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
   const [overrideDebtLimit, setOverrideDebtLimit] = useState(false);
 
   // Deposit & Print Job options
+  const pickAccountIdForMethod = (
+    accts: { id: string; kind: string }[],
+    pm: 'mobile_money' | 'cash' | 'bank_transfer' | 'card'
+  ) => {
+    const desiredKind = pm === 'cash' ? 'cash' : pm === 'mobile_money' ? 'momo' : 'bank';
+    return accts.find((a) => a.kind === desiredKind)?.id || accts[0]?.id || '';
+  };
   const [recordDeposit, setRecordDeposit] = useState(false);
   const [depositAmount, setDepositAmount] = useState('');
   const [depositMethod, setDepositMethod] = useState<'mobile_money' | 'cash' | 'bank_transfer' | 'card'>('mobile_money');
-  const [depositAccountId, setDepositAccountId] = useState(moneyAccounts[0]?.id || '');
+  const [depositAccountId, setDepositAccountId] = useState(() =>
+    pickAccountIdForMethod(moneyAccounts, 'mobile_money')
+  );
   const [depositReference, setDepositReference] = useState('');
   const [createPrintJobToo, setCreatePrintJobToo] = useState(false);
+
+  useEffect(() => {
+    if (moneyAccounts.length === 0) return;
+    if (!depositAccountId || !moneyAccounts.some((m) => m.id === depositAccountId)) {
+      setDepositAccountId(pickAccountIdForMethod(moneyAccounts, depositMethod));
+    }
+  }, [moneyAccounts, depositAccountId, depositMethod]);
 
   const [lines, setLines] = useState<BuilderLine[]>([
     {
@@ -6708,7 +6724,11 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                         <span className="text-xs text-muted-foreground">Payment method</span>
                         <select
                           value={depositMethod}
-                          onChange={(e) => setDepositMethod(e.target.value as typeof depositMethod)}
+                          onChange={(e) => {
+                            const nextMethod = e.target.value as typeof depositMethod;
+                            setDepositMethod(nextMethod);
+                            setDepositAccountId(pickAccountIdForMethod(moneyAccounts, nextMethod));
+                          }}
                           className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
                         >
                           <option value="mobile_money">Mobile Money (MoMo)</option>
@@ -6720,7 +6740,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                       <div className="space-y-1">
                         <span className="text-xs text-muted-foreground">Deposit account</span>
                         <select
-                          value={depositAccountId}
+                          value={depositAccountId || pickAccountIdForMethod(moneyAccounts, depositMethod)}
                           onChange={(e) => setDepositAccountId(e.target.value)}
                           className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
                         >
@@ -7234,10 +7254,27 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
     (m) => m.businessId === inv?.businessId
   );
 
+  const pickInvoicePayAccountId = (
+    accts: { id: string; kind: string }[],
+    pm: 'mobile_money' | 'cash' | 'bank_transfer'
+  ) => {
+    const desiredKind = pm === 'cash' ? 'cash' : pm === 'mobile_money' ? 'momo' : 'bank';
+    return accts.find((a) => a.kind === desiredKind)?.id || accts[0]?.id || '';
+  };
+
   const [payAmount, setPayAmount] = useState('');
   const [method, setMethod] = useState<'mobile_money' | 'cash' | 'bank_transfer'>('mobile_money');
-  const [accountId, setAccountId] = useState(moneyAccounts[0]?.id || 'acc-momo');
+  const [accountId, setAccountId] = useState(() =>
+    pickInvoicePayAccountId(moneyAccounts, 'mobile_money')
+  );
   const [reference, setReference] = useState('');
+
+  useEffect(() => {
+    if (moneyAccounts.length === 0) return;
+    if (!accountId || !moneyAccounts.some((m) => m.id === accountId)) {
+      setAccountId(pickInvoicePayAccountId(moneyAccounts, method));
+    }
+  }, [moneyAccounts, accountId, method]);
   const [voidOpen, setVoidOpen] = useState(false);
   const [voiding, setVoiding] = useState(false);
   const [issuingDraft, setIssuingDraft] = useState(false);
@@ -7727,7 +7764,11 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
             />
             <select
               value={method}
-              onChange={(e) => setMethod(e.target.value as typeof method)}
+              onChange={(e) => {
+                const nextMethod = e.target.value as typeof method;
+                setMethod(nextMethod);
+                setAccountId(pickInvoicePayAccountId(moneyAccounts, nextMethod));
+              }}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             >
               <option value="mobile_money">Mobile Money (MoMo)</option>
@@ -7735,7 +7776,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               <option value="bank_transfer">Bank Transfer</option>
             </select>
             <select
-              value={accountId}
+              value={accountId || pickInvoicePayAccountId(moneyAccounts, method)}
               onChange={(e) => setAccountId(e.target.value)}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             >

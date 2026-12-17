@@ -130,6 +130,17 @@ export function BlacklistedCustomerModal({
     );
   }, [liveMatch, selectedInvoiceId]);
 
+  const pickAccountForMethod = (
+    pm: 'cash' | 'mobile_money' | 'bank_transfer' | 'card'
+  ) => {
+    const desiredKind = pm === 'cash' ? 'cash' : pm === 'mobile_money' ? 'momo' : 'bank';
+    return (
+      moneyAccounts.find((a) => a.kind === desiredKind)?.id ||
+      moneyAccounts[0]?.id ||
+      ''
+    );
+  };
+
   useEffect(() => {
     if (!open) {
       setClearedMessage('');
@@ -137,10 +148,10 @@ export function BlacklistedCustomerModal({
       setAdminNote('');
       return;
     }
-    if (moneyAccounts.length > 0 && !accountId) {
-      setAccountId(moneyAccounts[0].id);
+    if (moneyAccounts.length > 0 && (!accountId || !moneyAccounts.some((m) => m.id === accountId))) {
+      setAccountId(pickAccountForMethod(payMethod));
     }
-  }, [open, moneyAccounts, accountId]);
+  }, [open, moneyAccounts, accountId, payMethod]);
 
   useEffect(() => {
     if (activeInv) {
@@ -474,11 +485,15 @@ export function BlacklistedCustomerModal({
                               <span className="text-muted-foreground">Payment Method</span>
                               <select
                                 value={payMethod}
-                                onChange={(e) =>
-                                  setPayMethod(
-                                    e.target.value as 'cash' | 'mobile_money' | 'bank_transfer' | 'card'
-                                  )
-                                }
+                                onChange={(e) => {
+                                  const nextMethod = e.target.value as
+                                    | 'cash'
+                                    | 'mobile_money'
+                                    | 'bank_transfer'
+                                    | 'card';
+                                  setPayMethod(nextMethod);
+                                  setAccountId(pickAccountForMethod(nextMethod));
+                                }}
                                 className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                               >
                                 <option value="mobile_money">Mobile Money</option>
@@ -490,7 +505,7 @@ export function BlacklistedCustomerModal({
                             <label className="space-y-1 text-xs">
                               <span className="text-muted-foreground">Deposit Account</span>
                               <select
-                                value={accountId}
+                                value={accountId || pickAccountForMethod(payMethod)}
                                 onChange={(e) => setAccountId(e.target.value)}
                                 className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                               >
