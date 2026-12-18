@@ -3,9 +3,9 @@ services:
     name: ggap-multi-system
     runtime: node
     plan: free
-    buildCommand: bun install --frozen-lockfile && bun run build
-    startCommand: bun run start
-    healthCheckPath: /api/health
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm run start
+    healthCheckPath: /healthz
     envVars:
       - key: NODE_ENV
         value: production

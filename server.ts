@@ -2,6 +2,7 @@ import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
   appendAudit,
@@ -2286,8 +2287,14 @@ async function sendWhatsappViaCloudApi(
   }
 }
 
+const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
+
 async function startServer() {
-  await hydrateFromSupabase();
+  // Start Supabase hydration immediately without blocking port binding so Render detects PORT fast.
+  // Non-health /api routes await this promise before reading or mutating state.
+  const initialHydrationPromise = hydrateFromSupabase().catch((err) => {
+    console.error('[DB] Initial hydration error:', (err as Error)?.message || err);
+  });
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -2323,7 +2330,12 @@ async function startServer() {
 
   // Self-heal Supabase hydration if a transient failure happened during cold start
   app.use('/api', async (req, _res, next) => {
-    if (isHydrationBlocked() && req.path !== '/health') {
+    if (req.path === '/health' || req.path === '/live') {
+      next();
+      return;
+    }
+    await initialHydrationPromise;
+    if (isHydrationBlocked()) {
       await hydrateFromSupabase();
     }
     next();
@@ -2473,6 +2485,14 @@ async function startServer() {
       theme_color: '#1b5e3a',
       icons,
     });
+  });
+
+  // Lightweight liveness probes for Render so port/deploy checks stay fast even during DB cold starts
+  app.get('/healthz', (_req, res) => {
+    res.status(200).json({ ok: true, server: 'running', time: new Date().toISOString() });
+  });
+  app.get('/api/live', (_req, res) => {
+    res.status(200).json({ ok: true, server: 'running', time: new Date().toISOString() });
   });
 
   // Health check — performs a safe, read-only Supabase connectivity check (no credentials exposed)
@@ -19731,8 +19751,14 @@ async function startServer() {
     res.status(500).json({ error: 'An unexpected server error occurred. Please try again.' });
   });
 
-  // ── Vite Middleware (Dev) or Static Dist (Prod) ─────────────────────────
-  if (process.env.NODE_ENV !== 'production') {
+  // Return JSON 404 for unknown API endpoints instead of falling through to the SPA index.html
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // ── Vite Middleware (Dev) or Static Dist (Prod / Render) ────────────────
+  const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER);
+  if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -19765,52 +19791,94 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const cwdDist = path.resolve(process.cwd(), 'dist');
+    const fileDist = path.resolve(SERVER_DIR, 'dist');
+    const distDir = fs.existsSync(path.join(cwdDist, 'index.html')) ? cwdDist : fileDist;
+    const indexHtmlPath = path.join(distDir, 'index.html');
+    if (!fs.existsSync(indexHtmlPath)) {
+      console.warn(
+        `[SERVER] Production frontend build not found at ${indexHtmlPath}. Run "npm run build" before starting.`
+      );
+    }
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (!fs.existsSync(indexHtmlPath)) {
+        res
+          .status(503)
+          .type('text/plain')
+          .send('Frontend build missing. Run "npm run build" on deploy.');
+        return;
+      }
+      res.sendFile(indexHtmlPath);
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`G'GAP Multi-System running on http://0.0.0.0:${PORT}`);
-    // Restore any previously paired WhatsApp device sessions cleanly in background
-    setTimeout(() => {
-      const bootDb = getDb();
-      void restoreSavedWhatsappSessions(
-        (bootDb.businesses || []).map((b) => b.id),
-        {
-          onConnected: (bizId, info) => {
-            const liveDb = getDb();
-            const liveBiz = liveDb.businesses.find((b) => b.id === bizId);
-            if (!liveBiz) return;
-            if (liveBiz.whatsappSettings) {
-              liveBiz.whatsappSettings.linkedPhone = info.phone;
-              liveBiz.whatsappSettings.linkedName = info.name;
-              liveBiz.whatsappSettings.lastConnectedAt = new Date().toISOString();
-              saveDb(liveDb);
-            }
-          },
-          onLoggedOut: (bizId) => {
-            const liveDb = getDb();
-            const liveBiz = liveDb.businesses.find((b) => b.id === bizId);
-            if (liveBiz?.whatsappSettings) {
-              liveBiz.whatsappSettings.linkedPhone = undefined;
-              liveBiz.whatsappSettings.linkedName = undefined;
-              saveDb(liveDb);
-            }
-          },
-        }
-      );
-    }, 3_000);
-    // Automatic daily debtor SMS reminder scheduler (checks every 60s + 15s after boot)
-    setTimeout(() => {
-      void runAutomaticDailyDebtorSmsScheduler();
-    }, 15_000);
-    setInterval(() => {
-      void runAutomaticDailyDebtorSmsScheduler();
-    }, 60 * 1000);
+  let smsInterval: ReturnType<typeof setInterval> | null = null;
+  let smsBootTimer: ReturnType<typeof setTimeout> | null = null;
+  let waBootTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `G'GAP Multi-System running on http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'development'})`
+    );
+    // Run background jobs only after initial Supabase hydration settles
+    void initialHydrationPromise.then(() => {
+      waBootTimer = setTimeout(() => {
+        const bootDb = getDb();
+        void restoreSavedWhatsappSessions(
+          (bootDb.businesses || []).map((b) => b.id),
+          {
+            onConnected: (bizId, info) => {
+              const liveDb = getDb();
+              const liveBiz = liveDb.businesses.find((b) => b.id === bizId);
+              if (!liveBiz) return;
+              if (liveBiz.whatsappSettings) {
+                liveBiz.whatsappSettings.linkedPhone = info.phone;
+                liveBiz.whatsappSettings.linkedName = info.name;
+                liveBiz.whatsappSettings.lastConnectedAt = new Date().toISOString();
+                saveDb(liveDb);
+              }
+            },
+            onLoggedOut: (bizId) => {
+              const liveDb = getDb();
+              const liveBiz = liveDb.businesses.find((b) => b.id === bizId);
+              if (liveBiz?.whatsappSettings) {
+                liveBiz.whatsappSettings.linkedPhone = undefined;
+                liveBiz.whatsappSettings.linkedName = undefined;
+                saveDb(liveDb);
+              }
+            },
+          }
+        );
+      }, 3_000);
+      smsBootTimer = setTimeout(() => {
+        void runAutomaticDailyDebtorSmsScheduler();
+      }, 15_000);
+      smsInterval = setInterval(() => {
+        void runAutomaticDailyDebtorSmsScheduler();
+      }, 60 * 1000);
+    });
   });
+
+  // Match/exceed Render load balancer idle timeout to avoid intermittent 502s
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[SERVER] Received ${signal}, shutting down gracefully...`);
+    if (waBootTimer) clearTimeout(waBootTimer);
+    if (smsBootTimer) clearTimeout(smsBootTimer);
+    if (smsInterval) clearInterval(smsInterval);
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 let dailyDebtorSmsRunning = false;
