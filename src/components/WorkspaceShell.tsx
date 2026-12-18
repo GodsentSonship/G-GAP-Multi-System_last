@@ -83,8 +83,12 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     canCreateBusiness,
     dark,
     toggleDark,
+    refreshTick,
+    refreshApp,
+    toast,
     signOut,
   } = useApp();
+  const [refreshing, setRefreshing] = useState(false);
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -198,6 +202,19 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       window.removeEventListener('offline', onNet);
     };
   }, []);
+
+  async function handleRefreshApp() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await refreshApp();
+      toast('Application refreshed with latest data.');
+    } catch (err) {
+      toast((err as Error).message || 'Could not refresh application.', 'error');
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   function toggleCollapsed() {
     setCollapsed((c) => {
@@ -377,7 +394,9 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     path === to || (to !== '/businesses' && path.startsWith(`${to}/`));
 
   const pendingInquiries = (workspace?.inquiries || []).filter((i) => i.status === 'new').length;
-  const unpaidInvoices = (workspace?.invoices || []).filter((i) => i.paidAmount < i.total).length;
+  const unpaidInvoices = (workspace?.invoices || []).filter(
+    (i) => i.status !== 'draft' && i.status !== 'written_off' && i.paidAmount < i.total
+  ).length;
   const acceptedQuotations = useMemo(
     () => (workspace?.quotations || []).filter((q) => q.status === 'accepted'),
     [workspace?.quotations]
@@ -1416,6 +1435,18 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
               <span>{outboxCount > 0 ? `Sync (${outboxCount})` : online ? 'Synced' : 'Offline'}</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => void handleRefreshApp()}
+              disabled={refreshing}
+              aria-label="Refresh application"
+              title="Refresh application data and views"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`size-3.5 text-primary ${refreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden md:inline">{refreshing ? 'Refreshing...' : 'Refresh'}</span>
+            </button>
+
             {/* Theme toggle */}
             <button
               type="button"
@@ -1563,7 +1594,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 </button>
               </div>
             )}
-            {children}
+            <div key={refreshTick}>{children}</div>
           </div>
         </main>
       </div>

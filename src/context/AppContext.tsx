@@ -23,6 +23,8 @@ interface AppContextValue {
   canCreateBusiness: boolean;
   dark: boolean;
   toggleDark: () => void;
+  refreshTick: number;
+  refreshApp: () => Promise<void>;
   refreshPublic: () => Promise<void>;
   refreshWorkspace: (opts?: { silent?: boolean }) => Promise<void>;
   setAuthUser: (u: SafeUser | null) => void;
@@ -54,6 +56,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -162,6 +165,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!opts?.silent) setWorkspaceLoading(false);
     }
   }, []);
+
+  const refreshApp = useCallback(async () => {
+    await Promise.all([refreshPublic(), refreshWorkspace({ silent: true })]);
+    setRefreshTick((t) => t + 1);
+  }, [refreshPublic, refreshWorkspace]);
 
   useEffect(() => {
     let active = true;
@@ -307,6 +315,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         canCreateBusiness,
         dark,
         toggleDark: () => setDark((d) => !d),
+        refreshTick,
+        refreshApp,
         refreshPublic,
         refreshWorkspace,
         setAuthUser,

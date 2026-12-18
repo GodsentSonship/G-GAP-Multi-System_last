@@ -109,7 +109,7 @@ export function StatusLabel({
 }) {
   const normalized = status.toLowerCase();
   const isSuccess = ['active', 'paid', 'approved', 'accepted', 'delivered', 'ready', 'received', 'settled', 'hired', 'replied', 'converted', 'present'].includes(normalized);
-  const isDanger = ['suspended', 'inactive', 'overdue', 'declined', 'cancelled', 'absent'].includes(normalized);
+  const isDanger = ['suspended', 'inactive', 'overdue', 'declined', 'cancelled', 'absent', 'written_off'].includes(normalized);
   const Icon = isSuccess ? CheckCircle2 : isDanger ? XCircle : Clock;
   const color = isSuccess
     ? 'text-primary'

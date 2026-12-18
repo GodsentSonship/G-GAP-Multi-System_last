@@ -299,7 +299,7 @@ export function ReportsCentrePage() {
   const cashBalance = round2(accounts.reduce((s, a) => s + Number(a.balance || 0), 0));
   const receivablesTotal = round2(
     allInvoices
-      .filter((i) => !toDate || (i.issueDate || '').slice(0, 10) <= asOfDate)
+      .filter((i) => i.status !== 'draft' && i.status !== 'written_off' && (!toDate || (i.issueDate || '').slice(0, 10) <= asOfDate))
       .reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0)
   );
   const staffLoansReceivable = round2(
@@ -424,7 +424,7 @@ export function ReportsCentrePage() {
   const agingRows = useMemo(() => {
     const refMs = new Date(`${asOfDate}T23:59:59`).getTime();
     return allInvoices
-      .filter((inv) => !toDate || (inv.issueDate || '').slice(0, 10) <= asOfDate)
+      .filter((inv) => inv.status !== 'draft' && inv.status !== 'written_off' && (!toDate || (inv.issueDate || '').slice(0, 10) <= asOfDate))
       .map((inv) => {
         const balance = round2(Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)));
         const dueStr = (inv.dueDate || inv.issueDate || asOfDate).slice(0, 10);
@@ -1407,7 +1407,9 @@ export function MonthlyReportPage() {
       .slice(0, 6);
   }, [curExp, curPr]);
 
-  const unpaidMonth = curInv.filter((i) => i.total - i.paidAmount > 0.01);
+  const unpaidMonth = curInv.filter(
+    (i) => i.status !== 'draft' && i.status !== 'written_off' && i.total - i.paidAmount > 0.01
+  );
 
   function exportPdf() {
     const rows: ReportPdfRow[] = [

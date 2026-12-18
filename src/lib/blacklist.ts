@@ -102,6 +102,7 @@ export function getCustomerUnpaidInvoices(
         inv.businessId === businessId &&
         inv.customerId === customerId &&
         inv.status !== 'draft' &&
+        inv.status !== 'written_off' &&
         Number(inv.total || 0) - Number(inv.paidAmount || 0) > 0.01
     )
     .map((inv) => {

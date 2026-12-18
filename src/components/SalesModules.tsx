@@ -13,6 +13,7 @@ import {
   ExternalLink,
   FilePenLine,
   FileSpreadsheet,
+  FileWarning,
   Link2,
   Mail,
   MessageCircle,
@@ -125,6 +126,16 @@ import type {
 import { BlacklistInlineWarning, BlacklistedCustomerModal } from './BlacklistedCustomerAlert';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
 import { WhatsappLinkSettingsCard } from './WhatsappLinkSettingsCard';
+import {
+  findWrittenOffDebtMatches,
+  getInvoiceCollectibleBalance,
+  getInvoiceWrittenOffAmount,
+} from '../lib/writtenOffDebt';
+import {
+  WriteOffDebtModal,
+  WrittenOffDebtInlineWarning,
+  WrittenOffDebtProceedModal,
+} from './WrittenOffDebtUi';
 
 export function CustomersPage() {
   const { workspace, activeBusiness, isAdmin, refreshWorkspace, toast } = useApp();
@@ -4525,7 +4536,7 @@ export function InvoicesPage() {
     const active = allInvoices.filter((i) => i.status !== 'draft');
     const billed = active.reduce((s, i) => s + Number(i.total || 0), 0);
     const received = active.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
-    const outstanding = active.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0);
+    const outstanding = active.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
     return { billed, received, outstanding };
   }, [allInvoices]);
 
@@ -4606,7 +4617,7 @@ export function InvoicesPage() {
                   i.dueDate,
                   i.total,
                   i.paidAmount,
-                  Math.max(0, i.total - i.paidAmount),
+                  getInvoiceCollectibleBalance(i),
                   i.status,
                 ])
               )
@@ -4683,6 +4694,7 @@ export function InvoicesPage() {
           { value: 'partial', label: 'Partially Paid' },
           { value: 'paid', label: 'Paid' },
           { value: 'overdue', label: 'Overdue' },
+          { value: 'written_off', label: 'Written Off' },
         ]}
         sortValue={sortBy}
         onSortChange={setSortBy}
@@ -4718,7 +4730,7 @@ export function InvoicesPage() {
             </thead>
             <tbody className="divide-y divide-border">
               {invoices.map((inv) => {
-                const bal = Math.max(0, inv.total - inv.paidAmount);
+                const bal = getInvoiceCollectibleBalance(inv);
                 return (
                   <tr
                     key={inv.id}
@@ -4744,7 +4756,7 @@ export function InvoicesPage() {
                         bal > 0 && inv.status !== 'draft' ? 'text-destructive' : 'text-foreground'
                       }`}
                     >
-                      {formatMoney(inv.status === 'draft' ? 0 : bal, currency)}
+                      {formatMoney(bal, currency)}
                     </td>
                     <td className="px-4 py-3">
                       <StatusLabel status={inv.status} />
@@ -4757,7 +4769,7 @@ export function InvoicesPage() {
                       >
                         Open
                       </button>
-                      {isCeo && (
+                      {isCeo && inv.status !== 'written_off' && (
                         <button
                           type="button"
                           onClick={() => navigate(`/sales/invoices/${inv.id}/edit`)}
@@ -4768,7 +4780,7 @@ export function InvoicesPage() {
                           Edit
                         </button>
                       )}
-                      {inv.paidAmount === 0 && (
+                      {inv.paidAmount === 0 && inv.status !== 'written_off' && (
                         <button
                           type="button"
                           onClick={() => setVoidTarget(inv)}
@@ -5342,6 +5354,43 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     [bizId, workspace?.customers, workspace?.invoices, custForm.name, custForm.phone, custForm.email]
   );
 
+  const [writtenOffAcknowledged, setWrittenOffAcknowledged] = useState(false);
+  const [writtenOffConfirmOpen, setWrittenOffConfirmOpen] = useState(false);
+  const [pendingSubmitTarget, setPendingSubmitTarget] = useState<'draft' | 'sent' | 'preserve' | null>(null);
+
+  const liveWrittenOffMatch = useMemo(() => {
+    if (!isInvoice) return null;
+    return findWrittenOffDebtMatches({
+      businessId: bizId,
+      customers: workspace?.customers || [],
+      invoices: workspace?.invoices || [],
+      customerId: customerId === 'walk-in' || customerId === 'new-inline' ? undefined : customerId,
+      phone: customerId === 'new-inline' ? newCustInline.phone : selectedCustomer?.phone,
+    });
+  }, [
+    isInvoice,
+    bizId,
+    workspace?.customers,
+    workspace?.invoices,
+    customerId,
+    newCustInline.phone,
+    selectedCustomer?.phone,
+  ]);
+
+  const quickCustWrittenOffMatch = useMemo(() => {
+    if (!isInvoice) return null;
+    return findWrittenOffDebtMatches({
+      businessId: bizId,
+      customers: workspace?.customers || [],
+      invoices: workspace?.invoices || [],
+      phone: custForm.phone,
+    });
+  }, [isInvoice, bizId, workspace?.customers, workspace?.invoices, custForm.phone]);
+
+  useEffect(() => {
+    setWrittenOffAcknowledged(false);
+  }, [customerId, newCustInline.phone, selectedCustomer?.phone]);
+
   async function saveQuickCustomer(e: React.FormEvent) {
     e.preventDefault();
     if (quickCustBlacklistMatch) {
@@ -5447,7 +5496,10 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     }
   }
 
-  async function submitDocument(targetStatus: 'draft' | 'sent' | 'preserve') {
+  async function submitDocument(
+    targetStatus: 'draft' | 'sent' | 'preserve',
+    opts?: { skipWrittenOffAck?: boolean }
+  ) {
     if (!subject.trim()) {
       toast('Please enter a subject for this document.', 'error');
       return;
@@ -5459,6 +5511,17 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     if (!isEditing || !isInvoice || existingInv?.status === 'draft') {
       if (liveBlacklistMatch) {
         setBlacklistModalMatch(liveBlacklistMatch);
+        return;
+      }
+      if (
+        isInvoice &&
+        liveWrittenOffMatch &&
+        !writtenOffAcknowledged &&
+        !opts?.skipWrittenOffAck &&
+        targetStatus !== 'draft'
+      ) {
+        setPendingSubmitTarget(targetStatus);
+        setWrittenOffConfirmOpen(true);
         return;
       }
     }
@@ -5881,6 +5944,17 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                     match={liveBlacklistMatch}
                     currency={currency}
                     onReview={() => setBlacklistModalMatch(liveBlacklistMatch)}
+                  />
+                </div>
+              )}
+              {liveWrittenOffMatch && (
+                <div className="mt-2">
+                  <WrittenOffDebtInlineWarning
+                    summary={liveWrittenOffMatch}
+                    currency={currency}
+                    acknowledged={writtenOffAcknowledged}
+                    onToggleAcknowledge={setWrittenOffAcknowledged}
+                    onOpenInvoice={(invId) => navigate(`/sales/invoices/${invId}`)}
                   />
                 </div>
               )}
@@ -6959,6 +7033,13 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                 onReview={() => setBlacklistModalMatch(quickCustBlacklistMatch)}
               />
             )}
+            {quickCustWrittenOffMatch && (
+              <WrittenOffDebtInlineWarning
+                summary={quickCustWrittenOffMatch}
+                currency={currency}
+                compact
+              />
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -7226,6 +7307,23 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
         initialMatch={blacklistModalMatch}
         onClose={() => setBlacklistModalMatch(null)}
       />
+      <WrittenOffDebtProceedModal
+        open={writtenOffConfirmOpen}
+        summary={liveWrittenOffMatch}
+        currency={currency}
+        busy={submitting}
+        onCancel={() => {
+          setWrittenOffConfirmOpen(false);
+          setPendingSubmitTarget(null);
+        }}
+        onConfirm={() => {
+          const target = pendingSubmitTarget || 'sent';
+          setWrittenOffAcknowledged(true);
+          setWrittenOffConfirmOpen(false);
+          setPendingSubmitTarget(null);
+          void submitDocument(target, { skipWrittenOffAck: true });
+        }}
+      />
     </div>
   );
 }
@@ -7277,6 +7375,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   }, [moneyAccounts, accountId, method]);
   const [voidOpen, setVoidOpen] = useState(false);
   const [voiding, setVoiding] = useState(false);
+  const [writeOffOpen, setWriteOffOpen] = useState(false);
   const [issuingDraft, setIssuingDraft] = useState(false);
   const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
   const [lastPaymentLinks, setLastPaymentLinks] = useState<{
@@ -7296,7 +7395,12 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   }
 
   const currency = activeBusiness?.currency || 'GHS';
-  const balance = Math.max(0, inv.total - inv.paidAmount);
+  const balance = getInvoiceCollectibleBalance(inv);
+  const canWriteOff =
+    ['ceo', 'business_manager', 'accountant'].includes(user?.role || '') &&
+    inv.status !== 'draft' &&
+    inv.status !== 'written_off' &&
+    balance > 0.01;
   const cust = workspace?.customers.find((c) => c.id === inv.customerId);
   const qrToken = inv.qrToken || inv.invoiceNumber;
   const reviewToken = inv.reviewToken || inv.invoiceNumber;
@@ -7309,6 +7413,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
       other.businessId === inv.businessId &&
       other.customerId === inv.customerId &&
       other.status !== 'draft' &&
+      other.status !== 'written_off' &&
       other.total - other.paidAmount > 0.01
   );
   const previousDebtTotal =
@@ -7444,7 +7549,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               Official Receipt
             </button>
           )}
-          {isCeo && (
+          {isCeo && inv.status !== 'written_off' && (
             <button
               type="button"
               onClick={() => navigate(`/sales/invoices/${inv.id}/edit`)}
@@ -7462,7 +7567,17 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
             <Printer className="size-3.5" />
             Print invoice
           </button>
-          {inv.paidAmount === 0 && (
+          {canWriteOff && (
+            <button
+              type="button"
+              onClick={() => setWriteOffOpen(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+            >
+              <FileWarning className="size-3.5" />
+              Write Off Debt
+            </button>
+          )}
+          {inv.paidAmount === 0 && inv.status !== 'written_off' && (
             <button
               type="button"
               onClick={() => setVoidOpen(true)}
@@ -7475,7 +7590,32 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
         </div>
       </div>
 
-      {inv.status !== 'draft' && (
+      {inv.status === 'written_off' && (
+        <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-xs space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-destructive text-sm">
+              <FileWarning className="size-4" />
+              Debt Written Off ({formatMoney(getInvoiceWrittenOffAmount(inv), currency)})
+            </span>
+            {inv.writtenOffAt && (
+              <span className="text-muted-foreground">
+                Written off on {formatDateTime(inv.writtenOffAt)}
+                {inv.writtenOffBy ? ` by ${inv.writtenOffBy}` : ''}
+              </span>
+            )}
+          </div>
+          {inv.writeOffReason && (
+            <p className="text-foreground">
+              <span className="font-medium">Reason:</span> {inv.writeOffReason}
+            </p>
+          )}
+          <p className="text-muted-foreground">
+            New invoices created for this customer or telephone number ({inv.writtenOffCustomerPhone || cust?.phone || 'recorded'}) will display an automatic written-off debt reminder.
+          </p>
+        </div>
+      )}
+
+      {inv.status !== 'draft' && inv.status !== 'written_off' && (
         <div className="no-print rounded-xl border border-border bg-card p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="space-y-1">
             <div className="font-semibold text-foreground">Shareable QR Payment &amp; Post-Payment Feedback Links</div>
@@ -7509,6 +7649,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
                     .sendBusinessSms(activeBusiness.id, {
                       phone: cust.phone,
                       kind: 'invoice',
+                      invoiceId: inv.id,
                       message: invoiceReminderMessage,
                     })
                     .then((res) => toast(res.detail))
@@ -7679,9 +7820,15 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               <span>Paid</span>
               <span>{formatMoney(inv.paidAmount, currency)}</span>
             </div>
+            {inv.status === 'written_off' && (
+              <div className="flex justify-between text-destructive">
+                <span>Written Off</span>
+                <span>- {formatMoney(getInvoiceWrittenOffAmount(inv), currency)}</span>
+              </div>
+            )}
             <div className="flex justify-between border-t border-border pt-2 text-base font-semibold">
               <span>Balance due</span>
-              <span>{formatMoney(inv.status === 'draft' ? 0 : balance, currency)}</span>
+              <span>{formatMoney(balance, currency)}</span>
             </div>
           </div>
         </div>
@@ -7815,6 +7962,13 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
         open={Boolean(blacklistModalMatch)}
         initialMatch={blacklistModalMatch}
         onClose={() => setBlacklistModalMatch(null)}
+      />
+      <WriteOffDebtModal
+        open={writeOffOpen}
+        invoices={[inv]}
+        customerName={inv.customerName}
+        currency={currency}
+        onClose={() => setWriteOffOpen(false)}
       />
     </div>
   );
@@ -8201,6 +8355,7 @@ export function DebtorsPage() {
   const { workspace, user, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const isCeo = user?.role === 'ceo';
   const canBulkSms = isCeo || user?.role === 'business_manager';
+  const canWriteOff = ['ceo', 'business_manager', 'accountant'].includes(user?.role || '');
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [sendingBulk, setSendingBulk] = useState(false);
   const [savingAutoSms, setSavingAutoSms] = useState(false);
@@ -8208,6 +8363,11 @@ export function DebtorsPage() {
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
   const [bucket, setBucket] = useState<'all' | 'current' | '31_60' | '61_90' | '90_plus'>('all');
+  const [viewTab, setViewTab] = useState<'active' | 'written_off'>('active');
+  const [writeOffTarget, setWriteOffTarget] = useState<{
+    customerName: string;
+    invoices: Invoice[];
+  } | null>(null);
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const bizCustomers = useMemo(
@@ -8283,7 +8443,13 @@ export function DebtorsPage() {
   const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
   const allUnpaid = useMemo(() => {
     return (workspace?.invoices || [])
-      .filter((i) => i.businessId === bizId && i.status !== 'draft' && i.total - i.paidAmount > 0.01)
+      .filter(
+        (i) =>
+          i.businessId === bizId &&
+          i.status !== 'draft' &&
+          i.status !== 'written_off' &&
+          i.total - i.paidAmount > 0.01
+      )
       .map((inv) => {
         const dueAmt = Math.round((inv.total - inv.paidAmount) * 100) / 100;
         const dueMs = new Date(`${inv.dueDate}T00:00:00`).getTime();
@@ -8293,6 +8459,27 @@ export function DebtorsPage() {
         return { inv, dueAmt, daysPastDue, ageBucket };
       });
   }, [workspace?.invoices, bizId, todayMs]);
+
+  const writtenOffInvoices = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (workspace?.invoices || [])
+      .filter((i) => i.businessId === bizId && i.status === 'written_off')
+      .filter((i) => {
+        if (!q) return true;
+        const cPhone =
+          i.writtenOffCustomerPhone ||
+          bizCustomers.find((c) => c.id === i.customerId)?.phone ||
+          '';
+        return `${i.invoiceNumber} ${i.customerName} ${cPhone} ${i.writeOffReason || ''}`
+          .toLowerCase()
+          .includes(q);
+      })
+      .sort((a, b) =>
+        String(b.writtenOffAt || b.issueDate || '').localeCompare(
+          String(a.writtenOffAt || a.issueDate || '')
+        )
+      );
+  }, [workspace?.invoices, bizId, bizCustomers, search]);
 
   const totals = useMemo(() => {
     const sum = (k?: string) =>
@@ -8398,6 +8585,11 @@ export function DebtorsPage() {
 
   async function sendGroupSmsReminder(group: (typeof groupedDebtors)[number], phone: string) {
     if (!activeBusiness) return;
+    const activeRows = group.rows.filter((r) => r.inv.status !== 'written_off');
+    if (activeRows.length === 0) {
+      toast('Cannot send SMS to a written-off invoice.', 'error');
+      return;
+    }
     setSendingId(group.key);
     try {
       const msg = buildConsolidatedReminderMsg(group);
@@ -8405,6 +8597,7 @@ export function DebtorsPage() {
         phone,
         message: msg,
         kind: 'debtor_reminder',
+        invoiceIds: activeRows.map((r) => r.inv.id),
       });
       toast(res.detail);
     } catch (err) {
@@ -8915,44 +9108,126 @@ export function DebtorsPage() {
         </div>
       </div>
 
-      {/* Aging Filter Tabs + Search */}
+      {/* View Switcher + Aging Filter Tabs + Search */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              ['all', 'All'],
-              ['current', '0–30d'],
-              ['31_60', '31–60d'],
-              ['61_90', '61–90d'],
-              ['90_plus', '90+d'],
-            ] as const
-          ).map(([k, label]) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
             <button
-              key={k}
               type="button"
-              onClick={() => setBucket(k)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                bucket === k
+              onClick={() => setViewTab('active')}
+              className={`rounded-md px-3 py-1 text-xs font-medium cursor-pointer ${
+                viewTab === 'active'
                   ? 'bg-primary text-primary-foreground'
-                  : 'border border-border bg-card text-foreground hover:bg-secondary'
+                  : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              {label}
+              Active Debtors ({groupedDebtors.length})
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setViewTab('written_off')}
+              className={`rounded-md px-3 py-1 text-xs font-medium cursor-pointer ${
+                viewTab === 'written_off'
+                  ? 'bg-destructive text-destructive-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Written-Off Debts ({writtenOffInvoices.length})
+            </button>
+          </div>
+          {viewTab === 'active' && (
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['all', 'All'],
+                  ['current', '0–30d'],
+                  ['31_60', '31–60d'],
+                  ['61_90', '61–90d'],
+                  ['90_plus', '90+d'],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setBucket(k)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                    bucket === k
+                      ? 'bg-primary text-primary-foreground'
+                      : 'border border-border bg-card text-foreground hover:bg-secondary'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <div className="relative w-full sm:min-w-[220px] flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search invoice or customer..."
+            placeholder={viewTab === 'written_off' ? 'Search customer, phone, invoice...' : 'Search invoice or customer...'}
             className="h-9 w-full rounded-md border border-input bg-card pl-9 pr-3 text-xs"
           />
         </div>
       </div>
 
-      {groupedDebtors.length === 0 ? (
+      {viewTab === 'written_off' ? (
+        writtenOffInvoices.length === 0 ? (
+          <EmptyState
+            icon={CheckCircle2}
+            title="No written-off debts"
+            description="When a bad debt is written off, it is recorded here and triggers a reminder if you create a future invoice for the same customer or phone number."
+          />
+        ) : (
+          <div className="rounded-xl border border-border bg-card overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border bg-muted/40 text-left text-xs uppercase tracking-wider text-muted-foreground">
+                  <th className="px-4 py-3">Invoice</th>
+                  <th className="px-4 py-3">Customer &amp; Phone</th>
+                  <th className="px-4 py-3">Written Off</th>
+                  <th className="px-4 py-3">Reason</th>
+                  <th className="px-4 py-3 text-right">Written-Off Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {writtenOffInvoices.map((inv) => {
+                  const cust = bizCustomers.find((c) => c.id === inv.customerId);
+                  const phone = inv.writtenOffCustomerPhone || cust?.phone || '';
+                  const amt = getInvoiceWrittenOffAmount(inv);
+                  return (
+                    <tr
+                      key={inv.id}
+                      onClick={() => navigate(`/sales/invoices/${inv.id}`)}
+                      className="hover:bg-muted/20 cursor-pointer"
+                    >
+                      <td className="px-4 py-3 font-mono text-xs font-semibold text-primary whitespace-nowrap">
+                        {inv.invoiceNumber}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium">{inv.customerName}</div>
+                        {phone && <div className="text-[11px] font-mono text-muted-foreground">{phone}</div>}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
+                        <div>{inv.writtenOffAt ? formatDate(inv.writtenOffAt) : formatDate(inv.dueDate)}</div>
+                        {inv.writtenOffBy && <div className="text-[11px]">by {inv.writtenOffBy}</div>}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-muted-foreground max-w-xs">
+                        {inv.writeOffReason || 'Uncollectible debt written off'}
+                      </td>
+                      <td className="px-4 py-3 text-right font-semibold tabular-nums text-destructive whitespace-nowrap">
+                        {formatMoney(amt, currency)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : groupedDebtors.length === 0 ? (
         <EmptyState
           icon={CheckCircle2}
           title="No unpaid invoices in this bracket"
@@ -9131,6 +9406,20 @@ export function DebtorsPage() {
                         >
                           Collect
                         </button>
+                        {canWriteOff && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setWriteOffTarget({
+                                customerName: group.customerName,
+                                invoices: group.rows.map((r) => r.inv),
+                              })
+                            }
+                            className="rounded-md border border-destructive/40 px-2.5 py-1 font-medium text-destructive hover:bg-destructive/10 cursor-pointer"
+                          >
+                            Write Off
+                          </button>
+                        )}
                       </td>
                     </tr>
                     {isMulti && isExpanded && (
@@ -9176,6 +9465,20 @@ export function DebtorsPage() {
                                     >
                                       Pay / View
                                     </button>
+                                    {canWriteOff && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setWriteOffTarget({
+                                            customerName: group.customerName,
+                                            invoices: [r.inv],
+                                          })
+                                        }
+                                        className="rounded border border-destructive/40 px-2 py-0.5 text-[11px] font-medium text-destructive hover:bg-destructive/10 cursor-pointer"
+                                      >
+                                        Write Off
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
                               );
@@ -9682,6 +9985,13 @@ export function DebtorsPage() {
           </div>
         </div>
       )}
+      <WriteOffDebtModal
+        open={Boolean(writeOffTarget)}
+        invoices={writeOffTarget?.invoices || []}
+        customerName={writeOffTarget?.customerName || ''}
+        currency={currency}
+        onClose={() => setWriteOffTarget(null)}
+      />
     </div>
   );
 }
@@ -9709,7 +10019,7 @@ export function StatementsPage() {
   const custPayments = (workspace?.payments || []).filter((p) => p.customerId === selectedId);
 
   const ledgerRows = useMemo(() => {
-    const raw: { date: string; ref: string; kind: 'Invoice' | 'Payment'; debit: number; credit: number; note: string }[] = [
+    const raw: { date: string; ref: string; kind: 'Invoice' | 'Payment' | 'Write-Off'; debit: number; credit: number; note: string }[] = [
       ...custInvoices.map((inv) => ({
         date: inv.issueDate,
         ref: inv.invoiceNumber,
@@ -9726,6 +10036,16 @@ export function StatementsPage() {
         credit: pay.amount,
         note: `${pay.method.replace('_', ' ')} (${pay.invoiceNumber})`,
       })),
+      ...custInvoices
+        .filter((inv) => inv.status === 'written_off' && getInvoiceWrittenOffAmount(inv) > 0)
+        .map((inv) => ({
+          date: (inv.writtenOffAt || inv.issueDate).slice(0, 10),
+          ref: `WO-${inv.invoiceNumber}`,
+          kind: 'Write-Off' as const,
+          debit: 0,
+          credit: getInvoiceWrittenOffAmount(inv),
+          note: `Debt written off (${inv.writeOffReason || 'Uncollectible'})`,
+        })),
     ].sort((a, b) => a.date.localeCompare(b.date));
 
     let running = 0;
@@ -9737,7 +10057,10 @@ export function StatementsPage() {
 
   const totalBilled = custInvoices.reduce((s, i) => s + i.total, 0);
   const totalPaid = custPayments.reduce((s, p) => s + p.amount, 0);
-  const closingBalance = Math.round((totalBilled - totalPaid) * 100) / 100;
+  const totalWrittenOff = custInvoices
+    .filter((i) => i.status === 'written_off')
+    .reduce((s, i) => s + getInvoiceWrittenOffAmount(i), 0);
+  const closingBalance = Math.round((totalBilled - totalPaid - totalWrittenOff) * 100) / 100;
 
   function handleDownloadPdf() {
     if (!cust) return;

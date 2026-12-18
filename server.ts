@@ -3439,6 +3439,7 @@ async function startServer() {
       suppressSms?: boolean;
     }
   ) {
+    const wasWrittenOff = inv.status === 'written_off';
     const biz = db.businesses.find((b) => b.id === inv.businessId);
     const baseUrl = getPaymentBaseUrl(biz, opts.req);
     const revToken = ensureInvoiceReviewToken(inv);
@@ -3502,6 +3503,7 @@ async function startServer() {
     const reviewUrl = `${baseUrl}/review/${revToken}`;
     const smsReady = Boolean(
       !opts.suppressSms &&
+        !wasWrittenOff &&
         biz?.smsSettings?.enabled &&
         biz.smsSettings.sendPaymentReceiptAlert !== false &&
         biz.smsSettings.apiKey &&
@@ -3560,10 +3562,13 @@ async function startServer() {
     db: DatabaseState,
     inv: Invoice
   ) {
-    const invBalance = Math.max(
-      0,
-      Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100
-    );
+    const invBalance =
+      inv.status === 'draft' || inv.status === 'written_off'
+        ? 0
+        : Math.max(
+            0,
+            Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100
+          );
     const cust =
       inv.customerId && inv.customerId !== 'walk-in'
         ? db.customers.find((c) => c.id === inv.customerId && c.businessId === inv.businessId)
@@ -3571,7 +3576,7 @@ async function startServer() {
     const matchingUnpaid = (db.invoices || [])
       .filter((other) => {
         if (other.businessId !== inv.businessId) return false;
-        if (other.status === 'draft') return false;
+        if (other.status === 'draft' || other.status === 'written_off') return false;
         const rem = Math.round((Number(other.total || 0) - Number(other.paidAmount || 0)) * 100) / 100;
         if (rem <= 0.01) return false;
         if (cust) return other.customerId === cust.id;
@@ -4191,7 +4196,7 @@ async function startServer() {
         invoice: inv,
         business: biz ? sanitizeBusinessForPublic(biz) : undefined,
         customerPhone: cust?.phone || '',
-        payable: inv.total - inv.paidAmount > 0,
+        payable: inv.status !== 'draft' && inv.status !== 'written_off' && inv.total - inv.paidAmount > 0,
         acceptPaymentLinks: biz?.paymentSettings?.acceptPaymentLinks !== false,
         paystackReady: isPaystackReady(biz),
       });
@@ -4210,7 +4215,7 @@ async function startServer() {
     const lookup = String(req.query.invoiceNumber || req.query.lookup || '').trim().toLowerCase();
     const matchedOpen = lookup
       ? db.invoices
-          .filter((i) => i.businessId === counterBiz.id && i.status !== 'draft')
+          .filter((i) => i.businessId === counterBiz.id && i.status !== 'draft' && i.status !== 'written_off')
           .filter((i) => {
             const cust = db.customers.find((c) => c.id === i.customerId);
             return (
@@ -6745,15 +6750,89 @@ async function startServer() {
     }
     const phone = String(req.body?.phone || '').trim();
     const message = String(req.body?.message || '').trim();
+    const kind = String(req.body?.kind || 'customer').trim();
     if (!phone || !message) {
       res.status(400).json({ error: 'Recipient phone and SMS message are required.' });
       return;
     }
+
+    const rawInvoiceIds: string[] = [];
+    if (typeof req.body?.invoiceId === 'string' && req.body.invoiceId.trim()) {
+      rawInvoiceIds.push(req.body.invoiceId.trim());
+    }
+    if (Array.isArray(req.body?.invoiceIds)) {
+      for (const idItem of req.body.invoiceIds) {
+        if (typeof idItem === 'string' && idItem.trim()) {
+          rawInvoiceIds.push(idItem.trim());
+        }
+      }
+    }
+
+    if (rawInvoiceIds.length > 0) {
+      const targetInvoices = rawInvoiceIds
+        .map((invId) => db.invoices.find((i) => i.id === invId && i.businessId === bizId))
+        .filter((i): i is NonNullable<typeof i> => Boolean(i));
+      if (targetInvoices.some((i) => i.status === 'written_off')) {
+        res.status(400).json({
+          error: 'Cannot send SMS to a written-off invoice.',
+        });
+        return;
+      }
+    }
+
+    if (kind === 'invoice' || kind === 'debtor_reminder') {
+      const msgLower = message.toLowerCase();
+      const mentionedWrittenOff = (db.invoices || []).some((inv) => {
+        if (inv.businessId !== bizId || inv.status !== 'written_off') return false;
+        const num = String(inv.invoiceNumber || '').trim().toLowerCase();
+        return Boolean(num && msgLower.includes(num));
+      });
+      if (mentionedWrittenOff) {
+        res.status(400).json({
+          error: 'Cannot send SMS to a written-off invoice.',
+        });
+        return;
+      }
+
+      if (kind === 'debtor_reminder' && rawInvoiceIds.length === 0) {
+        const normTargetPhone = normalizeSmsPhoneKey(phone);
+        if (normTargetPhone) {
+          const matchingCustomers = (db.customers || []).filter(
+            (c) =>
+              c.businessId === bizId &&
+              normalizeSmsPhoneKey(String(c.phone || '')) === normTargetPhone
+          );
+          const matchingCustomerIds = new Set(matchingCustomers.map((c) => c.id));
+          const hasActiveUnpaid = (db.invoices || []).some(
+            (inv) =>
+              inv.businessId === bizId &&
+              matchingCustomerIds.has(inv.customerId) &&
+              inv.status !== 'draft' &&
+              inv.status !== 'written_off' &&
+              Number(inv.total || 0) - Number(inv.paidAmount || 0) > 0.01
+          );
+          const hasWrittenOff = (db.invoices || []).some(
+            (inv) =>
+              inv.businessId === bizId &&
+              inv.status === 'written_off' &&
+              (matchingCustomerIds.has(inv.customerId) ||
+                normalizeSmsPhoneKey(String(inv.writtenOffCustomerPhone || '')) === normTargetPhone)
+          );
+          if (hasWrittenOff && !hasActiveUnpaid) {
+            res.status(400).json({
+              error: 'Cannot send SMS reminder for written-off invoices.',
+            });
+            return;
+          }
+        }
+      }
+    }
+
     const result = await sendSmsViaGateway(biz, phone, message);
     appendAudit(
       db,
       req.authUser!,
-      `sent ${String(req.body?.kind || 'customer')} SMS`,
+      `sent ${kind} SMS`,
       result.recipient,
       result.ok ? 'Queued at SMS gateway' : result.detail
     );
@@ -8927,7 +9006,16 @@ async function startServer() {
     }
     const cust = db.customers[idx];
     if (!assertBusinessAccess(db, req.authUser!, cust.businessId, res)) return;
-    if (cust.balance > 0 || db.invoices.some((i) => i.customerId === cust.id && i.paidAmount < i.total)) {
+    if (
+      cust.balance > 0 ||
+      db.invoices.some(
+        (i) =>
+          i.customerId === cust.id &&
+          i.status !== 'draft' &&
+          i.status !== 'written_off' &&
+          i.paidAmount < i.total
+      )
+    ) {
       res.status(409).json({ error: 'Cannot delete a customer with an unpaid invoice balance.' });
       return;
     }
@@ -10675,6 +10763,7 @@ async function startServer() {
 
     if (
       !isDraft &&
+      (inv.status as string) !== 'written_off' &&
       biz?.smsSettings?.enabled &&
       biz.smsSettings.sendInvoiceAlert &&
       biz.smsSettings.apiKey &&
@@ -10687,6 +10776,7 @@ async function startServer() {
           other.businessId === inv.businessId &&
           other.customerId === inv.customerId &&
           other.status !== 'draft' &&
+          other.status !== 'written_off' &&
           Number(other.total || 0) - Number(other.paidAmount || 0) > 0.01
       );
       const prevDebt =
@@ -10827,6 +10917,10 @@ async function startServer() {
     }
 
     // Full CEO edit path with accounting reconciliation
+    if (inv.status === 'written_off') {
+      res.status(409).json({ error: 'Cannot edit an invoice whose debt has already been written off.' });
+      return;
+    }
     const biz = db.businesses.find((bz) => bz.id === inv.businessId);
     const wasDraft = inv.status === 'draft';
     const paidAmt = Math.round(Number(inv.paidAmount || 0) * 100) / 100;
@@ -11094,6 +11188,99 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/workspace/invoices/:id/write-off', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const inv = db.invoices.find((i) => i.id === req.params.id) as any;
+    if (!inv) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, inv.businessId, res)) return;
+    if (!['ceo', 'business_manager', 'accountant'].includes(req.authUser!.role)) {
+      res.status(403).json({ error: 'Only CEO, Business Manager, or Accountant can write off customer debts.' });
+      return;
+    }
+    if (inv.status === 'draft') {
+      res.status(400).json({ error: 'Draft invoices have no receivable balance to write off. Void the draft instead.' });
+      return;
+    }
+    if (inv.status === 'written_off') {
+      res.status(409).json({ error: 'This invoice debt has already been written off.' });
+      return;
+    }
+    const remaining = Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100;
+    if (remaining <= 0.01) {
+      res.status(400).json({ error: 'This invoice is already settled and has no unpaid balance to write off.' });
+      return;
+    }
+
+    const reason = String(req.body?.reason || '').trim() || 'Uncollectible debt written off';
+    const cust = db.customers.find((c) => c.id === inv.customerId);
+    const nowIso = new Date().toISOString();
+
+    inv.writtenOffAmount = remaining;
+    inv.writtenOffAt = nowIso;
+    inv.writtenOffBy = req.authUser!.fullName;
+    inv.writeOffReason = reason;
+    inv.writtenOffCustomerPhone = String(cust?.phone || '').trim() || inv.writtenOffCustomerPhone || undefined;
+    inv.status = 'written_off';
+    inv.updatedAt = nowIso;
+    inv.updatedBy = req.authUser!.fullName;
+
+    if (cust) {
+      cust.balance = Math.max(0, Math.round((cust.balance - remaining) * 100) / 100);
+    }
+
+    const arAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1100');
+    if (arAcc) {
+      arAcc.balance = Math.max(0, Math.round((arAcc.balance - remaining) * 100) / 100);
+    }
+
+    let badDebtAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '6900');
+    if (!badDebtAcc) {
+      badDebtAcc = {
+        id: `la-${Date.now()}-6900`,
+        businessId: inv.businessId,
+        code: '6900',
+        name: 'Bad debt expense',
+        type: 'expense',
+        balance: 0,
+        description: 'Customer invoice balances formally written off as uncollectible.',
+      };
+      db.ledgerAccounts.push(badDebtAcc);
+    }
+    badDebtAcc.balance = Math.round((badDebtAcc.balance + remaining) * 100) / 100;
+
+    db.journalEntries.unshift({
+      id: `je-wo-${inv.id}-${Date.now()}`,
+      businessId: inv.businessId,
+      entryNo: `JV-2026-${String(db.journalEntries.length + 1).padStart(4, '0')}`,
+      entryDate: nowIso.slice(0, 10),
+      debitAccount: `${badDebtAcc.code} ${badDebtAcc.name}`,
+      creditAccount: arAcc ? `${arAcc.code} ${arAcc.name}` : '1100 Accounts receivable (debtors)',
+      amount: remaining,
+      memo: `Debt write-off: ${inv.invoiceNumber} (${inv.customerName}) — ${reason}`,
+      sourceType: 'manual',
+      sourceId: inv.id,
+      recordedBy: req.authUser!.fullName,
+      createdAt: nowIso,
+    });
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'wrote off debt',
+      inv.invoiceNumber,
+      `${inv.customerName} — GHS ${remaining.toFixed(2)} (${reason})`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, inv.businessId, 'workspace:updated', {
+      reason: 'invoice_written_off',
+      invoiceId: inv.id,
+    });
+    res.json({ invoice: inv, writtenOffAmount: remaining });
+  });
+
   app.post('/api/workspace/invoice-requests/:id/convert', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     const ir = db.invoiceRequests.find((r) => r.id === req.params.id);
@@ -11177,6 +11364,10 @@ async function startServer() {
       return;
     }
     if (!assertBusinessAccess(db, req.authUser!, inv.businessId, res)) return;
+    if (inv.status === 'written_off') {
+      res.status(409).json({ error: 'This invoice debt has been written off and cannot accept new payments.' });
+      return;
+    }
     const remaining = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
     if (remaining <= 0) {
       res.status(400).json({ error: 'This invoice is already paid in full.' });
@@ -11262,7 +11453,8 @@ async function startServer() {
     const receiptDownloadUrl = `${baseUrl}/receipt/${payment.id}?download=1`;
     const reviewUrl = `${baseUrl}/review/${revToken}`;
     const smsSent = Boolean(
-      bizForSms?.smsSettings?.enabled &&
+      (inv.status as string) !== 'written_off' &&
+        bizForSms?.smsSettings?.enabled &&
         bizForSms.smsSettings.sendPaymentReceiptAlert !== false &&
         bizForSms.smsSettings.apiKey &&
         cust?.phone
@@ -18361,6 +18553,7 @@ async function startServer() {
       { code: '6400', name: 'Transport & delivery', type: 'expense', description: 'Dispatch riders, courier charges, and material haulage costs.' },
       { code: '6500', name: 'Administrative overheads', type: 'expense', description: 'Stationery, software, phone airtime, SMS credits, and bank fees.' },
       { code: '6600', name: 'Asset depreciation expense', type: 'expense', description: 'Periodic depreciation allocated for fixed assets over their useful life.' },
+      { code: '6900', name: 'Bad debt expense', type: 'expense', description: 'Customer invoice balances formally written off as uncollectible.' },
     ];
     const existingCodes = new Set(db.ledgerAccounts.filter((a) => a.businessId === businessId).map((a) => a.code));
     let addedCount = 0;
@@ -18612,7 +18805,7 @@ async function startServer() {
     }
 
     // 5. Overdue customer invoices
-    const overdueInv = bizInvoices.filter((i) => i.status !== 'draft' && i.status !== 'paid' && i.total - i.paidAmount > 0 && i.dueDate < todayStr);
+    const overdueInv = bizInvoices.filter((i) => i.status !== 'draft' && i.status !== 'paid' && i.status !== 'written_off' && i.total - i.paidAmount > 0 && i.dueDate < todayStr);
     if (overdueInv.length > 0) {
       const overdueAmt = overdueInv.reduce((s, i) => s + (i.total - i.paidAmount), 0);
       findings.push({
@@ -19648,6 +19841,7 @@ async function dispatchDailyDebtorSmsForBusiness(
     (inv) =>
       inv.businessId === biz.id &&
       inv.status !== 'draft' &&
+      inv.status !== 'written_off' &&
       Number(inv.total || 0) - Number(inv.paidAmount || 0) > 0.01
   );
 

@@ -129,7 +129,7 @@ export function buildCustomerActivityMap(params: {
   };
 
   for (const inv of invoices) {
-    if (inv.status === 'draft' || inv.isOpeningBalance) continue;
+    if (inv.status === 'draft' || inv.status === 'written_off' || inv.isOpeningBalance) continue;
     recordDate(inv.businessId, inv.customerId, inv.customerName, inv.issueDate || inv.createdAt);
   }
 
@@ -210,7 +210,7 @@ export function collectBulkSmsDebtors(params: {
 
   for (const inv of invoices) {
     if (!allowedBizIds.has(inv.businessId)) continue;
-    if (inv.status === 'draft') continue;
+    if (inv.status === 'draft' || inv.status === 'written_off') continue;
     const due = Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100;
     if (due <= 0.01) continue;
     const normName = String(inv.customerName || '').trim().toLowerCase();

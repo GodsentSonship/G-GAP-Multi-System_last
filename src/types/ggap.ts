@@ -402,7 +402,12 @@ export interface Invoice {
   vatAmount?: number;
   total: number;
   paidAmount: number;
-  status: 'draft' | 'sent' | 'partial' | 'paid' | 'overdue';
+  status: 'draft' | 'sent' | 'partial' | 'paid' | 'overdue' | 'written_off';
+  writtenOffAmount?: number;
+  writtenOffAt?: string;
+  writtenOffBy?: string;
+  writeOffReason?: string;
+  writtenOffCustomerPhone?: string;
   qrToken?: string;
   reviewToken?: string;
   lastDebtorSmsDate?: string;

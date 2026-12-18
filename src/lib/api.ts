@@ -573,7 +573,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  sendBusinessSms: (id: string, body: { phone: string; message: string; kind?: string }) =>
+  sendBusinessSms: (
+    id: string,
+    body: { phone: string; message: string; kind?: string; invoiceId?: string; invoiceIds?: string[] }
+  ) =>
     request<{
       ok: boolean;
       provider: string;
@@ -1011,6 +1014,14 @@ export const api = {
     request<{ ok: boolean }>(`/api/workspace/invoices/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  writeOffInvoice: (id: string, body?: { reason?: string }) =>
+    request<{ invoice: Invoice; writtenOffAmount: number }>(
+      `/api/workspace/invoices/${encodeURIComponent(id)}/write-off`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body || {}),
+      }
+    ),
   importDebtor: (body: {
     businessId: string;
     customerId?: string;

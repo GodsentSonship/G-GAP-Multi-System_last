@@ -3761,7 +3761,9 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
   }, [data?.invoice?.id, fromQrToken]);
 
   const balance = data
-    ? Math.max(0, Math.round((Number(data.invoice.total || 0) - Number(data.invoice.paidAmount || 0)) * 100) / 100)
+    ? data.invoice.status === 'draft' || data.invoice.status === 'written_off'
+      ? 0
+      : Math.max(0, Math.round((Number(data.invoice.total || 0) - Number(data.invoice.paidAmount || 0)) * 100) / 100)
     : 0;
   const unpaidList = data?.unpaidInvoices || [];
   const totalCustomerDebt = data

@@ -50,7 +50,10 @@ export function LiquidityPage() {
   }, [bizAccounts]);
 
   const receivables = bizInvoices.reduce(
-    (s, inv) => s + Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)),
+    (s, inv) =>
+      inv.status === 'draft' || inv.status === 'written_off'
+        ? s
+        : s + Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)),
     0
   );
   const loanLiabilities = bizLoans.reduce((s, l) => s + Number(l.balanceRemaining || 0), 0);
