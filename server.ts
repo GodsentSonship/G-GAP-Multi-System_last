@@ -12616,7 +12616,7 @@ async function startServer() {
         momo_to_bank: 'MoMo deposited to bank',
         momo_withdrawal: 'MoMo withdrawal to shop cash',
         cash_to_momo: 'Cash deposited to MoMo',
-        susu: 'Daily susu contribution',
+        susu: 'Weekly susu contribution',
       };
       const description = String(re.description || '').trim() || defaultDescMap[type];
       const category = String(re.category || '').trim() || undefined;
