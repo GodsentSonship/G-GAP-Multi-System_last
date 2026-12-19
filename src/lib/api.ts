@@ -1651,6 +1651,18 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  approveDailyClosing: (id: string) =>
+    request<{ closing: DailyClosingRecord }>(`/api/workspace/daily-closings/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+    }),
+  addDailyClosingAdjustment: (
+    id: string,
+    body: { channel: 'cash' | 'momo' | 'bank'; moneyAccountId?: string; amount: number; reason: string; reference?: string }
+  ) =>
+    request<{ closing: DailyClosingRecord }>(`/api/workspace/daily-closings/${encodeURIComponent(id)}/adjustments`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateLoan: (id: string, body: Record<string, unknown>) =>
     request<BusinessLoan>(`/api/workspace/loans/${encodeURIComponent(id)}`, {
       method: 'PATCH',

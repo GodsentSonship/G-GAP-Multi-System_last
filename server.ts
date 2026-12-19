@@ -11582,6 +11582,20 @@ async function startServer() {
       res.status(400).json({ error: 'Selected money account does not belong to this business.' });
       return;
     }
+    const normalizedRef = String(req.body.reference || '').trim();
+    if (normalizedRef) {
+      const dupPayment = db.payments.find(
+        (p) =>
+          p.businessId === inv.businessId &&
+          String(p.reference || '').trim().toLowerCase() === normalizedRef.toLowerCase()
+      );
+      if (dupPayment) {
+        res.status(409).json({
+          error: `Duplicate transaction reference "${normalizedRef}". Already recorded on receipt ${dupPayment.receiptNumber} (${dupPayment.paymentDate}).`,
+        });
+        return;
+      }
+    }
     const defaultAcc =
       targetAccount?.id ||
       (desiredKind === 'cash' ? 'acc-cash' : desiredKind === 'bank' ? 'acc-bank' : 'acc-momo');
@@ -11592,11 +11606,16 @@ async function startServer() {
       invoiceNumber: inv.invoiceNumber,
       customerId: inv.customerId,
       customerName: inv.customerName,
-      receiptNumber: `RCT-2026-${String(db.payments.length + 4).padStart(4, '0')}`,
+      receiptNumber: nextUniquePrefixedCode(
+        db.payments.map((p) => p.receiptNumber),
+        'RCT-2026-',
+        4,
+        4
+      ),
       paymentDate: req.body.paymentDate || new Date().toISOString().slice(0, 10),
       amount,
       method: payMethod,
-      reference: req.body.reference || '',
+      reference: normalizedRef,
       notes: req.body.notes || '',
       moneyAccountId: defaultAcc,
       createdAt: new Date().toISOString(),
@@ -12564,6 +12583,7 @@ async function startServer() {
     momoWithdrawalsToCash: number;
     cashDepositsToMomo: number;
     susuContributionsTotal: number;
+    bankToBankTransfersTotal: number;
     totalBankInflows: number;
     totalBankOutflows: number;
     cashDelta: number;
@@ -12578,6 +12598,7 @@ async function startServer() {
       'bank_drawing',
       'cash_deposit',
       'momo_to_bank',
+      'bank_to_bank',
       'momo_withdrawal',
       'cash_to_momo',
       'susu',
@@ -12595,7 +12616,7 @@ async function startServer() {
 
       let channel = String(re.channel || 'cash') as DailyClosingChannel;
       if (!allowedChannels.has(channel)) channel = 'cash';
-      if (type === 'bank_drawing') channel = 'bank';
+      if (type === 'bank_drawing' || type === 'bank_to_bank') channel = 'bank';
       if (type === 'cash_deposit' || type === 'cash_to_momo') channel = 'cash';
       if (type === 'momo_to_bank' || type === 'momo_withdrawal') channel = 'momo';
       if (type === 'susu' && channel === 'bank') channel = 'cash';
@@ -12614,6 +12635,7 @@ async function startServer() {
         bank_drawing: drawingPurpose === 'to_cash' ? 'Bank withdrawal to shop cash' : 'Bank drawing (personal)',
         cash_deposit: 'Cash deposited to bank',
         momo_to_bank: 'MoMo deposited to bank',
+        bank_to_bank: 'Bank-to-bank internal transfer',
         momo_withdrawal: 'MoMo withdrawal to shop cash',
         cash_to_momo: 'Cash deposited to MoMo',
         susu: 'Weekly susu contribution',
@@ -12656,6 +12678,7 @@ async function startServer() {
     let momoWithdrawalsToCash = 0;
     let cashDepositsToMomo = 0;
     let susuContributionsTotal = 0;
+    let bankToBankTransfersTotal = 0;
     let totalBankInflows = 0;
     let totalBankOutflows = 0;
 
@@ -12720,6 +12743,12 @@ async function startServer() {
           momoDelta -= amt;
           bankDelta += amt;
           break;
+        case 'bank_to_bank':
+          // Internal bank-to-bank transfer: net company bank balance is unchanged
+          bankToBankTransfersTotal += amt;
+          totalBankInflows += amt;
+          totalBankOutflows += amt;
+          break;
         case 'momo_withdrawal':
           momoWithdrawalsToCash += amt;
           momoDelta -= amt;
@@ -12752,6 +12781,7 @@ async function startServer() {
       momoWithdrawalsToCash: round2(momoWithdrawalsToCash),
       cashDepositsToMomo: round2(cashDepositsToMomo),
       susuContributionsTotal: round2(susuContributionsTotal),
+      bankToBankTransfersTotal: round2(bankToBankTransfersTotal),
       totalBankInflows: round2(totalBankInflows),
       totalBankOutflows: round2(totalBankOutflows),
       cashDelta: round2(cashDelta),
@@ -12837,6 +12867,11 @@ async function startServer() {
       } else if (entry.type === 'momo_to_bank') {
         adjustAccount('momo', -entry.amount, entry.moneyAccountId);
         adjustAccount('bank', entry.amount, entry.targetAccountId || entry.moneyAccountId);
+      } else if (entry.type === 'bank_to_bank') {
+        if (entry.moneyAccountId && entry.targetAccountId && entry.moneyAccountId !== entry.targetAccountId) {
+          adjustAccount('bank', -entry.amount, entry.moneyAccountId);
+          adjustAccount('bank', entry.amount, entry.targetAccountId);
+        }
       } else if (entry.type === 'momo_withdrawal') {
         adjustAccount('momo', -entry.amount, entry.moneyAccountId);
         adjustAccount('cash', entry.amount);
@@ -12910,6 +12945,11 @@ async function startServer() {
         } else if (entry.type === 'momo_to_bank') {
           adj(findAccount('momo', entry.moneyAccountId)?.id, amt);
           adj(findAccount('bank', entry.targetAccountId || entry.moneyAccountId)?.id, -amt);
+        } else if (entry.type === 'bank_to_bank') {
+          if (entry.moneyAccountId && entry.targetAccountId && entry.moneyAccountId !== entry.targetAccountId) {
+            adj(findAccount('bank', entry.moneyAccountId)?.id, amt);
+            adj(findAccount('bank', entry.targetAccountId)?.id, -amt);
+          }
         } else if (entry.type === 'momo_withdrawal') {
           adj(findAccount('momo', entry.moneyAccountId)?.id, amt);
           adj(findAccount('cash')?.id, -amt);
@@ -12989,6 +13029,11 @@ async function startServer() {
         } else if (e.type === 'momo_to_bank') {
           const targetId = e.targetAccountId || defaultBankId;
           if (targetId === ba.id) offIn += e.amount;
+        } else if (e.type === 'bank_to_bank') {
+          if (e.moneyAccountId && e.targetAccountId && e.moneyAccountId !== e.targetAccountId) {
+            if (e.moneyAccountId === ba.id) offOut += e.amount;
+            if (e.targetAccountId === ba.id) offIn += e.amount;
+          }
         } else if (e.type === 'off_system_sale' && e.channel === 'bank') {
           const targetId = e.moneyAccountId || defaultBankId;
           if (targetId === ba.id) offIn += e.amount;
@@ -13098,6 +13143,20 @@ async function startServer() {
 
     const rawEntries = Array.isArray(req.body.entries) ? req.body.entries : [];
     const parsed = parseDailyClosingEntries(rawEntries, bizAccounts);
+
+    // Prevent duplicate explicit transaction references within the same daily closing submission
+    const seenRefs = new Set<string>();
+    for (const ent of parsed.entries) {
+      const refKey = String(ent.reference || '').trim().toLowerCase();
+      if (!refKey) continue;
+      if (seenRefs.has(refKey)) {
+        res.status(409).json({
+          error: `Duplicate transaction reference "${ent.reference}" detected in this daily closing submission.`,
+        });
+        return;
+      }
+      seenRefs.add(refKey);
+    }
 
     const expectedCash = round2(systemExpectedCash + parsed.cashDelta);
     const expectedMomo = round2(systemExpectedMomo + parsed.momoDelta);
@@ -13279,6 +13338,7 @@ async function startServer() {
       bankReconciled,
       bankReconciliations,
       susuContributionsTotal: parsed.susuContributionsTotal,
+      bankToBankTransfersTotal: parsed.bankToBankTransfersTotal,
       entries: parsed.entries,
       postedToAccounts: applyToAccounts,
       stockCountId: createdStockCount?.id,
@@ -13289,6 +13349,10 @@ async function startServer() {
       closedBy: req.authUser!.fullName,
       createdAt: new Date().toISOString(),
       locked: true,
+      approvalStatus: isCeoUser ? 'approved' : 'pending_review',
+      approvedBy: isCeoUser ? req.authUser!.fullName : undefined,
+      approvedAt: isCeoUser ? new Date().toISOString() : undefined,
+      adjustments: [],
     };
     if (!Array.isArray(db.dailyClosings)) db.dailyClosings = [];
     db.dailyClosings.unshift(closing);
@@ -13481,6 +13545,7 @@ async function startServer() {
     existing.bankReconciled = bankReconciled;
     existing.bankReconciliations = bankReconciliations;
     existing.susuContributionsTotal = parsed.susuContributionsTotal;
+    existing.bankToBankTransfersTotal = parsed.bankToBankTransfersTotal;
     existing.entries = parsed.entries;
     existing.postedToAccounts = shouldPost;
     existing.notes = nextNotes;
@@ -13499,6 +13564,118 @@ async function startServer() {
     saveDb(db);
     broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { reason: 'daily_closing_updated' });
     res.json({ closing: existing });
+  });
+
+  // CEO-only approval of a locked staff-submitted daily closing report
+  app.post('/api/workspace/daily-closings/:id/approve', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Access denied: only the CEO / Administrator can approve daily closing reports.',
+      });
+      return;
+    }
+    const db = getDb();
+    const id = String(req.params.id || '');
+    const existing = (db.dailyClosings || []).find((c) => c.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'Daily closing record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, existing.businessId, res)) return;
+    existing.approvalStatus = 'approved';
+    existing.approvedBy = req.authUser!.fullName;
+    existing.approvedAt = new Date().toISOString();
+    existing.locked = true;
+    appendAudit(
+      db,
+      req.authUser!,
+      'approved daily closing',
+      existing.closingDate,
+      `Approved closing originally submitted by ${existing.closedBy}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, existing.businessId, 'workspace:updated', { reason: 'daily_closing_approved' });
+    res.json({ closing: existing });
+  });
+
+  // CEO-only authorized adjustment transaction against a locked/approved daily closing (preserves original snapshot + audit trail)
+  app.post('/api/workspace/daily-closings/:id/adjustments', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Access denied: only the CEO / Administrator can post adjustment transactions.',
+      });
+      return;
+    }
+    const db = getDb();
+    const id = String(req.params.id || '');
+    const existing = (db.dailyClosings || []).find((c) => c.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'Daily closing record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, existing.businessId, res)) return;
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const channel = (
+      req.body.channel === 'momo' || req.body.channel === 'bank' ? req.body.channel : 'cash'
+    ) as DailyClosingChannel;
+    const amount = round2(Number(req.body.amount || 0));
+    const reason = String(req.body.reason || '').trim();
+    if (!Number.isFinite(amount) || amount === 0) {
+      res.status(400).json({ error: 'Adjustment amount must be a non-zero number.' });
+      return;
+    }
+    if (!reason) {
+      res.status(400).json({ error: 'A clear reason is required for every adjustment transaction.' });
+      return;
+    }
+    const reference =
+      String(req.body.reference || '').trim() ||
+      `ADJ-${existing.closingDate.replace(/-/g, '')}-${String((existing.adjustments?.length || 0) + 1).padStart(3, '0')}`;
+    const bizAccounts = db.moneyAccounts.filter((a) => a.businessId === existing.businessId);
+    const preferredAccId = String(req.body.moneyAccountId || '').trim();
+    const targetAcc =
+      (preferredAccId ? bizAccounts.find((a) => a.id === preferredAccId && a.kind === channel) : undefined) ||
+      bizAccounts.find((a) => a.kind === channel);
+
+    if (targetAcc) {
+      targetAcc.balance = round2(targetAcc.balance + amount);
+    }
+
+    const adj = {
+      id: `dcadj-${Date.now()}`,
+      channel,
+      moneyAccountId: targetAcc?.id,
+      amount,
+      reason,
+      reference,
+      recordedBy: req.authUser!.fullName,
+      createdAt: new Date().toISOString(),
+    };
+    if (!Array.isArray(existing.adjustments)) existing.adjustments = [];
+    existing.adjustments.push(adj);
+
+    if (channel === 'cash') {
+      existing.actualCash = round2(existing.actualCash + amount);
+      existing.cashVariance = round2(existing.actualCash - existing.expectedCash);
+    } else if (channel === 'momo') {
+      existing.actualMomo = round2(existing.actualMomo + amount);
+      existing.momoVariance = round2(existing.actualMomo - existing.expectedMomo);
+    } else {
+      existing.actualBank = round2(existing.actualBank + amount);
+      existing.bankVariance = round2(existing.actualBank - existing.expectedBank);
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'posted closing adjustment',
+      `${existing.closingDate} (${reference})`,
+      `${channel.toUpperCase()} ${amount >= 0 ? '+' : ''}GHS ${amount.toFixed(2)} — ${reason}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, existing.businessId, 'workspace:updated', { reason: 'daily_closing_adjusted' });
+    res.status(201).json({ closing: existing });
   });
 
   // Purchase Orders (registered suppliers or one-off / walk-in vendors — auto-records as Expense)

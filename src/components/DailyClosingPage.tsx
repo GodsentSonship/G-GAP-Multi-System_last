@@ -1,15 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Download,
   Eye,
+  FileText,
   Landmark,
   Lock,
   Pencil,
   Plus,
+  Printer,
   ShieldCheck,
   Trash2,
   X,
@@ -29,7 +32,26 @@ import type {
   Payment,
 } from '../types/ggap';
 
+const STANDARD_EXPENSE_BUCKETS = [
+  'Operational expenses',
+  'Staff expenses',
+  'Purchases',
+  'Transport',
+  'Utilities',
+  'Maintenance',
+  'Other expenses',
+] as const;
+
+type StandardExpenseBucket = (typeof STANDARD_EXPENSE_BUCKETS)[number];
+
 const OFFICE_EXPENSE_CATEGORIES = [
+  'Operational expenses',
+  'Staff expenses',
+  'Purchases',
+  'Transport',
+  'Utilities',
+  'Maintenance',
+  'Other expenses',
   'Production Materials',
   'Paper & Ink',
   'Fuel & Transport',
@@ -43,6 +65,29 @@ const OFFICE_EXPENSE_CATEGORIES = [
   'Miscellaneous Business Expense',
 ];
 
+function categorizeExpenseBucket(rawCategory: string, description = ''): StandardExpenseBucket {
+  const s = `${rawCategory || ''} ${description || ''}`.toLowerCase();
+  if (s.includes('staff') || s.includes('salary') || s.includes('welfare') || s.includes('meal') || s.includes('payroll') || s.includes('paye') || s.includes('ssnit') || s.includes('bonus')) {
+    return 'Staff expenses';
+  }
+  if (s.includes('purchase') || s.includes('stock') || s.includes('inventory') || s.includes('supplier') || s.includes('material') || s.includes('paper') || s.includes('ink')) {
+    return 'Purchases';
+  }
+  if (s.includes('transport') || s.includes('fuel') || s.includes('petrol') || s.includes('diesel') || s.includes('uber') || s.includes('taxi') || s.includes('dispatch') || s.includes('delivery')) {
+    return 'Transport';
+  }
+  if (s.includes('utilit') || s.includes('electric') || s.includes('ecg') || s.includes('water') || s.includes('internet') || s.includes('airtime') || s.includes('data') || s.includes('wifi')) {
+    return 'Utilities';
+  }
+  if (s.includes('maint') || s.includes('repair') || s.includes('service') || s.includes('machine') || s.includes('fix')) {
+    return 'Maintenance';
+  }
+  if (s.includes('operat') || s.includes('rent') || s.includes('shop') || s.includes('stationery') || s.includes('print') || s.includes('office') || s.includes('upkeep')) {
+    return 'Operational expenses';
+  }
+  return 'Other expenses';
+}
+
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const makeId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -52,10 +97,11 @@ const ENTRY_TYPE_LABELS: Record<DailyClosingEntryType, string> = {
   personal_expense: 'Personal Expense',
   cash_deposit: 'Cash -> Bank Deposit',
   momo_to_bank: 'MoMo -> Bank Deposit',
+  bank_to_bank: 'Bank -> Bank Transfer',
   bank_drawing: 'Bank Withdrawal',
   momo_withdrawal: 'MoMo -> Cash Withdrawal',
   cash_to_momo: 'Cash -> MoMo Deposit',
-  susu: 'Susu Contributed',
+  susu: 'Weekly Susu',
 };
 
 export interface ClosingTotals {
@@ -77,6 +123,7 @@ export interface ClosingTotals {
   momoDepositToBank: number;
   momoWithdrawToCash: number;
   cashDepositToMomo: number;
+  bankToBank: number;
   susuCash: number;
   susuMomo: number;
   susuTotal: number;
@@ -107,6 +154,7 @@ export function computeClosingTotals(entries: DailyClosingEntry[]): ClosingTotal
     momoDepositToBank: 0,
     momoWithdrawToCash: 0,
     cashDepositToMomo: 0,
+    bankToBank: 0,
     susuCash: 0,
     susuMomo: 0,
     susuTotal: 0,
@@ -183,6 +231,11 @@ export function computeClosingTotals(entries: DailyClosingEntry[]): ClosingTotal
         t.momoDelta -= amt;
         t.bankDelta += amt;
         break;
+      case 'bank_to_bank':
+        t.bankToBank += amt;
+        t.totalBankInflows += amt;
+        t.totalBankOutflows += amt;
+        break;
       case 'momo_withdrawal':
         t.momoWithdrawToCash += amt;
         t.momoDelta -= amt;
@@ -223,6 +276,7 @@ export function computeClosingTotals(entries: DailyClosingEntry[]): ClosingTotal
   t.momoDepositToBank = round2(t.momoDepositToBank);
   t.momoWithdrawToCash = round2(t.momoWithdrawToCash);
   t.cashDepositToMomo = round2(t.cashDepositToMomo);
+  t.bankToBank = round2(t.bankToBank);
   t.susuCash = round2(t.susuCash);
   t.susuMomo = round2(t.susuMomo);
   t.susuTotal = round2(t.susuCash + t.susuMomo);
@@ -251,6 +305,8 @@ function formatImpactLabel(entry: DailyClosingEntry): { text: string; tone: stri
       return { text: '−Cash → +Bank', tone: 'text-sky-700 bg-sky-50 border-sky-200' };
     case 'momo_to_bank':
       return { text: '−MoMo → +Bank', tone: 'text-cyan-700 bg-cyan-50 border-cyan-200' };
+    case 'bank_to_bank':
+      return { text: 'Bank → Bank (Internal)', tone: 'text-blue-700 bg-blue-50 border-blue-200' };
     case 'momo_withdrawal':
       return { text: '−MoMo → +Cash', tone: 'text-violet-700 bg-violet-50 border-violet-200' };
     case 'cash_to_momo':
@@ -277,12 +333,13 @@ interface MomoToBankRow {
   note: string;
 }
 
-type AccountMovementKind = 'bank_to_cash' | 'bank_personal' | 'momo_to_cash' | 'cash_to_momo';
+type AccountMovementKind = 'bank_to_cash' | 'bank_personal' | 'bank_to_bank' | 'momo_to_cash' | 'cash_to_momo';
 
 interface AccountMovementRow {
   id: string;
   kind: AccountMovementKind;
   accountId: string;
+  targetAccountId?: string;
   amount: string;
   note: string;
   reference: string;
@@ -366,6 +423,29 @@ export function DailyClosingPage() {
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Dashboard drill-down panel state
+  const [activeDrilldown, setActiveDrilldown] = useState<
+    null | 'invoices' | 'payments' | 'expenses' | 'transfers' | 'outstanding'
+  >(null);
+
+  // Historical records filter & summary state (CEO)
+  const [historyFilterMode, setHistoryFilterMode] = useState<'all' | 'date' | 'month' | 'quarter' | 'year'>('all');
+  const [historyFilterDate, setHistoryFilterDate] = useState(today);
+  const [historyFilterMonth, setHistoryFilterMonth] = useState(today.slice(0, 7));
+  const [historyFilterQuarter, setHistoryFilterQuarter] = useState(
+    `${today.slice(0, 4)}-Q${Math.floor(Number(today.slice(5, 7)) / 3.01) + 1}`
+  );
+  const [historyFilterYear, setHistoryFilterYear] = useState(today.slice(0, 4));
+  const [showPeriodRollup, setShowPeriodRollup] = useState(false);
+
+  // CEO adjustment transaction form inside detail modal
+  const [adjChannel, setAdjChannel] = useState<DailyClosingChannel>('cash');
+  const [adjAccountId, setAdjAccountId] = useState('');
+  const [adjAmount, setAdjAmount] = useState('');
+  const [adjReason, setAdjReason] = useState('');
+  const [adjRef, setAdjRef] = useState('');
+  const [adjBusy, setAdjBusy] = useState(false);
+
   const existingClosingForDate = useMemo(
     () => closings.find((c) => c.closingDate === closingDate) || null,
     [closings, closingDate]
@@ -402,6 +482,11 @@ export function DailyClosingPage() {
         } else if (entry.type === 'momo_to_bank') {
           adj(findAccount('momo', entry.moneyAccountId)?.id, amt);
           adj(findAccount('bank', entry.targetAccountId || entry.moneyAccountId)?.id, -amt);
+        } else if (entry.type === 'bank_to_bank') {
+          if (entry.moneyAccountId && entry.targetAccountId && entry.moneyAccountId !== entry.targetAccountId) {
+            adj(findAccount('bank', entry.moneyAccountId)?.id, amt);
+            adj(findAccount('bank', entry.targetAccountId)?.id, -amt);
+          }
         } else if (entry.type === 'momo_withdrawal') {
           adj(findAccount('momo', entry.moneyAccountId)?.id, amt);
           adj(findAccount('cash')?.id, -amt);
@@ -684,6 +769,18 @@ export function DailyClosingPage() {
           reference: r.reference.trim() || undefined,
           amount: amt,
         });
+      } else if (r.kind === 'bank_to_bank') {
+        if (!r.accountId || !r.targetAccountId || r.accountId === r.targetAccountId) continue;
+        list.push({
+          id: r.id,
+          type: 'bank_to_bank',
+          channel: 'bank',
+          moneyAccountId: r.accountId,
+          targetAccountId: r.targetAccountId,
+          description: r.note.trim() || 'Bank-to-bank internal transfer',
+          reference: r.reference.trim() || undefined,
+          amount: amt,
+        });
       } else if (r.kind === 'momo_to_cash') {
         list.push({
           id: r.id,
@@ -793,6 +890,11 @@ export function DailyClosingPage() {
           if ((e.targetAccountId || e.moneyAccountId || defaultBankId) === ba.id) baseOffIn += e.amount;
         } else if (e.type === 'momo_to_bank') {
           if ((e.targetAccountId || defaultBankId) === ba.id) baseOffIn += e.amount;
+        } else if (e.type === 'bank_to_bank') {
+          if (e.moneyAccountId && e.targetAccountId && e.moneyAccountId !== e.targetAccountId) {
+            if (e.moneyAccountId === ba.id) baseOffOut += e.amount;
+            if (e.targetAccountId === ba.id) baseOffIn += e.amount;
+          }
         } else if (e.type === 'bank_drawing') {
           if ((e.moneyAccountId || defaultBankId) === ba.id) baseOffOut += e.amount;
         } else if ((e.type === 'office_expense' || e.type === 'personal_expense') && e.channel === 'bank') {
@@ -1203,6 +1305,16 @@ export function DailyClosingPage() {
           note: e.description,
           reference: e.reference || '',
         });
+      } else if (e.type === 'bank_to_bank') {
+        nextMovements.push({
+          id: e.id,
+          kind: 'bank_to_bank',
+          accountId: e.moneyAccountId || '',
+          targetAccountId: e.targetAccountId || '',
+          amount: String(e.amount),
+          note: e.description,
+          reference: e.reference || '',
+        });
       } else if (e.type === 'momo_withdrawal') {
         nextMovements.push({
           id: e.id,
@@ -1534,6 +1646,226 @@ export function DailyClosingPage() {
     exportCsv(`daily-closings-history-${today}.csv`, headers, rows);
   }
 
+  // Automatic invoice preloading for the selected business date + all outstanding business invoices
+  const invoicesOnDate = useMemo(() => {
+    const bizPayments = (workspace?.payments || []).filter((p) => p.businessId === bizId);
+    const paymentsByInv = new Map<string, Payment[]>();
+    for (const p of bizPayments) {
+      if (!p.invoiceId) continue;
+      const arr = paymentsByInv.get(p.invoiceId) || [];
+      arr.push(p);
+      paymentsByInv.set(p.invoiceId, arr);
+    }
+    return (workspace?.invoices || [])
+      .filter((inv) => inv.businessId === bizId && (inv.issueDate || '').startsWith(closingDate))
+      .map((inv) => {
+        const invPays = paymentsByInv.get(inv.id) || [];
+        const paidOnDate = round2(
+          invPays
+            .filter((p) => (p.paymentDate || '').startsWith(closingDate))
+            .reduce((s, p) => s + Number(p.amount || 0), 0)
+        );
+        const totalPaid = round2(Number(inv.paidAmount || 0));
+        const balanceDue = Math.max(0, round2(Number(inv.total || 0) - totalPaid));
+        const methods = Array.from(
+          new Set(
+            invPays.map((p) => {
+              const acc = p.moneyAccountId ? accounts.find((a) => a.id === p.moneyAccountId) : undefined;
+              if (acc) return acc.name;
+              const m = String(p.method || '').toLowerCase();
+              if (m.includes('momo') || m.includes('mobile')) return 'MoMo';
+              if (m.includes('bank') || m.includes('transfer')) return 'Bank Transfer';
+              if (m.includes('card')) return 'Card';
+              return 'Cash';
+            })
+          )
+        );
+        const refs = invPays.map((p) => p.reference).filter(Boolean);
+        const statusLabel: 'Written Off' | 'Fully Paid' | 'Partially Paid' | 'Unpaid' =
+          inv.status === 'written_off'
+            ? 'Written Off'
+            : balanceDue <= 0.01 && Number(inv.total || 0) > 0
+              ? 'Fully Paid'
+              : totalPaid > 0.01
+                ? 'Partially Paid'
+                : 'Unpaid';
+        return {
+          invoice: inv,
+          paidOnDate,
+          totalPaid,
+          balanceDue,
+          methods,
+          refs,
+          statusLabel,
+        };
+      })
+      .sort((a, b) => (b.invoice.createdAt || '').localeCompare(a.invoice.createdAt || ''));
+  }, [workspace?.invoices, workspace?.payments, bizId, closingDate, accounts]);
+
+  const totalInvoicesGeneratedToday = useMemo(
+    () => round2(invoicesOnDate.reduce((s, r) => s + Number(r.invoice.total || 0), 0)),
+    [invoicesOnDate]
+  );
+
+  const outstandingInvoices = useMemo(
+    () =>
+      (workspace?.invoices || [])
+        .filter((inv) => {
+          if (inv.businessId !== bizId) return false;
+          if (inv.status === 'written_off' || inv.status === 'paid' || inv.status === 'draft') return false;
+          return Number(inv.total || 0) - Number(inv.paidAmount || 0) > 0.01;
+        })
+        .map((inv) => ({
+          invoice: inv,
+          balanceDue: Math.max(0, round2(Number(inv.total || 0) - Number(inv.paidAmount || 0))),
+        }))
+        .sort((a, b) => b.balanceDue - a.balanceDue),
+    [workspace?.invoices, bizId]
+  );
+
+  const totalOutstandingBalance = useMemo(
+    () => round2(outstandingInvoices.reduce((s, r) => s + r.balanceDue, 0)),
+    [outstandingInvoices]
+  );
+
+  // Categorized expense summary across the 7 standard buckets (system + newly added daily closing business expenses)
+  const expenseBucketTotals = useMemo(() => {
+    const map = new Map<StandardExpenseBucket, number>();
+    for (const b of STANDARD_EXPENSE_BUCKETS) map.set(b, 0);
+    for (const { expense: ex } of systemExpensesList) {
+      const bucket = categorizeExpenseBucket(ex.category, ex.description);
+      map.set(bucket, round2((map.get(bucket) || 0) + Number(ex.amount || 0)));
+    }
+    for (const r of businessExpenses) {
+      const amt = round2(Number(r.amount || 0));
+      if (amt <= 0) continue;
+      const bucket = categorizeExpenseBucket(r.category, r.description);
+      map.set(bucket, round2((map.get(bucket) || 0) + amt));
+    }
+    return STANDARD_EXPENSE_BUCKETS.map((bucket) => ({
+      bucket,
+      amount: map.get(bucket) || 0,
+    }));
+  }, [systemExpensesList, businessExpenses]);
+
+  const totalDailyExpensesAll = round2(systemExpensesBreakdown.total + totals.officeExpTotal);
+  const totalCompanyOpening = round2(openingBeforeTodayCash + openingBeforeTodayMomo + openingBeforeTodayBank);
+  const totalCompanyClosing = round2(actualCashNum + actualMomoNum + actualBankNum);
+
+  // Historical records filtering & monthly/annual summaries (CEO)
+  const filteredClosings = useMemo(() => {
+    if (!isCeo || historyFilterMode === 'all') return closings;
+    return closings.filter((c) => {
+      const d = c.closingDate || '';
+      if (historyFilterMode === 'date') return d === historyFilterDate;
+      if (historyFilterMode === 'month') return d.startsWith(historyFilterMonth);
+      if (historyFilterMode === 'year') return d.startsWith(historyFilterYear);
+      if (historyFilterMode === 'quarter') {
+        const [yr, qStr] = historyFilterQuarter.split('-Q');
+        const q = Number(qStr);
+        if (!d.startsWith(`${yr}-`) || !Number.isFinite(q)) return false;
+        const m = Number(d.slice(5, 7));
+        return Math.floor((m - 1) / 3) + 1 === q;
+      }
+      return true;
+    });
+  }, [closings, isCeo, historyFilterMode, historyFilterDate, historyFilterMonth, historyFilterQuarter, historyFilterYear]);
+
+  const filteredPeriodTotals = useMemo(() => {
+    let receipts = 0;
+    let expenses = 0;
+    let deposits = 0;
+    let netVar = 0;
+    for (const c of filteredClosings) {
+      receipts += Number(c.totalReceiptsToday || 0);
+      expenses += Number(c.totalExpensesToday ?? c.officeExpensesTotal ?? 0);
+      deposits += Number(c.cashDepositsToBank || 0) + Number(c.momoDepositsToBank || 0) + Number(c.cashDepositsToMomo || 0);
+      netVar += Number(c.cashVariance || 0) + Number(c.momoVariance || 0) + Number(c.bankVariance || 0);
+    }
+    return {
+      count: filteredClosings.length,
+      receipts: round2(receipts),
+      expenses: round2(expenses),
+      deposits: round2(deposits),
+      netVar: round2(netVar),
+    };
+  }, [filteredClosings]);
+
+  const monthlyAnnualRollup = useMemo(() => {
+    const byMonth = new Map<string, { label: string; days: number; receipts: number; expenses: number; variance: number }>();
+    const byYear = new Map<string, { label: string; days: number; receipts: number; expenses: number; variance: number }>();
+    for (const c of closings) {
+      const mKey = (c.closingDate || '').slice(0, 7) || 'Unknown';
+      const yKey = (c.closingDate || '').slice(0, 4) || 'Unknown';
+      const v = round2((c.cashVariance || 0) + (c.momoVariance || 0) + (c.bankVariance || 0));
+      const mRow = byMonth.get(mKey) || { label: mKey, days: 0, receipts: 0, expenses: 0, variance: 0 };
+      mRow.days += 1;
+      mRow.receipts = round2(mRow.receipts + Number(c.totalReceiptsToday || 0));
+      mRow.expenses = round2(mRow.expenses + Number(c.totalExpensesToday ?? c.officeExpensesTotal ?? 0));
+      mRow.variance = round2(mRow.variance + v);
+      byMonth.set(mKey, mRow);
+      const yRow = byYear.get(yKey) || { label: yKey, days: 0, receipts: 0, expenses: 0, variance: 0 };
+      yRow.days += 1;
+      yRow.receipts = round2(yRow.receipts + Number(c.totalReceiptsToday || 0));
+      yRow.expenses = round2(yRow.expenses + Number(c.totalExpensesToday ?? c.officeExpensesTotal ?? 0));
+      yRow.variance = round2(yRow.variance + v);
+      byYear.set(yKey, yRow);
+    }
+    return {
+      months: Array.from(byMonth.values()).sort((a, b) => b.label.localeCompare(a.label)),
+      years: Array.from(byYear.values()).sort((a, b) => b.label.localeCompare(a.label)),
+    };
+  }, [closings]);
+
+  async function handleApproveClosing(c: DailyClosingRecord) {
+    if (!isCeo) return;
+    setBusy(true);
+    try {
+      const res = await api.approveDailyClosing(c.id);
+      setViewingClosing(res.closing);
+      await refreshWorkspace();
+      toast(`Daily closing for ${formatDate(c.closingDate)} approved and locked.`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAddAdjustment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isCeo || !viewingClosing) return;
+    const amt = round2(Number(adjAmount || 0));
+    if (!Number.isFinite(amt) || amt === 0) {
+      toast('Enter a non-zero adjustment amount (use negative to deduct).', 'error');
+      return;
+    }
+    if (!adjReason.trim()) {
+      toast('Enter a reason for this authorized adjustment.', 'error');
+      return;
+    }
+    setAdjBusy(true);
+    try {
+      const res = await api.addDailyClosingAdjustment(viewingClosing.id, {
+        channel: adjChannel,
+        moneyAccountId: adjAccountId || undefined,
+        amount: amt,
+        reason: adjReason.trim(),
+        reference: adjRef.trim() || undefined,
+      });
+      setViewingClosing(res.closing);
+      setAdjAmount('');
+      setAdjReason('');
+      setAdjRef('');
+      await refreshWorkspace();
+      toast('Authorized adjustment posted and audit-logged.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setAdjBusy(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-5xl space-y-5 pb-10">
       {/* Page Header — clean & direct like reference screenshot */}
@@ -1574,6 +1906,329 @@ export function DailyClosingPage() {
               </strong>
             </span>
           </div>
+        </div>
+
+        {/* Daily Financial Closing Dashboard — expandable KPI drill-downs */}
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6 text-xs tabular-nums">
+            <button
+              type="button"
+              onClick={() => setActiveDrilldown((d) => (d === 'invoices' ? null : 'invoices'))}
+              className={`rounded-xl border p-3 text-left transition cursor-pointer ${
+                activeDrilldown === 'invoices'
+                  ? 'border-primary bg-primary/5'
+                  : 'border-border bg-card hover:bg-muted/30'
+              }`}
+            >
+              <div className="text-[11px] text-muted-foreground flex items-center justify-between gap-1">
+                <span>Invoices Generated</span>
+                <FileText className="size-3.5 text-primary/70 shrink-0" />
+              </div>
+              <div className="mt-1 text-sm font-bold text-foreground">
+                {formatMoney(totalInvoicesGeneratedToday, currency)}
+              </div>
+              <div className="text-[10px] text-muted-foreground">{invoicesOnDate.length} invoice(s)</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveDrilldown((d) => (d === 'payments' ? null : 'payments'))}
+              className={`rounded-xl border p-3 text-left transition cursor-pointer ${
+                activeDrilldown === 'payments'
+                  ? 'border-primary bg-primary/5'
+                  : 'border-border bg-card hover:bg-muted/30'
+              }`}
+            >
+              <div className="text-[11px] text-muted-foreground">Confirmed Payments</div>
+              <div className="mt-1 text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                {formatMoney(systemReceiptsBreakdown.total, currency)}
+              </div>
+              <div className="text-[10px] text-muted-foreground">
+                {systemReceiptsBreakdown.count} receipt(s) · Actual
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveDrilldown((d) => (d === 'expenses' ? null : 'expenses'))}
+              className={`rounded-xl border p-3 text-left transition cursor-pointer ${
+                activeDrilldown === 'expenses'
+                  ? 'border-primary bg-primary/5'
+                  : 'border-border bg-card hover:bg-muted/30'
+              }`}
+            >
+              <div className="text-[11px] text-muted-foreground">Total Expenses</div>
+              <div className="mt-1 text-sm font-bold text-rose-700 dark:text-rose-400">
+                {formatMoney(totalDailyExpensesAll, currency)}
+              </div>
+              <div className="text-[10px] text-muted-foreground">7 categories · Click view</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveDrilldown((d) => (d === 'transfers' ? null : 'transfers'))}
+              className={`rounded-xl border p-3 text-left transition cursor-pointer ${
+                activeDrilldown === 'transfers'
+                  ? 'border-primary bg-primary/5'
+                  : 'border-border bg-card hover:bg-muted/30'
+              }`}
+            >
+              <div className="text-[11px] text-muted-foreground flex items-center justify-between gap-1">
+                <span>Internal Deposits</span>
+                <ArrowLeftRight className="size-3.5 text-sky-600 shrink-0" />
+              </div>
+              <div className="mt-1 text-sm font-bold text-sky-700 dark:text-sky-400">
+                {formatMoney(
+                  round2(
+                    totals.cashDepositToBank +
+                      totals.cashDepositToMomo +
+                      totals.momoDepositToBank +
+                      totals.bankToBank
+                  ),
+                  currency
+                )}
+              </div>
+              <div className="text-[10px] text-muted-foreground">No income/exp impact</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveDrilldown((d) => (d === 'outstanding' ? null : 'outstanding'))}
+              className={`rounded-xl border p-3 text-left transition cursor-pointer ${
+                activeDrilldown === 'outstanding'
+                  ? 'border-primary bg-primary/5'
+                  : 'border-border bg-card hover:bg-muted/30'
+              }`}
+            >
+              <div className="text-[11px] text-muted-foreground">Outstanding Invoices</div>
+              <div className="mt-1 text-sm font-bold text-amber-700 dark:text-amber-400">
+                {formatMoney(totalOutstandingBalance, currency)}
+              </div>
+              <div className="text-[10px] text-muted-foreground">
+                {outstandingInvoices.length} unpaid/partial
+              </div>
+            </button>
+
+            <div className="rounded-xl border border-primary/30 bg-primary/5 p-3 text-left">
+              <div className="text-[11px] text-muted-foreground">
+                {isCeo ? 'Company Closing Bal.' : 'Cash Closing Bal.'}
+              </div>
+              <div className="mt-1 text-sm font-bold text-foreground">
+                {formatMoney(isCeo ? totalCompanyClosing : actualCashNum, currency)}
+              </div>
+              <div className="text-[10px] text-muted-foreground">
+                {isCeo
+                  ? `Open ${formatMoney(totalCompanyOpening, currency)}`
+                  : `Open ${formatMoney(openingBeforeTodayCash, currency)}`}
+              </div>
+            </div>
+          </div>
+
+          {/* Drill-down Panel */}
+          {activeDrilldown === 'invoices' && (
+            <div className="rounded-xl border border-border bg-card overflow-hidden text-xs">
+              <div className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-2.5">
+                <span className="font-semibold">
+                  Invoices Generated on {formatDate(closingDate)} ({invoicesOnDate.length}) — Unpaid invoices do NOT add to closing balance
+                </span>
+                <button type="button" onClick={() => setActiveDrilldown(null)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+                  <X className="size-3.5" />
+                </button>
+              </div>
+              {invoicesOnDate.length === 0 ? (
+                <div className="px-4 py-4 text-muted-foreground">No invoices generated on this date.</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full tabular-nums">
+                    <thead className="bg-muted/20 text-muted-foreground border-b border-border/60">
+                      <tr>
+                        <th className="px-3.5 py-2 text-left font-medium">Invoice #</th>
+                        <th className="px-3.5 py-2 text-left font-medium">Customer</th>
+                        <th className="px-3.5 py-2 text-left font-medium">Method / Ref</th>
+                        <th className="px-3.5 py-2 text-right font-medium">Total</th>
+                        <th className="px-3.5 py-2 text-right font-medium">Paid</th>
+                        <th className="px-3.5 py-2 text-center font-medium">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/60">
+                      {invoicesOnDate.map(({ invoice: inv, totalPaid, methods, refs, statusLabel }) => (
+                        <tr key={inv.id}>
+                          <td className="px-3.5 py-2 font-medium whitespace-nowrap">{inv.invoiceNumber}</td>
+                          <td className="px-3.5 py-2">{inv.customerName}</td>
+                          <td className="px-3.5 py-2 text-muted-foreground">
+                            {methods.length > 0 ? methods.join(', ') : '—'}
+                            {refs.length > 0 ? ` · ${refs.join(', ')}` : ''}
+                          </td>
+                          <td className="px-3.5 py-2 text-right font-medium">{formatMoney(inv.total, currency)}</td>
+                          <td className="px-3.5 py-2 text-right text-emerald-700 dark:text-emerald-400">
+                            {formatMoney(totalPaid, currency)}
+                          </td>
+                          <td className="px-3.5 py-2 text-center whitespace-nowrap">
+                            <span
+                              className={`inline-block rounded px-2 py-0.5 text-[10px] font-semibold ${
+                                statusLabel === 'Fully Paid'
+                                  ? 'bg-emerald-500/15 text-emerald-700'
+                                  : statusLabel === 'Partially Paid'
+                                    ? 'bg-amber-500/15 text-amber-800'
+                                    : statusLabel === 'Written Off'
+                                      ? 'bg-muted text-muted-foreground'
+                                      : 'bg-rose-500/15 text-rose-700'
+                              }`}
+                            >
+                              {statusLabel}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeDrilldown === 'payments' && (
+            <div className="rounded-xl border border-border bg-card overflow-hidden text-xs">
+              <div className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-2.5">
+                <span className="font-semibold">
+                  Confirmed Payments Received on {formatDate(closingDate)} ({systemReceiptsList.length})
+                </span>
+                <button type="button" onClick={() => setActiveDrilldown(null)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+                  <X className="size-3.5" />
+                </button>
+              </div>
+              {systemReceiptsList.length === 0 ? (
+                <div className="px-4 py-4 text-muted-foreground">No confirmed payments recorded on this date.</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full tabular-nums">
+                    <thead className="bg-muted/20 text-muted-foreground border-b border-border/60">
+                      <tr>
+                        <th className="px-3.5 py-2 text-left font-medium">Receipt / Invoice</th>
+                        <th className="px-3.5 py-2 text-left font-medium">Customer</th>
+                        <th className="px-3.5 py-2 text-left font-medium">Method / Account</th>
+                        <th className="px-3.5 py-2 text-left font-medium">Reference</th>
+                        <th className="px-3.5 py-2 text-right font-medium">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/60">
+                      {systemReceiptsList.map(({ payment: p, channel, accountName }) => (
+                        <tr key={p.id}>
+                          <td className="px-3.5 py-2 whitespace-nowrap">
+                            <div className="font-medium">{p.receiptNumber}</div>
+                            <div className="text-[10px] text-muted-foreground">{p.invoiceNumber || '—'}</div>
+                          </td>
+                          <td className="px-3.5 py-2">{p.customerName || 'Walk-in'}</td>
+                          <td className="px-3.5 py-2 text-muted-foreground whitespace-nowrap">
+                            {channel === 'momo' ? 'MoMo' : channel === 'bank' ? 'Bank' : 'Cash'} · {accountName}
+                          </td>
+                          <td className="px-3.5 py-2 text-muted-foreground">{p.reference || '—'}</td>
+                          <td className="px-3.5 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-400">
+                            +{formatMoney(p.amount, currency)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeDrilldown === 'expenses' && (
+            <div className="rounded-xl border border-border bg-card overflow-hidden text-xs">
+              <div className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-2.5">
+                <span className="font-semibold">Expenses by Standard Category ({formatDate(closingDate)})</span>
+                <button type="button" onClick={() => setActiveDrilldown(null)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+                  <X className="size-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-4 lg:grid-cols-7 tabular-nums">
+                {expenseBucketTotals.map((row) => (
+                  <div key={row.bucket} className="rounded-lg border border-border bg-muted/20 p-2">
+                    <div className="text-[10px] text-muted-foreground truncate">{row.bucket}</div>
+                    <div className="mt-0.5 font-bold text-rose-700 dark:text-rose-400">
+                      {formatMoney(row.amount, currency)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeDrilldown === 'transfers' && (
+            <div className="rounded-xl border border-border bg-card overflow-hidden text-xs">
+              <div className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-2.5">
+                <span className="font-semibold">
+                  Deposits &amp; Internal Transfers (Net Company Cash Position Change: {formatMoney(0, currency)})
+                </span>
+                <button type="button" onClick={() => setActiveDrilldown(null)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+                  <X className="size-3.5" />
+                </button>
+              </div>
+              <div className="grid gap-2 p-3 sm:grid-cols-4 tabular-nums">
+                <div className="rounded-lg border border-border bg-muted/20 p-2.5">
+                  <div className="text-muted-foreground">Cash → Bank</div>
+                  <div className="font-bold text-sky-700 mt-0.5">{formatMoney(totals.cashDepositToBank, currency)}</div>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/20 p-2.5">
+                  <div className="text-muted-foreground">Cash → MoMo</div>
+                  <div className="font-bold text-teal-700 mt-0.5">{formatMoney(totals.cashDepositToMomo, currency)}</div>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/20 p-2.5">
+                  <div className="text-muted-foreground">MoMo → Bank</div>
+                  <div className="font-bold text-cyan-700 mt-0.5">{formatMoney(totals.momoDepositToBank, currency)}</div>
+                </div>
+                <div className="rounded-lg border border-border bg-muted/20 p-2.5">
+                  <div className="text-muted-foreground">Bank → Bank</div>
+                  <div className="font-bold text-blue-700 mt-0.5">{formatMoney(totals.bankToBank, currency)}</div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeDrilldown === 'outstanding' && (
+            <div className="rounded-xl border border-border bg-card overflow-hidden text-xs">
+              <div className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-2.5">
+                <span className="font-semibold">
+                  Outstanding Customer Invoices ({outstandingInvoices.length}) — Excluded from Cash Closing
+                </span>
+                <button type="button" onClick={() => setActiveDrilldown(null)} className="text-muted-foreground hover:text-foreground cursor-pointer">
+                  <X className="size-3.5" />
+                </button>
+              </div>
+              {outstandingInvoices.length === 0 ? (
+                <div className="px-4 py-4 text-muted-foreground">No outstanding customer invoices.</div>
+              ) : (
+                <div className="overflow-x-auto max-h-64">
+                  <table className="w-full tabular-nums">
+                    <thead className="bg-muted/20 text-muted-foreground border-b border-border/60 sticky top-0">
+                      <tr>
+                        <th className="px-3.5 py-2 text-left font-medium">Invoice #</th>
+                        <th className="px-3.5 py-2 text-left font-medium">Customer</th>
+                        <th className="px-3.5 py-2 text-left font-medium">Issue Date</th>
+                        <th className="px-3.5 py-2 text-right font-medium">Total</th>
+                        <th className="px-3.5 py-2 text-right font-medium">Balance Due</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/60">
+                      {outstandingInvoices.map(({ invoice: inv, balanceDue }) => (
+                        <tr key={inv.id}>
+                          <td className="px-3.5 py-2 font-medium whitespace-nowrap">{inv.invoiceNumber}</td>
+                          <td className="px-3.5 py-2">{inv.customerName}</td>
+                          <td className="px-3.5 py-2 text-muted-foreground whitespace-nowrap">{formatDate(inv.issueDate)}</td>
+                          <td className="px-3.5 py-2 text-right">{formatMoney(inv.total, currency)}</td>
+                          <td className="px-3.5 py-2 text-right font-semibold text-amber-700 dark:text-amber-400">
+                            {formatMoney(balanceDue, currency)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Preloaded System Income & System Expenses by Channel */}
@@ -2748,6 +3403,7 @@ export function DailyClosingPage() {
                       round2(
                         totals.bankDrawToCash +
                           totals.bankDrawPersonal +
+                          totals.bankToBank +
                           totals.momoWithdrawToCash +
                           totals.cashDepositToMomo
                       ),
@@ -2759,7 +3415,8 @@ export function DailyClosingPage() {
               {accountMovements.length > 0 && (
                 <div className="space-y-2">
                   {accountMovements.map((row) => {
-                    const usesBank = row.kind === 'bank_to_cash' || row.kind === 'bank_personal';
+                    const usesBank =
+                      row.kind === 'bank_to_cash' || row.kind === 'bank_personal' || row.kind === 'bank_to_bank';
                     const acctOptions = usesBank ? bankAccounts : momoAccounts;
                     return (
                       <div
@@ -2771,13 +3428,16 @@ export function DailyClosingPage() {
                           onChange={(e) => {
                             const nextKind = e.target.value as AccountMovementKind;
                             setAccountMovements((prev) =>
-                              prev.map((x) => (x.id === row.id ? { ...x, kind: nextKind, accountId: '' } : x))
+                              prev.map((x) =>
+                                x.id === row.id ? { ...x, kind: nextKind, accountId: '', targetAccountId: '' } : x
+                              )
                             );
                           }}
                           className="h-9 rounded-md border border-input bg-background px-2 text-xs sm:col-span-3"
                         >
                           <option value="bank_to_cash">Bank → Shop Cash</option>
                           <option value="bank_personal">Bank Drawing (Personal)</option>
+                          <option value="bank_to_bank">Bank → Bank (Internal)</option>
                           <option value="momo_to_cash">MoMo → Shop Cash</option>
                           <option value="cash_to_momo">Shop Cash → MoMo</option>
                         </select>
@@ -2788,11 +3448,13 @@ export function DailyClosingPage() {
                               prev.map((x) => (x.id === row.id ? { ...x, accountId: e.target.value } : x))
                             )
                           }
-                          className="h-9 rounded-md border border-input bg-background px-2 text-xs sm:col-span-3"
+                          className={`h-9 rounded-md border border-input bg-background px-2 text-xs ${
+                            row.kind === 'bank_to_bank' ? 'sm:col-span-2' : 'sm:col-span-3'
+                          }`}
                         >
                           <option value="">
                             {acctOptions[0]
-                              ? `Default: ${acctOptions[0].name}`
+                              ? `${row.kind === 'bank_to_bank' ? 'From' : 'Default'}: ${acctOptions[0].name}`
                               : usesBank
                                 ? 'Select bank account'
                                 : 'Select MoMo account'}
@@ -2803,6 +3465,26 @@ export function DailyClosingPage() {
                             </option>
                           ))}
                         </select>
+                        {row.kind === 'bank_to_bank' && (
+                          <select
+                            value={row.targetAccountId || ''}
+                            onChange={(e) =>
+                              setAccountMovements((prev) =>
+                                prev.map((x) => (x.id === row.id ? { ...x, targetAccountId: e.target.value } : x))
+                              )
+                            }
+                            className="h-9 rounded-md border border-input bg-background px-2 text-xs sm:col-span-2"
+                          >
+                            <option value="">To bank account</option>
+                            {bankAccounts
+                              .filter((b) => b.id !== row.accountId)
+                              .map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.name}
+                                </option>
+                              ))}
+                          </select>
+                        )}
                         <input
                           type="text"
                           placeholder="Reason / slip ref"
@@ -2812,7 +3494,9 @@ export function DailyClosingPage() {
                               prev.map((x) => (x.id === row.id ? { ...x, note: e.target.value } : x))
                             )
                           }
-                          className="h-9 rounded-md border border-input bg-background px-2.5 text-xs sm:col-span-3"
+                          className={`h-9 rounded-md border border-input bg-background px-2.5 text-xs ${
+                            row.kind === 'bank_to_bank' ? 'sm:col-span-2' : 'sm:col-span-3'
+                          }`}
                         />
                         <input
                           type="number"
@@ -3752,16 +4436,192 @@ export function DailyClosingPage() {
             )}
           </div>
           {isCeo && closings.length > 0 && (
-            <button
-              type="button"
-              onClick={exportAllClosingsCsv}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-secondary cursor-pointer"
-            >
-              <Download className="size-3.5" />
-              Export CSV
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPeriodRollup((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-secondary cursor-pointer"
+              >
+                {showPeriodRollup ? 'Hide' : 'Monthly / Annual'} Summary
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-secondary cursor-pointer"
+              >
+                <Printer className="size-3.5" />
+                Print
+              </button>
+              <button
+                type="button"
+                onClick={exportAllClosingsCsv}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-secondary cursor-pointer"
+              >
+                <Download className="size-3.5" />
+                Export CSV
+              </button>
+            </div>
           )}
         </div>
+
+        {/* CEO Filter Bar + Period Totals */}
+        {isCeo && closings.length > 0 && (
+          <div className="border-b border-border bg-muted/20 px-5 py-3 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-muted-foreground mr-1">Filter:</span>
+              {(['all', 'date', 'month', 'quarter', 'year'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setHistoryFilterMode(m)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize cursor-pointer ${
+                    historyFilterMode === m
+                      ? 'bg-primary text-primary-foreground'
+                      : 'border border-border bg-background text-foreground hover:bg-secondary'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+              {historyFilterMode === 'date' && (
+                <input
+                  type="date"
+                  value={historyFilterDate}
+                  onChange={(e) => setHistoryFilterDate(e.target.value)}
+                  className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                />
+              )}
+              {historyFilterMode === 'month' && (
+                <input
+                  type="month"
+                  value={historyFilterMonth}
+                  onChange={(e) => setHistoryFilterMonth(e.target.value)}
+                  className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                />
+              )}
+              {historyFilterMode === 'quarter' && (
+                <select
+                  value={historyFilterQuarter}
+                  onChange={(e) => setHistoryFilterQuarter(e.target.value)}
+                  className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                >
+                  {Array.from(
+                    new Set(
+                      closings.map((c) => {
+                        const y = (c.closingDate || today).slice(0, 4);
+                        const q = Math.floor((Number((c.closingDate || today).slice(5, 7)) - 1) / 3) + 1;
+                        return `${y}-Q${q}`;
+                      })
+                    )
+                  )
+                    .sort()
+                    .reverse()
+                    .map((qKey) => (
+                      <option key={qKey} value={qKey}>
+                        {qKey}
+                      </option>
+                    ))}
+                </select>
+              )}
+              {historyFilterMode === 'year' && (
+                <select
+                  value={historyFilterYear}
+                  onChange={(e) => setHistoryFilterYear(e.target.value)}
+                  className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                >
+                  {Array.from(new Set(closings.map((c) => (c.closingDate || today).slice(0, 4))))
+                    .sort()
+                    .reverse()
+                    .map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                </select>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 tabular-nums">
+              <div className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
+                <span className="text-muted-foreground">Days: </span>
+                <strong>{filteredPeriodTotals.count}</strong>
+              </div>
+              <div className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
+                <span className="text-muted-foreground">Receipts: </span>
+                <strong className="text-emerald-700">{formatMoney(filteredPeriodTotals.receipts, currency)}</strong>
+              </div>
+              <div className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
+                <span className="text-muted-foreground">Expenses: </span>
+                <strong className="text-rose-700">{formatMoney(filteredPeriodTotals.expenses, currency)}</strong>
+              </div>
+              <div className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
+                <span className="text-muted-foreground">Deposits: </span>
+                <strong className="text-sky-700">{formatMoney(filteredPeriodTotals.deposits, currency)}</strong>
+              </div>
+              <div className="rounded-md border border-border/70 bg-background px-2.5 py-1.5">
+                <span className="text-muted-foreground">Net Var: </span>
+                <strong
+                  className={
+                    Math.abs(filteredPeriodTotals.netVar) < 0.01 ? 'text-emerald-700' : 'text-destructive'
+                  }
+                >
+                  {filteredPeriodTotals.netVar >= 0 ? '+' : ''}
+                  {formatMoney(filteredPeriodTotals.netVar, currency)}
+                </strong>
+              </div>
+            </div>
+
+            {showPeriodRollup && (
+              <div className="grid gap-3 pt-1 sm:grid-cols-2 tabular-nums">
+                <div className="rounded-lg border border-border bg-background overflow-hidden">
+                  <div className="bg-muted/40 px-3 py-1.5 font-semibold">Monthly Summary</div>
+                  <table className="w-full text-[11px]">
+                    <thead className="text-muted-foreground border-b border-border/60">
+                      <tr>
+                        <th className="px-3 py-1 text-left">Month</th>
+                        <th className="px-2 py-1 text-right">Days</th>
+                        <th className="px-2 py-1 text-right">Receipts</th>
+                        <th className="px-3 py-1 text-right">Net Var</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/50">
+                      {monthlyAnnualRollup.months.map((m) => (
+                        <tr key={m.label}>
+                          <td className="px-3 py-1 font-medium">{m.label}</td>
+                          <td className="px-2 py-1 text-right">{m.days}</td>
+                          <td className="px-2 py-1 text-right text-emerald-700">{formatMoney(m.receipts, currency)}</td>
+                          <td className="px-3 py-1 text-right">{formatMoney(m.variance, currency)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="rounded-lg border border-border bg-background overflow-hidden">
+                  <div className="bg-muted/40 px-3 py-1.5 font-semibold">Annual Summary</div>
+                  <table className="w-full text-[11px]">
+                    <thead className="text-muted-foreground border-b border-border/60">
+                      <tr>
+                        <th className="px-3 py-1 text-left">Year</th>
+                        <th className="px-2 py-1 text-right">Days</th>
+                        <th className="px-2 py-1 text-right">Receipts</th>
+                        <th className="px-3 py-1 text-right">Net Var</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/50">
+                      {monthlyAnnualRollup.years.map((y) => (
+                        <tr key={y.label}>
+                          <td className="px-3 py-1 font-medium">{y.label}</td>
+                          <td className="px-2 py-1 text-right">{y.days}</td>
+                          <td className="px-2 py-1 text-right text-emerald-700">{formatMoney(y.receipts, currency)}</td>
+                          <td className="px-3 py-1 text-right">{formatMoney(y.variance, currency)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {closings.length === 0 ? (
           <div className="px-5 py-6 text-sm text-muted-foreground">No days closed yet.</div>
@@ -3781,7 +4641,7 @@ export function DailyClosingPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border tabular-nums">
-                {closings.map((c) => {
+                {filteredClosings.map((c) => {
                   const rowNetVar = round2((c.cashVariance || 0) + (c.momoVariance || 0) + (c.bankVariance || 0));
                   const bankIn =
                     c.totalBankInflows ?? round2((c.cashDepositsToBank || 0) + (c.momoDepositsToBank || 0));
@@ -3791,8 +4651,22 @@ export function DailyClosingPage() {
                   return (
                     <tr key={c.id} className="hover:bg-muted/20">
                       <td className="px-3.5 py-2.5 whitespace-nowrap">
-                        <div className="font-medium flex items-center gap-1.5">
+                        <div className="font-medium flex items-center gap-1.5 flex-wrap">
                           {formatDate(c.closingDate)}
+                          {c.approvalStatus === 'pending_review' ? (
+                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800">
+                              Pending Review
+                            </span>
+                          ) : (
+                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-700">
+                              Approved
+                            </span>
+                          )}
+                          {(c.adjustments?.length || 0) > 0 && (
+                            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-sky-700">
+                              {c.adjustments!.length} Adj
+                            </span>
+                          )}
                           {c.lastEditedAt && (
                             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800">
                               Edited
@@ -3850,6 +4724,17 @@ export function DailyClosingPage() {
                             <Eye className="size-3" />
                             View
                           </button>
+                          {c.approvalStatus === 'pending_review' && (
+                            <button
+                              type="button"
+                              onClick={() => handleApproveClosing(c)}
+                              disabled={busy}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="size-3" />
+                              Approve
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => startCeoEdit(c)}
@@ -4127,6 +5012,103 @@ export function DailyClosingPage() {
                   </div>
                 </div>
               )}
+
+              {/* Authorized Adjustments Trail + Form (CEO-only) */}
+              <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <ShieldCheck className="size-4 text-primary" />
+                    Authorized Adjustments ({viewingClosing.adjustments?.length || 0})
+                  </div>
+                  {viewingClosing.approvalStatus === 'pending_review' ? (
+                    <button
+                      type="button"
+                      onClick={() => handleApproveClosing(viewingClosing)}
+                      disabled={busy}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="size-3.5" />
+                      Approve closing report
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      Approved {viewingClosing.approvedBy ? `by ${viewingClosing.approvedBy}` : ''}
+                    </span>
+                  )}
+                </div>
+                {viewingClosing.adjustments && viewingClosing.adjustments.length > 0 && (
+                  <div className="overflow-x-auto rounded border border-border bg-background">
+                    <table className="w-full text-[11px] tabular-nums">
+                      <thead className="bg-muted/40 text-muted-foreground">
+                        <tr>
+                          <th className="px-2.5 py-1.5 text-left">Ref</th>
+                          <th className="px-2.5 py-1.5 text-left">Channel</th>
+                          <th className="px-2.5 py-1.5 text-left">Reason</th>
+                          <th className="px-2.5 py-1.5 text-left">By</th>
+                          <th className="px-2.5 py-1.5 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/60">
+                        {viewingClosing.adjustments.map((a) => (
+                          <tr key={a.id}>
+                            <td className="px-2.5 py-1.5 font-medium whitespace-nowrap">{a.reference}</td>
+                            <td className="px-2.5 py-1.5 uppercase">{a.channel}</td>
+                            <td className="px-2.5 py-1.5">{a.reason}</td>
+                            <td className="px-2.5 py-1.5 text-muted-foreground whitespace-nowrap">{a.recordedBy}</td>
+                            <td className={`px-2.5 py-1.5 text-right font-semibold ${a.amount >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+                              {a.amount >= 0 ? '+' : ''}
+                              {formatMoney(a.amount, currency)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <form onSubmit={handleAddAdjustment} className="grid gap-2 pt-1 sm:grid-cols-12 items-center">
+                  <select
+                    value={adjChannel}
+                    onChange={(e) => {
+                      setAdjChannel(e.target.value as DailyClosingChannel);
+                      setAdjAccountId('');
+                    }}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs sm:col-span-2"
+                  >
+                    <option value="cash">Cash</option>
+                    <option value="momo">MoMo</option>
+                    <option value="bank">Bank</option>
+                  </select>
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="+/- amt"
+                    value={adjAmount}
+                    onChange={(e) => setAdjAmount(e.target.value)}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-right text-xs tabular-nums sm:col-span-2"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Reason for adjustment"
+                    value={adjReason}
+                    onChange={(e) => setAdjReason(e.target.value)}
+                    className="h-8 rounded-md border border-input bg-background px-2.5 text-xs sm:col-span-4"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Ref (auto)"
+                    value={adjRef}
+                    onChange={(e) => setAdjRef(e.target.value)}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs sm:col-span-2"
+                  />
+                  <button
+                    type="submit"
+                    disabled={adjBusy}
+                    className="h-8 rounded-md bg-primary px-2.5 text-[11px] font-semibold text-primary-foreground cursor-pointer disabled:opacity-50 sm:col-span-2"
+                  >
+                    {adjBusy ? 'Posting...' : 'Post Adj'}
+                  </button>
+                </form>
+              </div>
 
               {viewingClosing.editReason && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">

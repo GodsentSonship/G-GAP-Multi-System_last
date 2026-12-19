@@ -619,6 +619,7 @@ export type DailyClosingEntryType =
   | 'bank_drawing'
   | 'cash_deposit'
   | 'momo_to_bank'
+  | 'bank_to_bank'
   | 'momo_withdrawal'
   | 'cash_to_momo'
   | 'susu';
@@ -655,6 +656,17 @@ export interface DailyClosingBankReconciliation {
   actualClosing: number;
   variance: number;
   reconciled: boolean;
+}
+
+export interface DailyClosingAdjustment {
+  id: string;
+  channel: DailyClosingChannel;
+  moneyAccountId?: string;
+  amount: number; // positive adds to channel balance, negative deducts
+  reason: string;
+  reference: string;
+  recordedBy: string;
+  createdAt: string;
 }
 
 export interface DailyClosingRecord {
@@ -697,6 +709,7 @@ export interface DailyClosingRecord {
   bankReconciled?: boolean;
   bankReconciliations?: DailyClosingBankReconciliation[];
   susuContributionsTotal?: number;
+  bankToBankTransfersTotal?: number;
   /** Itemized off-system entries captured during closing */
   entries?: DailyClosingEntry[];
   /** Whether unrecorded entries were posted to money account balances & Expenses ledger */
@@ -710,6 +723,12 @@ export interface DailyClosingRecord {
   locked?: boolean;
   /** True when server strips financial figures & entries for non-CEO callers */
   redacted?: boolean;
+  /** Approval workflow status */
+  approvalStatus?: 'pending_review' | 'approved';
+  approvedBy?: string;
+  approvedAt?: string;
+  /** Authorized post-lock adjustment transactions with full audit trail */
+  adjustments?: DailyClosingAdjustment[];
   /** CEO audit trail when a submitted closing is updated */
   lastEditedBy?: string;
   lastEditedAt?: string;
@@ -753,6 +772,7 @@ export interface ExpenseRecord {
   source?: 'manual' | 'supplier_payment' | 'purchase_order' | 'daily_closing' | 'paye_payment' | 'ssnit_payment';
   sourceId?: string;
   reference?: string;
+  recordedBy?: string;
   createdAt: string;
 }
 
