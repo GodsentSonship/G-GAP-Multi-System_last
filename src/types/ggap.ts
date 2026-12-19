@@ -729,10 +729,33 @@ export interface DailyClosingRecord {
   approvedAt?: string;
   /** Authorized post-lock adjustment transactions with full audit trail */
   adjustments?: DailyClosingAdjustment[];
+  /** Confirmed money left from the previous working day (deducted from today's closing balance) */
+  openingCashConfirmed?: number;
+  openingCashConfirmationId?: string;
+  openingCashConfirmedBy?: string;
+  openingCashConfirmedAt?: string;
+  closingCashAfterOpeningDeduction?: number;
   /** CEO audit trail when a submitted closing is updated */
   lastEditedBy?: string;
   lastEditedAt?: string;
   editReason?: string;
+}
+
+export interface OpeningCashConfirmation {
+  id: string;
+  businessId: string;
+  businessDate: string;
+  previousClosingDate?: string;
+  previousClosingCash?: number;
+  confirmedAmount: number;
+  variance?: number;
+  notes?: string;
+  confirmedBy: string;
+  confirmedByUserId: string;
+  confirmedAt: string;
+  deductedFromClosing?: boolean;
+  lastEditedBy?: string;
+  lastEditedAt?: string;
 }
 
 export interface MoneyAccount {

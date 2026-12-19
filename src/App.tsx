@@ -23,6 +23,7 @@ import {
   PublicReviewPage,
 } from './components/PublicExtras';
 import { AuthPage, OnboardingPage, RecoverAccessPage, SetPasswordPage } from './components/AuthViews';
+import { OpeningWelcomePage } from './components/OpeningWelcomePage';
 import { WorkspaceShell } from './components/WorkspaceShell';
 import {
   BusinessDetailPage,
@@ -113,7 +114,7 @@ import {
 } from './lib/permissions';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, authLoading, workspaceLoading, workspace, path, navigate } = useApp();
+  const { user, authLoading, workspaceLoading, workspace, activeBusiness, path, navigate } = useApp();
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -133,6 +134,23 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
   if (user.needsOnboarding && user.role !== 'ceo') {
     return <OnboardingPage />;
+  }
+
+  // First login of the working day gate: require counting & confirming physical cash left previous working day
+  const bizIdForWelcome = activeBusiness?.id || workspace?.businesses?.[0]?.id || '';
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const openingConfirmedToday = Boolean(
+    bizIdForWelcome &&
+      (workspace?.openingCashConfirmations || []).some(
+        (o) => o.businessId === bizIdForWelcome && o.businessDate === todayIso
+      )
+  );
+  if (bizIdForWelcome && !openingConfirmedToday) {
+    return <OpeningWelcomePage onConfirmed={() => navigate('/hub', { replace: true })} />;
+  }
+
+  if (path === '/welcome') {
+    return <OpeningWelcomePage onConfirmed={() => navigate('/hub', { replace: true })} />;
   }
 
   const allowed = canAccessPath(user.role, workspace?.rolePermissions, path);

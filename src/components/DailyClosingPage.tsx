@@ -446,6 +446,12 @@ export function DailyClosingPage() {
   const [adjRef, setAdjRef] = useState('');
   const [adjBusy, setAdjBusy] = useState(false);
 
+  // CEO edit state for confirmed opening cash (previous working day)
+  const [editingOpeningCash, setEditingOpeningCash] = useState(false);
+  const [editOpeningCashAmt, setEditOpeningCashAmt] = useState('');
+  const [editOpeningCashNotes, setEditOpeningCashNotes] = useState('');
+  const [editOpeningCashBusy, setEditOpeningCashBusy] = useState(false);
+
   const existingClosingForDate = useMemo(
     () => closings.find((c) => c.closingDate === closingDate) || null,
     [closings, closingDate]
@@ -946,13 +952,38 @@ export function DailyClosingPage() {
     bankActualInputs,
   ]);
 
+  // Confirmed money left from the previous working day (recorded on Welcome page at first login)
+  const openingConfirmationForDate = useMemo(
+    () =>
+      (workspace?.openingCashConfirmations || []).find(
+        (o) => o.businessId === bizId && o.businessDate === closingDate
+      ) || null,
+    [workspace?.openingCashConfirmations, bizId, closingDate]
+  );
+  const confirmedOpeningCash = openingConfirmationForDate
+    ? round2(Number(openingConfirmationForDate.confirmedAmount || 0))
+    : null;
+
+  // Opening balance BEFORE closingDate's preloaded system receipts/expenses
+  const openingBeforeTodayCash = round2(
+    baseSystemCash - (systemReceiptsBreakdown.cash - systemExpensesBreakdown.cash)
+  );
+  const todaySystemCashNet = round2(systemRecordedCash - openingBeforeTodayCash);
+
   // Auto-calculate (not in system):
-  // - Cash (CEO & Staff): closing cash balance − system cash records
+  // - Cash (CEO & Staff): (closing cash balance − confirmed previous working day cash when confirmed) − today's system cash records
   // - MoMo & Bank (CEO): closing account balance − full system account balance (includes opening + transfers/expenses)
   // - MoMo & Bank (Staff): total money received for the day (incl. system invoice payments) − today's system invoice payments only
   //   (keeps overall MoMo & Bank account balances strictly hidden and CEO-only)
   const hasActualCashInput = actualCashInput.trim() !== '' && Number.isFinite(Number(actualCashInput));
-  const rawCashOutsideDiff = hasActualCashInput ? round2(Number(actualCashInput) - systemRecordedCash) : 0;
+  const enteredCashNetOfOpening = hasActualCashInput
+    ? round2(Number(actualCashInput) - (confirmedOpeningCash ?? 0))
+    : 0;
+  const rawCashOutsideDiff = hasActualCashInput
+    ? confirmedOpeningCash !== null
+      ? round2(enteredCashNetOfOpening - todaySystemCashNet)
+      : round2(Number(actualCashInput) - systemRecordedCash)
+    : 0;
   const cashOutsideBox = hasActualCashInput ? Math.max(0, rawCashOutsideDiff) : 0;
 
   const hasActualMomoInput =
@@ -1108,10 +1139,6 @@ export function DailyClosingPage() {
       totals.personalExpBank
   );
 
-  // Opening balance BEFORE closingDate's preloaded system receipts/expenses
-  const openingBeforeTodayCash = round2(
-    baseSystemCash - (systemReceiptsBreakdown.cash - systemExpensesBreakdown.cash)
-  );
   const openingBeforeTodayMomo = round2(
     baseSystemMomo - (systemReceiptsBreakdown.momo - systemExpensesBreakdown.momo)
   );
@@ -1151,6 +1178,10 @@ export function DailyClosingPage() {
   const perBankActualSum = round2(perBankRows.reduce((s, r) => s + r.actualClosing, 0));
 
   const actualCashNum = hasActualCashInput ? round2(Number(actualCashInput)) : expectedCash;
+  const actualCashAfterOpeningDeduction =
+    confirmedOpeningCash !== null ? round2(actualCashNum - confirmedOpeningCash) : actualCashNum;
+  const expectedCashAfterOpeningDeduction =
+    confirmedOpeningCash !== null ? round2(expectedCash - openingBeforeTodayCash) : expectedCash;
   const actualMomoNum = hasActualMomoInput ? round2(Number(actualMomoInput)) : expectedMomo;
   const actualBankNum =
     perBankRows.length > 0
@@ -1159,7 +1190,10 @@ export function DailyClosingPage() {
         ? round2(Number(actualBankInput))
         : expectedBank;
 
-  const cashVar = round2(actualCashNum - expectedCash);
+  const cashVar =
+    confirmedOpeningCash !== null
+      ? round2(actualCashAfterOpeningDeduction - expectedCashAfterOpeningDeduction)
+      : round2(actualCashNum - expectedCash);
   const momoVar = round2(actualMomoNum - expectedMomo);
   const bankVar = round2(actualBankNum - expectedBank);
   const isBankReconciled = Math.abs(bankVar) < 0.01 && perBankRows.every((br) => br.reconciled);
@@ -1488,6 +1522,29 @@ export function DailyClosingPage() {
       ['Summary', 'Personal Expenses', '', '', '', c.personalExpensesTotal || 0],
       ['Summary', 'Susu Contributed', '', '', '', c.susuContributionsTotal || 0],
       ['Reconciliation', 'Cash', `Expected ${c.expectedCash} | Actual ${c.actualCash}`, 'Variance', '', c.cashVariance],
+      ...(c.openingCashConfirmed !== undefined
+        ? [
+            [
+              'Opening Deduction',
+              'Confirmed Previous Day Cash',
+              `Confirmed by ${c.openingCashConfirmedBy || 'Staff'}`,
+              'Deducted',
+              '',
+              -Number(c.openingCashConfirmed || 0),
+            ],
+            [
+              'Opening Deduction',
+              "Day's Closing Cash (After Deduction)",
+              'Actual cash − Confirmed opening cash',
+              'Cash',
+              '',
+              Number(
+                c.closingCashAfterOpeningDeduction ??
+                  round2(c.actualCash - Number(c.openingCashConfirmed || 0))
+              ),
+            ],
+          ]
+        : []),
       ['Reconciliation', 'MoMo', `Expected ${c.expectedMomo} | Actual ${c.actualMomo}`, 'Variance', '', c.momoVariance],
       ['Reconciliation', 'Bank', `Expected ${c.expectedBank} | Actual ${c.actualBank}`, 'Variance', '', c.bankVariance],
     ];
@@ -1544,6 +1601,30 @@ export function DailyClosingPage() {
         ],
         highlight: Math.abs(c.cashVariance) < 0.01 ? 'positive' : c.cashVariance < 0 ? 'negative' : undefined,
       },
+      ...(c.openingCashConfirmed !== undefined
+        ? [
+            {
+              cells: [
+                'Confirmed Prev. Day Cash (Deducted)',
+                `Confirmed by ${c.openingCashConfirmedBy || 'Staff'}`,
+                `−${formatMoney(Number(c.openingCashConfirmed || 0), currency)}`,
+              ],
+            },
+            {
+              cells: [
+                "Day's Closing Cash (After Deduction)",
+                'Actual cash − Confirmed opening cash',
+                formatMoney(
+                  Number(
+                    c.closingCashAfterOpeningDeduction ??
+                      round2(c.actualCash - Number(c.openingCashConfirmed || 0))
+                  ),
+                  currency
+                ),
+              ],
+            },
+          ]
+        : []),
       {
         cells: [
           'Mobile Money Float',
@@ -1866,6 +1947,30 @@ export function DailyClosingPage() {
     }
   }
 
+  async function handleSaveOpeningCashEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isCeo || !openingConfirmationForDate) return;
+    const amt = round2(Number(editOpeningCashAmt));
+    if (!Number.isFinite(amt) || amt < 0) {
+      toast('Enter a valid non-negative opening cash amount.', 'error');
+      return;
+    }
+    setEditOpeningCashBusy(true);
+    try {
+      await api.updateOpeningCashConfirmation(openingConfirmationForDate.id, {
+        confirmedAmount: amt,
+        notes: editOpeningCashNotes.trim() || undefined,
+      });
+      setEditingOpeningCash(false);
+      await refreshWorkspace();
+      toast('Confirmed opening cash updated.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setEditOpeningCashBusy(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-5xl space-y-5 pb-10">
       {/* Page Header — clean & direct like reference screenshot */}
@@ -2011,15 +2116,26 @@ export function DailyClosingPage() {
 
             <div className="rounded-xl border border-primary/30 bg-primary/5 p-3 text-left">
               <div className="text-[11px] text-muted-foreground">
-                {isCeo ? 'Company Closing Bal.' : 'Cash Closing Bal.'}
+                {isCeo
+                  ? 'Company Closing Bal.'
+                  : confirmedOpeningCash !== null
+                    ? 'Net Cash Closing Bal.'
+                    : 'Cash Closing Bal.'}
               </div>
               <div className="mt-1 text-sm font-bold text-foreground">
-                {formatMoney(isCeo ? totalCompanyClosing : actualCashNum, currency)}
+                {formatMoney(
+                  isCeo
+                    ? round2(actualCashAfterOpeningDeduction + actualMomoNum + actualBankNum)
+                    : actualCashAfterOpeningDeduction,
+                  currency
+                )}
               </div>
               <div className="text-[10px] text-muted-foreground">
-                {isCeo
-                  ? `Open ${formatMoney(totalCompanyOpening, currency)}`
-                  : `Open ${formatMoney(openingBeforeTodayCash, currency)}`}
+                {confirmedOpeningCash !== null
+                  ? `Less ${formatMoney(confirmedOpeningCash, currency)} opening`
+                  : isCeo
+                    ? `Open ${formatMoney(totalCompanyOpening, currency)}`
+                    : `Open ${formatMoney(openingBeforeTodayCash, currency)}`}
               </div>
             </div>
           </div>
@@ -2521,6 +2637,86 @@ export function DailyClosingPage() {
               )}
             </div>
 
+            {/* Confirmed Previous Working Day Cash Deduction Banner */}
+            {openingConfirmationForDate && confirmedOpeningCash !== null && (
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/8 px-4 py-3 text-xs tabular-nums space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200">
+                    <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>
+                      Confirmed money left previous working day:{' '}
+                      <strong className="text-foreground">
+                        {formatMoney(confirmedOpeningCash, currency)}
+                      </strong>
+                      <span className="ml-1.5 text-muted-foreground">
+                        (by {openingConfirmationForDate.confirmedBy} ·{' '}
+                        {formatDateTime(openingConfirmationForDate.confirmedAt)})
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      Deducted from closing balance
+                    </span>
+                    {isCeo && !editingOpeningCash && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditOpeningCashAmt(String(confirmedOpeningCash));
+                          setEditOpeningCashNotes(openingConfirmationForDate.notes || '');
+                          setEditingOpeningCash(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted cursor-pointer"
+                      >
+                        <Pencil className="size-3" />
+                        Edit
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {isCeo && editingOpeningCash && (
+                  <div className="flex flex-wrap items-end gap-2 border-t border-emerald-500/20 pt-2">
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] font-semibold text-muted-foreground">Corrected Amount ({currency})</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={editOpeningCashAmt}
+                        onChange={(e) => setEditOpeningCashAmt(e.target.value)}
+                        className="block h-8 w-32 rounded border border-input bg-background px-2 text-xs tabular-nums"
+                      />
+                    </label>
+                    <label className="flex-1 min-w-[160px] space-y-0.5">
+                      <span className="text-[10px] font-semibold text-muted-foreground">Note</span>
+                      <input
+                        type="text"
+                        value={editOpeningCashNotes}
+                        onChange={(e) => setEditOpeningCashNotes(e.target.value)}
+                        placeholder="Reason for adjustment..."
+                        className="block h-8 w-full rounded border border-input bg-background px-2 text-xs"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={editOpeningCashBusy}
+                      onClick={(e) => void handleSaveOpeningCashEdit(e)}
+                      className="h-8 rounded bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      {editOpeningCashBusy ? 'Saving...' : 'Save'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingOpeningCash(false)}
+                      className="h-8 rounded border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="grid gap-4 sm:grid-cols-2">
               {/* Physical cash input (CEO & Staff) */}
               <div className="space-y-1.5">
@@ -2531,14 +2727,35 @@ export function DailyClosingPage() {
                   id="dc-cash-in-hand"
                   type="number"
                   step="0.01"
-                  placeholder={systemRecordedCash.toFixed(2)}
+                  placeholder={
+                    confirmedOpeningCash !== null
+                      ? round2(todaySystemCashNet + confirmedOpeningCash).toFixed(2)
+                      : systemRecordedCash.toFixed(2)
+                  }
                   value={actualCashInput}
                   onChange={(e) => setActualCashInput(e.target.value)}
                   className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/40"
                 />
+                {confirmedOpeningCash !== null && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-[11px] tabular-nums">
+                    <span className="text-muted-foreground">
+                      Less confirmed prev. day cash:{' '}
+                      <strong className="text-foreground">−{formatMoney(confirmedOpeningCash, currency)}</strong>
+                    </span>
+                    <span className="font-semibold text-foreground">
+                      Net closing: {formatMoney(actualCashAfterOpeningDeduction, currency)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
                   <span className="text-muted-foreground">
-                    System records: <strong className="text-foreground">{formatMoney(systemRecordedCash, currency)}</strong>
+                    {confirmedOpeningCash !== null ? "Today's system cash: " : 'System records: '}
+                    <strong className="text-foreground">
+                      {formatMoney(
+                        confirmedOpeningCash !== null ? todaySystemCashNet : systemRecordedCash,
+                        currency
+                      )}
+                    </strong>
                   </span>
                   <span
                     className={`font-semibold ${
@@ -4047,6 +4264,25 @@ export function DailyClosingPage() {
                 <span>Cash left at the end of the business day</span>
                 <span className="whitespace-nowrap">{formatMoney(expectedCash, currency)}</span>
               </div>
+              {confirmedOpeningCash !== null && (
+                <>
+                  <div className="flex items-start justify-between gap-4 text-rose-700 dark:text-rose-400 text-sm">
+                    <span>
+                      − Confirmed money left previous working day (by{' '}
+                      {openingConfirmationForDate?.confirmedBy})
+                    </span>
+                    <span className="whitespace-nowrap font-semibold">
+                      −{formatMoney(confirmedOpeningCash, currency)}
+                    </span>
+                  </div>
+                  <div className="border-t border-dashed border-border pt-2 flex items-start justify-between gap-4 text-base font-bold text-primary">
+                    <span>Day&apos;s closing cash balance (after opening cash deduction)</span>
+                    <span className="whitespace-nowrap">
+                      {formatMoney(actualCashAfterOpeningDeduction, currency)}
+                    </span>
+                  </div>
+                </>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span>
                   Today&apos;s physical cash available ({formatMoney(totalPhysicalCashAvailable, currency)}) = Deposits (
@@ -4860,6 +5096,28 @@ export function DailyClosingPage() {
                     {formatMoney(viewingClosing.offSystemMomoSales || 0, currency)}
                   </div>
                 </div>
+                {viewingClosing.openingCashConfirmed !== undefined && (
+                  <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/5 p-3">
+                    <div className="text-muted-foreground">Opening Cash Deducted</div>
+                    <div className="text-sm font-bold text-rose-700 dark:text-rose-400 mt-0.5">
+                      −{formatMoney(Number(viewingClosing.openingCashConfirmed || 0), currency)}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground mt-0.5">
+                      Net closing:{' '}
+                      <strong className="text-foreground">
+                        {formatMoney(
+                          Number(
+                            viewingClosing.closingCashAfterOpeningDeduction ??
+                              round2(
+                                viewingClosing.actualCash - Number(viewingClosing.openingCashConfirmed || 0)
+                              )
+                          ),
+                          currency
+                        )}
+                      </strong>
+                    </div>
+                  </div>
+                )}
                 <div className="rounded-lg border border-border p-3">
                   <div className="text-muted-foreground">Business / Personal Exp</div>
                   <div className="text-sm font-bold mt-0.5">

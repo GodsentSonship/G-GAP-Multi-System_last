@@ -11,6 +11,15 @@ const SCHEMA_CACHE_TTL_MS = 10 * 60 * 1000;
 
 const lastTableHashes = new Map<string, string>();
 const syncedTableIds = new Map<string, Set<string>>();
+const knownMissingColumns = new Map<string, Set<string>>();
+
+function extractMissingColumnFromPgrst204(
+  err: { code?: string; message?: string } | null | undefined
+): string | null {
+  if (!err || err.code !== 'PGRST204' || !err.message) return null;
+  const match = err.message.match(/Could not find the '([^']+)' column/i);
+  return match ? match[1] : null;
+}
 
 let lastSyncSummaryError: string | null = null;
 let lastSyncErrorsByTable: Record<string, string> = {};
@@ -494,11 +503,7 @@ function buildTableSpecs(state: DatabaseState): TableSyncSpec[] {
         invoice_number: str(sr.invoiceNumber),
         customer_name: str(sr.customerName, 'Customer'),
         rating: Math.min(5, Math.max(1, avg || 5)),
-        service_rating: num(sr.serviceRating, 5),
-        quality_rating: num(sr.qualityRating, 5),
-        timeliness_rating: num(sr.timelinessRating, 5),
         comment: str(sr.comments),
-        comments: str(sr.comments),
         published: true,
         created_at: toIsoTimestamp(sr.submittedAt),
       };
@@ -1187,14 +1192,40 @@ async function upsertTableRows(
   allowedCols?: Set<string>,
   allCurrentIds?: Set<string>
 ): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
-  const prepared = filterRowColumns(rows, allowedCols);
+  const missingSet = knownMissingColumns.get(table) || new Set<string>();
+  const stripMissing = (list: Record<string, unknown>[]) =>
+    missingSet.size === 0
+      ? list
+      : list.map((row) => {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(row)) {
+            if (!missingSet.has(k)) out[k] = v;
+          }
+          return out;
+        });
+
+  let prepared = stripMissing(filterRowColumns(rows, allowedCols));
   const currentIds = allCurrentIds || new Set(rows.map((r) => str(r.id)).filter(Boolean));
   const spec = TABLE_UNIQUE_CONSTRAINTS[table];
   let firstError: string | undefined;
 
   for (let i = 0; i < prepared.length; i += BATCH_SIZE) {
-    const chunk = prepared.slice(i, i + BATCH_SIZE);
-    const res = await client.from(table).upsert(chunk, { onConflict: 'id' });
+    let chunk = prepared.slice(i, i + BATCH_SIZE);
+    let res = await client.from(table).upsert(chunk, { onConflict: 'id' });
+
+    // Automatically adapt if Supabase schema cache lacks an optional/legacy column (PGRST204)
+    let strippedAttempts = 0;
+    while (res.error && res.error.code === 'PGRST204' && strippedAttempts < 10) {
+      const missingCol = extractMissingColumnFromPgrst204(res.error);
+      if (!missingCol || missingSet.has(missingCol)) break;
+      missingSet.add(missingCol);
+      knownMissingColumns.set(table, missingSet);
+      prepared = stripMissing(prepared);
+      chunk = prepared.slice(i, i + BATCH_SIZE);
+      strippedAttempts += 1;
+      res = await client.from(table).upsert(chunk, { onConflict: 'id' });
+    }
+
     if (!res.error) continue;
     if (isMissingTableError(res.error, res.status)) {
       return { ok: true, skipped: true };

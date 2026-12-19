@@ -30,6 +30,7 @@ import type {
   Customer,
   DailyClosingRecord,
   Department,
+  OpeningCashConfirmation,
   EmailNotificationLog,
   FormQuestionSection,
   Employee,
@@ -94,6 +95,7 @@ export interface DatabaseState {
   stockItems: StockItem[];
   stockCounts: StockCountRecord[];
   dailyClosings: DailyClosingRecord[];
+  openingCashConfirmations?: OpeningCashConfirmation[];
   purchaseOrders: PurchaseOrder[];
   moneyAccounts: MoneyAccount[];
   ledgerAccounts: LedgerAccount[];
@@ -1032,6 +1034,7 @@ function createInitialState(): DatabaseState {
     ],
     stockCounts: [],
     dailyClosings: [],
+    openingCashConfirmations: [],
     purchaseOrders: [
       {
         id: 'po-1',
@@ -1429,6 +1432,9 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     stockItems: Array.isArray(parsed.stockItems) ? parsed.stockItems : [],
     stockCounts: Array.isArray(parsed.stockCounts) ? parsed.stockCounts : [],
     dailyClosings: Array.isArray(parsed.dailyClosings) ? parsed.dailyClosings : [],
+    openingCashConfirmations: Array.isArray(parsed.openingCashConfirmations)
+      ? parsed.openingCashConfirmations
+      : [],
     purchaseOrders: Array.isArray(parsed.purchaseOrders) ? parsed.purchaseOrders : [],
     moneyAccounts: Array.isArray(parsed.moneyAccounts) ? parsed.moneyAccounts : [],
     ledgerAccounts: Array.isArray(parsed.ledgerAccounts) ? parsed.ledgerAccounts : [],

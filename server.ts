@@ -46,6 +46,7 @@ import type {
   DailyClosingEntry,
   DailyClosingEntryType,
   DailyClosingRecord,
+  OpeningCashConfirmation,
   EmailNotificationLog,
   FixedAsset,
   FixedAssetCategory,
@@ -5328,6 +5329,23 @@ async function startServer() {
               createdAt: c.createdAt,
               locked: true,
               redacted: true,
+            })),
+      openingCashConfirmations:
+        user.role === 'ceo'
+          ? byBiz(db.openingCashConfirmations || [])
+          : byBiz(db.openingCashConfirmations || []).map((o) => ({
+              id: o.id,
+              businessId: o.businessId,
+              businessDate: o.businessDate,
+              previousClosingDate: o.previousClosingDate,
+              confirmedAmount: o.confirmedAmount,
+              notes: o.notes,
+              confirmedBy: o.confirmedBy,
+              confirmedByUserId: o.confirmedByUserId,
+              confirmedAt: o.confirmedAt,
+              deductedFromClosing: o.deductedFromClosing,
+              lastEditedBy: o.lastEditedBy,
+              lastEditedAt: o.lastEditedAt,
             })),
       purchaseOrders: byBiz(db.purchaseOrders),
       moneyAccounts:
@@ -13095,6 +13113,155 @@ async function startServer() {
     };
   }
 
+  function redactOpeningConfirmationForStaff(o: OpeningCashConfirmation): OpeningCashConfirmation {
+    return {
+      id: o.id,
+      businessId: o.businessId,
+      businessDate: o.businessDate,
+      previousClosingDate: o.previousClosingDate,
+      confirmedAmount: o.confirmedAmount,
+      notes: o.notes,
+      confirmedBy: o.confirmedBy,
+      confirmedByUserId: o.confirmedByUserId,
+      confirmedAt: o.confirmedAt,
+      deductedFromClosing: o.deductedFromClosing,
+      lastEditedBy: o.lastEditedBy,
+      lastEditedAt: o.lastEditedAt,
+    };
+  }
+
+  // Opening Cash Confirmation (Welcome page on first login of the business day)
+  // Allows the first user who logs in on a working day to count and confirm physical cash left from the previous working day.
+  // Once confirmed, that amount is automatically deducted from the day's closing cash balance.
+  app.post('/api/workspace/opening-cash-confirmations', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+
+    const businessDate = String(req.body.businessDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
+      res.status(400).json({ error: 'Invalid business date format. Expected YYYY-MM-DD.' });
+      return;
+    }
+
+    if (!Array.isArray(db.openingCashConfirmations)) db.openingCashConfirmations = [];
+    const existing = db.openingCashConfirmations.find(
+      (o) => o.businessId === businessId && o.businessDate === businessDate
+    );
+    if (existing) {
+      res.status(409).json({
+        error: `Opening cash for ${businessDate} was already confirmed by ${existing.confirmedBy}.`,
+        confirmation: req.authUser!.role === 'ceo' ? existing : redactOpeningConfirmationForStaff(existing),
+      });
+      return;
+    }
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const rawAmt = Number(req.body.confirmedAmount);
+    if (!Number.isFinite(rawAmt) || rawAmt < 0) {
+      res.status(400).json({ error: 'Enter a valid non-negative cash amount left from the previous working day.' });
+      return;
+    }
+    const confirmedAmount = round2(rawAmt);
+    const notes = String(req.body.notes || '').trim() || undefined;
+
+    const previousClosing = (db.dailyClosings || [])
+      .filter((c) => c.businessId === businessId && (c.closingDate || '') < businessDate)
+      .sort(
+        (a, b) =>
+          (b.closingDate || '').localeCompare(a.closingDate || '') ||
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+      )[0];
+
+    const previousClosingDate = previousClosing?.closingDate;
+    const previousClosingCash =
+      previousClosing && Number.isFinite(Number(previousClosing.actualCash))
+        ? round2(Number(previousClosing.actualCash))
+        : undefined;
+    const variance =
+      previousClosingCash !== undefined ? round2(confirmedAmount - previousClosingCash) : undefined;
+
+    const confirmation: OpeningCashConfirmation = {
+      id: `occ-${Date.now()}`,
+      businessId,
+      businessDate,
+      previousClosingDate,
+      previousClosingCash,
+      confirmedAmount,
+      variance,
+      notes,
+      confirmedBy: req.authUser!.fullName,
+      confirmedByUserId: req.authUser!.id,
+      confirmedAt: new Date().toISOString(),
+      deductedFromClosing: true,
+    };
+
+    db.openingCashConfirmations.unshift(confirmation);
+    appendAudit(
+      db,
+      req.authUser!,
+      'confirmed opening cash',
+      businessDate,
+      `Counted & confirmed GHS ${confirmedAmount.toFixed(2)} left from previous working day${
+        previousClosingDate ? ` (${previousClosingDate})` : ''
+      }${notes ? ` · Note: ${notes}` : ''}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { reason: 'opening_cash_confirmed' });
+    res.status(201).json({
+      confirmation:
+        req.authUser!.role === 'ceo' ? confirmation : redactOpeningConfirmationForStaff(confirmation),
+    });
+  });
+
+  // CEO-only update of confirmed opening cash amount (preserves audit trail)
+  app.patch('/api/workspace/opening-cash-confirmations/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Access denied: only the CEO / Administrator can edit a confirmed opening cash record.',
+      });
+      return;
+    }
+    const db = getDb();
+    const id = String(req.params.id || '');
+    const existing = (db.openingCashConfirmations || []).find((o) => o.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'Opening cash confirmation not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, existing.businessId, res)) return;
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const rawAmt = Number(req.body.confirmedAmount);
+    if (!Number.isFinite(rawAmt) || rawAmt < 0) {
+      res.status(400).json({ error: 'Enter a valid non-negative cash amount.' });
+      return;
+    }
+    const prevAmt = existing.confirmedAmount;
+    existing.confirmedAmount = round2(rawAmt);
+    if (existing.previousClosingCash !== undefined) {
+      existing.variance = round2(existing.confirmedAmount - existing.previousClosingCash);
+    }
+    if (req.body.notes !== undefined) {
+      existing.notes = String(req.body.notes || '').trim() || undefined;
+    }
+    existing.lastEditedBy = req.authUser!.fullName;
+    existing.lastEditedAt = new Date().toISOString();
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'edited opening cash',
+      existing.businessDate,
+      `Updated confirmed opening cash from GHS ${prevAmt.toFixed(2)} to GHS ${existing.confirmedAmount.toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, existing.businessId, 'workspace:updated', {
+      reason: 'opening_cash_updated',
+    });
+    res.json({ confirmation: existing });
+  });
+
   // Daily Closing (Cash/MoMo/Bank reconciliation + off-system movements + optional EOD stock count)
   // Enforces once-per-day submission per business. Once submitted, locked for all non-CEO users.
   app.post('/api/workspace/daily-closings', requireAuth, (req: AuthedRequest, res) => {
@@ -13195,7 +13362,39 @@ async function startServer() {
       return;
     }
 
-    const cashVariance = round2(actualCash - expectedCash);
+    // Deduct confirmed opening cash left from previous working day when confirmed for this closing date
+    const openingConf = (db.openingCashConfirmations || []).find(
+      (o) => o.businessId === businessId && o.businessDate === closingDate
+    );
+    const systemCashInToday = round2(
+      paymentsOnDate
+        .filter((p) => {
+          const kindById = new Map<string, 'cash' | 'momo' | 'bank'>();
+          for (const a of bizAccounts) kindById.set(a.id, a.kind);
+          return resolvePaymentChannelKind(p, kindById) === 'cash';
+        })
+        .reduce((s, p) => s + Number(p.amount || 0), 0)
+    );
+    const systemCashOutToday = round2(
+      expensesOnDate
+        .filter((ex) => {
+          const acc = ex.moneyAccountId ? bizAccounts.find((a) => a.id === ex.moneyAccountId) : undefined;
+          return !acc || acc.kind === 'cash';
+        })
+        .reduce((s, ex) => s + Number(ex.amount || 0), 0)
+    );
+    const openingBeforeTodayCashServer = round2(
+      systemExpectedCash - (systemCashInToday - systemCashOutToday)
+    );
+    const closingCashAfterOpeningDeduction = openingConf
+      ? round2(actualCash - openingConf.confirmedAmount)
+      : undefined;
+    const expectedCashTodayNetClosing = openingConf
+      ? round2(expectedCash - openingBeforeTodayCashServer)
+      : expectedCash;
+    const cashVariance = openingConf
+      ? round2(closingCashAfterOpeningDeduction! - expectedCashTodayNetClosing)
+      : round2(actualCash - expectedCash);
     const momoVariance = isCeoUser ? round2(actualMomo - expectedMomo) : 0;
     const bankVariance = isCeoUser ? round2(actualBank - expectedBank) : 0;
     const bankReconciled = isCeoUser
@@ -13353,6 +13552,11 @@ async function startServer() {
       approvedBy: isCeoUser ? req.authUser!.fullName : undefined,
       approvedAt: isCeoUser ? new Date().toISOString() : undefined,
       adjustments: [],
+      openingCashConfirmed: openingConf?.confirmedAmount,
+      openingCashConfirmationId: openingConf?.id,
+      openingCashConfirmedBy: openingConf?.confirmedBy,
+      openingCashConfirmedAt: openingConf?.confirmedAt,
+      closingCashAfterOpeningDeduction,
     };
     if (!Array.isArray(db.dailyClosings)) db.dailyClosings = [];
     db.dailyClosings.unshift(closing);
@@ -13462,7 +13666,35 @@ async function startServer() {
       return;
     }
 
-    const cashVariance = round2(actualCash - expectedCash);
+    const openingConfEdit = (db.openingCashConfirmations || []).find(
+      (o) => o.businessId === businessId && o.businessDate === closingDate
+    );
+    const sysCashInEdit = round2(
+      paymentsOnDate
+        .filter((p) => {
+          const kindById = new Map<string, 'cash' | 'momo' | 'bank'>();
+          for (const a of bizAccounts) kindById.set(a.id, a.kind);
+          return resolvePaymentChannelKind(p, kindById) === 'cash';
+        })
+        .reduce((s, p) => s + Number(p.amount || 0), 0)
+    );
+    const sysCashOutEdit = round2(
+      expensesOnDate
+        .filter((ex) => {
+          const acc = ex.moneyAccountId ? bizAccounts.find((a) => a.id === ex.moneyAccountId) : undefined;
+          return !acc || acc.kind === 'cash';
+        })
+        .reduce((s, ex) => s + Number(ex.amount || 0), 0)
+    );
+    const openBeforeTodayCashEdit = round2(
+      systemExpectedCash - (sysCashInEdit - sysCashOutEdit)
+    );
+    const closingCashAfterOpenEdit = openingConfEdit
+      ? round2(actualCash - openingConfEdit.confirmedAmount)
+      : undefined;
+    const cashVariance = openingConfEdit
+      ? round2(closingCashAfterOpenEdit! - round2(expectedCash - openBeforeTodayCashEdit))
+      : round2(actualCash - expectedCash);
     const momoVariance = round2(actualMomo - expectedMomo);
     const bankVariance = round2(actualBank - expectedBank);
     const bankReconciled =
@@ -13550,6 +13782,11 @@ async function startServer() {
     existing.postedToAccounts = shouldPost;
     existing.notes = nextNotes;
     existing.locked = true;
+    existing.openingCashConfirmed = openingConfEdit?.confirmedAmount;
+    existing.openingCashConfirmationId = openingConfEdit?.id;
+    existing.openingCashConfirmedBy = openingConfEdit?.confirmedBy;
+    existing.openingCashConfirmedAt = openingConfEdit?.confirmedAt;
+    existing.closingCashAfterOpeningDeduction = closingCashAfterOpenEdit;
     existing.lastEditedBy = req.authUser!.fullName;
     existing.lastEditedAt = new Date().toISOString();
     existing.editReason = editReason;
@@ -15995,6 +16232,15 @@ async function startServer() {
     const snapshotFilename = createSafetySnapshot(db, `pre-reset-${scope || 'unknown'}`);
 
     const cleared: string[] = [];
+    if (scope === 'payments_expenses') {
+      const paymentCount = (db.payments || []).length;
+      const expenseCount = (db.expenses || []).length;
+      db.payments = [];
+      db.expenses = [];
+      cleared.push(
+        `Payments (${paymentCount} record${paymentCount === 1 ? '' : 's'}) and Expenses (${expenseCount} record${expenseCount === 1 ? '' : 's'}) cleared. Debts, unpaid/partial invoices, customers, and products & services were preserved.`
+      );
+    }
     if (scope === 'sales' || scope === 'all_transactions' || isFullWipe) {
       db.quotations = [];
       db.invoices = [];

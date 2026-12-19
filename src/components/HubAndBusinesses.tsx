@@ -21,6 +21,7 @@ import {
   Printer,
   Send,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Smartphone,
   Star,
@@ -31,6 +32,7 @@ import {
   UserCheck,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
@@ -201,8 +203,12 @@ function BusinessLogoUploader({
 }
 
 export function GlobalHubPage() {
-  const { workspace, user, activeBusiness, isAdmin, canCreateBusiness, navigate, setActiveBusinessId } = useApp();
+  const { workspace, user, activeBusiness, isAdmin, canCreateBusiness, navigate, setActiveBusinessId, refreshWorkspace, toast } = useApp();
   const isCeo = user?.role === 'ceo';
+  const [clearModalOpen, setClearModalOpen] = useState(false);
+  const [clearPhrase, setClearPhrase] = useState('');
+  const [clearPassword, setClearPassword] = useState('');
+  const [clearBusy, setClearBusy] = useState(false);
   const businesses = workspace?.businesses || [];
   const staffLandingPath = activeBusiness
     ? `/businesses/${activeBusiness.id}`
@@ -343,6 +349,20 @@ export function GlobalHubPage() {
             </button>
           );
         })}
+        {isCeo && (
+          <button
+            type="button"
+            onClick={() => {
+              setClearPhrase('');
+              setClearPassword('');
+              setClearModalOpen(true);
+            }}
+            className="ml-auto inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-destructive/40 bg-destructive/5 px-3 text-xs font-semibold text-destructive hover:bg-destructive/12 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Trash2 className="size-3.5" />
+            Clear Payments &amp; Expenses
+          </button>
+        )}
       </div>
 
       {/* Consolidated Financial KPIs */}
@@ -712,6 +732,148 @@ export function GlobalHubPage() {
           ))}
         </div>
       </div>
+
+      {/* CEO-only Clear All Payments & Expenses Confirmation Modal */}
+      {isCeo && clearModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          onClick={() => !clearBusy && setClearModalOpen(false)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (clearPhrase.trim().toUpperCase() !== 'RESET') {
+                toast('Type RESET to confirm clearing payments and expenses.', 'error');
+                return;
+              }
+              if (!clearPassword.trim()) {
+                toast('Enter your CEO / Administrator password to continue.', 'error');
+                return;
+              }
+              setClearBusy(true);
+              try {
+                const res = await api.resetSystemData({
+                  scope: 'payments_expenses',
+                  confirmPhrase: clearPhrase.trim(),
+                  password: clearPassword,
+                });
+                setClearModalOpen(false);
+                setClearPhrase('');
+                setClearPassword('');
+                await refreshWorkspace();
+                toast(
+                  `Cleared all payments and expenses.${
+                    res.snapshotFilename ? ` Safety backup saved: ${res.snapshotFilename}` : ''
+                  }`
+                );
+              } catch (err) {
+                toast((err as Error).message, 'error');
+              } finally {
+                setClearBusy(false);
+              }
+            }}
+            className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-destructive">
+                <ShieldAlert className="size-5 shrink-0" />
+                <h3 className="text-base font-semibold">Clear All Payments &amp; Expenses</h3>
+              </div>
+              <button
+                type="button"
+                disabled={clearBusy}
+                onClick={() => setClearModalOpen(false)}
+                className="rounded-md p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 space-y-1">
+                <div className="font-semibold text-destructive">Will be cleared:</div>
+                <ul className="list-disc pl-4 text-foreground/85 space-y-0.5 tabular-nums">
+                  <li>
+                    All recorded payments ({payments.length} record{payments.length === 1 ? '' : 's'} ·{' '}
+                    {formatMoney(financials.collected)})
+                  </li>
+                  <li>
+                    All recorded expenses ({expenses.length} record{expenses.length === 1 ? '' : 's'} ·{' '}
+                    {formatMoney(financials.spent)})
+                  </li>
+                </ul>
+              </div>
+
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-1">
+                <div className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  Will be kept safe (not cleared):
+                </div>
+                <ul className="list-disc pl-4 text-foreground/85 space-y-0.5 tabular-nums">
+                  <li>Debts &amp; written-off invoices</li>
+                  <li>
+                    Unpaid &amp; partial invoices ({financials.unpaidCount} outstanding ·{' '}
+                    {formatMoney(financials.receivables)} balance preserved)
+                  </li>
+                  <li>Customers ({customers.length})</li>
+                  <li>Products &amp; services list ({(workspace?.items || []).length})</li>
+                </ul>
+              </div>
+
+              <p className="text-[11px] text-muted-foreground">
+                An automatic safety backup is saved on the server right before clearing and can be restored anytime from Data Restore &amp; Reset → Safety Snapshots.
+              </p>
+            </div>
+
+            <div className="space-y-3 pt-1">
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold text-foreground">
+                  Type <code className="font-mono text-destructive">RESET</code> to confirm
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={clearPhrase}
+                  onChange={(e) => setClearPhrase(e.target.value)}
+                  placeholder="RESET"
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-destructive/40"
+                />
+              </label>
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold text-foreground">CEO / Administrator Password</span>
+                <input
+                  type="password"
+                  required
+                  value={clearPassword}
+                  onChange={(e) => setClearPassword(e.target.value)}
+                  placeholder="Enter your password"
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-destructive/40"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={clearBusy}
+                onClick={() => setClearModalOpen(false)}
+                className="h-9 rounded-md border border-border px-4 text-xs font-medium hover:bg-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={clearBusy || clearPhrase.trim().toUpperCase() !== 'RESET' || !clearPassword.trim()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-destructive px-4 text-xs font-semibold text-destructive-foreground hover:opacity-95 disabled:opacity-50 cursor-pointer"
+              >
+                <Trash2 className="size-3.5" />
+                {clearBusy ? 'Clearing...' : 'Clear Payments & Expenses'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

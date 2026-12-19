@@ -37,6 +37,7 @@ import type {
   MomoDailyBalance,
   MomoJournalEntry,
   MoneyAccount,
+  OpeningCashConfirmation,
   PayItem,
   PayePaymentRecord,
   Payment,
@@ -115,6 +116,7 @@ export interface WorkspaceData {
   stockItems: StockItem[];
   stockCounts?: StockCountRecord[];
   dailyClosings?: DailyClosingRecord[];
+  openingCashConfirmations?: OpeningCashConfirmation[];
   purchaseOrders: PurchaseOrder[];
   moneyAccounts: MoneyAccount[];
   ledgerAccounts: LedgerAccount[];
@@ -1279,7 +1281,7 @@ export const api = {
       { method: 'POST' }
     ),
   resetSystemData: (body: {
-    scope: 'sales' | 'payroll' | 'recruitment' | 'all_transactions' | 'wipe_all';
+    scope: 'payments_expenses' | 'sales' | 'payroll' | 'recruitment' | 'all_transactions' | 'wipe_all';
     confirmPhrase: string;
     password: string;
     removeNonAdminUsers?: boolean;
@@ -1663,6 +1665,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  confirmOpeningCash: (body: { businessId: string; businessDate?: string; confirmedAmount: number; notes?: string }) =>
+    request<{ confirmation: OpeningCashConfirmation }>('/api/workspace/opening-cash-confirmations', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateOpeningCashConfirmation: (id: string, body: { confirmedAmount: number; notes?: string }) =>
+    request<{ confirmation: OpeningCashConfirmation }>(
+      `/api/workspace/opening-cash-confirmations/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
   updateLoan: (id: string, body: Record<string, unknown>) =>
     request<BusinessLoan>(`/api/workspace/loans/${encodeURIComponent(id)}`, {
       method: 'PATCH',

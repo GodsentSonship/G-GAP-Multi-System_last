@@ -224,7 +224,7 @@ function downloadLegacyExcelTemplate() {
   downloadXlsxWorkbook(sheets, 'ggap-old-system-import-template.xlsx');
 }
 
-type ResetScope = 'wipe_all' | 'all_transactions' | 'sales' | 'payroll' | 'recruitment';
+type ResetScope = 'wipe_all' | 'payments_expenses' | 'all_transactions' | 'sales' | 'payroll' | 'recruitment';
 
 export function DataRestoreResetPage() {
   const { workspace, activeBusiness, user, refreshWorkspace, refreshPublic, toast } = useApp();
@@ -1014,6 +1014,11 @@ export function DataRestoreResetPage() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               {[
+                {
+                  scope: 'payments_expenses' as const,
+                  title: 'Clear All Payments & Expenses',
+                  desc: 'Deletes all recorded payments and expenses only. Keeps debts, unpaid/partial invoices, customers, and products & services intact.',
+                },
                 {
                   scope: 'all_transactions' as const,
                   title: 'Clear All Transactions Only',
