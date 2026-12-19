@@ -61,10 +61,49 @@ function hashRows(rows: Record<string, unknown>[]): string {
   return crypto.createHash('sha1').update(JSON.stringify(rows)).digest('hex');
 }
 
-function dedupeByComposite<T extends Record<string, unknown>>(
+interface UniqueConstraintSpec {
+  cols: string[];
+  mutateCol: string;
+  isEmail?: boolean;
+}
+
+const TABLE_UNIQUE_CONSTRAINTS: Record<string, UniqueConstraintSpec> = {
+  users: { cols: ['email'], mutateCol: 'email', isEmail: true },
+  items: { cols: ['business_id', 'sku'], mutateCol: 'sku' },
+  quotations: { cols: ['business_id', 'quote_number'], mutateCol: 'quote_number' },
+  invoices: { cols: ['business_id', 'invoice_number'], mutateCol: 'invoice_number' },
+  print_jobs: { cols: ['business_id', 'job_number'], mutateCol: 'job_number' },
+  stock_items: { cols: ['business_id', 'sku'], mutateCol: 'sku' },
+  purchase_orders: { cols: ['business_id', 'po_number'], mutateCol: 'po_number' },
+  ledger_accounts: { cols: ['business_id', 'code'], mutateCol: 'code' },
+  daily_closings: { cols: ['business_id', 'date'], mutateCol: 'date' },
+  employees: { cols: ['business_id', 'staff_code'], mutateCol: 'staff_code' },
+  apprenticeship_vouchers: { cols: ['serial_number'], mutateCol: 'serial_number' },
+};
+
+function shortIdHash(id: string): string {
+  return crypto.createHash('sha1').update(id).digest('hex').slice(0, 6);
+}
+
+function appendUniqueSuffix(base: string, suffix: string, isEmail = false): string {
+  const cleanBase = base.trim();
+  if (isEmail) {
+    const atIdx = cleanBase.indexOf('@');
+    if (atIdx > 0) {
+      return `${cleanBase.slice(0, atIdx)}+${suffix}${cleanBase.slice(atIdx)}`;
+    }
+  }
+  return `${cleanBase}-${suffix}`;
+}
+
+function compositeKeyFromRow(row: Record<string, unknown>, cols: string[]): string {
+  return cols.map((c) => str(row[c]).trim().toLowerCase()).join('::');
+}
+
+export function dedupeByComposite<T extends Record<string, unknown>>(
   rows: T[],
   keyFn: (row: T) => string,
-  makeUniqueField?: { field: keyof T; idField?: keyof T }
+  makeUniqueField?: { field: keyof T; idField?: keyof T; isEmail?: boolean }
 ): T[] {
   const seen = new Set<string>();
   return rows.map((row) => {
@@ -74,13 +113,28 @@ function dedupeByComposite<T extends Record<string, unknown>>(
       return row;
     }
     if (makeUniqueField) {
-      const idVal = str(row[makeUniqueField.idField || ('id' as keyof T)]).slice(0, 8);
-      const updated = {
-        ...row,
-        [makeUniqueField.field]: `${str(row[makeUniqueField.field])}-${idVal}`,
-      };
-      seen.add(keyFn(updated).toLowerCase());
-      return updated;
+      const rawId = str(row[makeUniqueField.idField || ('id' as keyof T)]);
+      const tail = rawId.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toLowerCase();
+      const baseSuffix = tail || shortIdHash(rawId || String(seen.size));
+      const baseVal = str(row[makeUniqueField.field]);
+      let attempt = 1;
+      let candidate: T;
+      let candidateKey: string;
+      do {
+        const suffix = attempt === 1 ? baseSuffix : `${baseSuffix}-${attempt}`;
+        candidate = {
+          ...row,
+          [makeUniqueField.field]: appendUniqueSuffix(
+            baseVal,
+            suffix,
+            Boolean(makeUniqueField.isEmail)
+          ),
+        };
+        candidateKey = keyFn(candidate).toLowerCase();
+        attempt += 1;
+      } while (seen.has(candidateKey));
+      seen.add(candidateKey);
+      return candidate;
     }
     return row;
   });
@@ -303,7 +357,7 @@ function buildTableSpecs(state: DatabaseState): TableSyncSpec[] {
       created_at: toIsoTimestamp(u.createdAt),
     })),
     (r) => str(r.email),
-    { field: 'email' }
+    { field: 'email', isEmail: true }
   );
 
   const customerRows = customers.map((c) => ({
@@ -988,24 +1042,218 @@ function buildTableSpecs(state: DatabaseState): TableSyncSpec[] {
   ];
 }
 
+async function fetchRemoteUniqueRows(
+  client: SupabaseClient,
+  table: string,
+  spec: UniqueConstraintSpec,
+  businessIds: string[]
+): Promise<Record<string, unknown>[] | null> {
+  const selectCols = Array.from(new Set(['id', ...spec.cols, spec.mutateCol])).join(',');
+  const results: Record<string, unknown>[] = [];
+  const pageSize = 1000;
+  for (let offset = 0; ; offset += pageSize) {
+    let query = client.from(table).select(selectCols).range(offset, offset + pageSize - 1);
+    if (spec.cols.includes('business_id') && businessIds.length > 0) {
+      query = query.in('business_id', businessIds);
+    }
+    const res = await query;
+    if (res.error) return null;
+    const page = (res.data || []) as unknown as Record<string, unknown>[];
+    results.push(...page);
+    if (page.length < pageSize) break;
+  }
+  return results;
+}
+
+/**
+ * Resolves PostgreSQL 23505 unique-constraint conflicts against rows already
+ * stored in Supabase under a different primary key `id`. Instead of deleting
+ * conflicting rows (which would cascade-delete child FK rows like `payments`),
+ * it safely frees the unique key by suffixing the remote row's unique column.
+ */
+async function resolveRemoteUniqueConflicts(
+  client: SupabaseClient,
+  table: string,
+  chunk: Record<string, unknown>[],
+  allCurrentIds: Set<string>,
+  allowedCols?: Set<string>
+): Promise<number> {
+  const spec = TABLE_UNIQUE_CONSTRAINTS[table];
+  if (!spec) return 0;
+  if (allowedCols && spec.cols.some((c) => !allowedCols.has(c))) return 0;
+
+  const bizIds = spec.cols.includes('business_id')
+    ? Array.from(new Set(chunk.map((r) => str(r.business_id)).filter(Boolean)))
+    : [];
+
+  const remoteRows = await fetchRemoteUniqueRows(client, table, spec, bizIds);
+  if (!remoteRows || remoteRows.length === 0) return 0;
+
+  const remoteByKey = new Map<string, Record<string, unknown>[]>();
+  const takenKeys = new Set<string>();
+  for (const remote of remoteRows) {
+    const key = compositeKeyFromRow(remote, spec.cols);
+    takenKeys.add(key);
+    const list = remoteByKey.get(key) || [];
+    list.push(remote);
+    remoteByKey.set(key, list);
+  }
+  for (const incoming of chunk) {
+    takenKeys.add(compositeKeyFromRow(incoming, spec.cols));
+  }
+
+  let reconciled = 0;
+  const updatedRemoteIds = new Set<string>();
+
+  for (const incoming of chunk) {
+    const incomingId = str(incoming.id);
+    const key = compositeKeyFromRow(incoming, spec.cols);
+    const matches = remoteByKey.get(key);
+    if (!matches) continue;
+
+    for (const remote of matches) {
+      const remoteId = str(remote.id);
+      if (!remoteId || remoteId === incomingId || updatedRemoteIds.has(remoteId)) continue;
+
+      const tag = allCurrentIds.has(remoteId) ? 'tmp' : 'old';
+      const baseVal = str(remote[spec.mutateCol]);
+      const idToken = shortIdHash(remoteId);
+      let attempt = 1;
+      let nextVal = '';
+      let nextKey = '';
+      do {
+        const suffix = attempt === 1 ? `${tag}-${idToken}` : `${tag}-${idToken}-${attempt}`;
+        nextVal = appendUniqueSuffix(baseVal, suffix, spec.isEmail);
+        nextKey = compositeKeyFromRow({ ...remote, [spec.mutateCol]: nextVal }, spec.cols);
+        attempt += 1;
+      } while (takenKeys.has(nextKey));
+
+      const upd = await client
+        .from(table)
+        .update({ [spec.mutateCol]: nextVal })
+        .eq('id', remoteId);
+      if (!upd.error) {
+        takenKeys.add(nextKey);
+        updatedRemoteIds.add(remoteId);
+        reconciled += 1;
+      }
+    }
+  }
+
+  return reconciled;
+}
+
+async function upsertSingleRowWithSuffixFallback(
+  client: SupabaseClient,
+  table: string,
+  row: Record<string, unknown>,
+  spec?: UniqueConstraintSpec
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await client.from(table).upsert([row], { onConflict: 'id' });
+  if (!res.error) return { ok: true };
+  if (isMissingTableError(res.error, res.status)) return { ok: true };
+  if (res.error.code !== '23505' || !spec) {
+    return { ok: false, error: formatErr(res.error, res.status) };
+  }
+
+  const rowId = str(row.id);
+  const baseVal = str(row[spec.mutateCol]);
+  const idToken =
+    rowId.replace(/[^a-zA-Z0-9]/g, '').slice(-6).toLowerCase() || shortIdHash(rowId || 'row');
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const suffix = attempt === 1 ? idToken : `${idToken}-${attempt}`;
+    const candidate = {
+      ...row,
+      [spec.mutateCol]: appendUniqueSuffix(baseVal, suffix, spec.isEmail),
+    };
+    const retry = await client.from(table).upsert([candidate], { onConflict: 'id' });
+    if (!retry.error) {
+      console.warn(
+        `[DB] public.${table}: resolved 23505 on row ${rowId} by setting ${spec.mutateCol}=${String(candidate[spec.mutateCol])}`
+      );
+      return { ok: true };
+    }
+    if (retry.error.code !== '23505') {
+      return { ok: false, error: formatErr(retry.error, retry.status) };
+    }
+  }
+  return { ok: false, error: formatErr(res.error, res.status) };
+}
+
 async function upsertTableRows(
   client: SupabaseClient,
   table: string,
   rows: Record<string, unknown>[],
-  allowedCols?: Set<string>
+  allowedCols?: Set<string>,
+  allCurrentIds?: Set<string>
 ): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
   const prepared = filterRowColumns(rows, allowedCols);
+  const currentIds = allCurrentIds || new Set(rows.map((r) => str(r.id)).filter(Boolean));
+  const spec = TABLE_UNIQUE_CONSTRAINTS[table];
+  let firstError: string | undefined;
+
   for (let i = 0; i < prepared.length; i += BATCH_SIZE) {
     const chunk = prepared.slice(i, i + BATCH_SIZE);
     const res = await client.from(table).upsert(chunk, { onConflict: 'id' });
-    if (res.error) {
-      if (isMissingTableError(res.error, res.status)) {
+    if (!res.error) continue;
+    if (isMissingTableError(res.error, res.status)) {
+      return { ok: true, skipped: true };
+    }
+
+    if (res.error.code === '23505') {
+      const reconciled = await resolveRemoteUniqueConflicts(
+        client,
+        table,
+        chunk,
+        currentIds,
+        allowedCols
+      );
+      if (reconciled > 0) {
+        console.warn(
+          `[DB] public.${table}: reconciled ${reconciled} conflicting remote unique key(s) before retry.`
+        );
+      }
+      const retryRes = await client.from(table).upsert(chunk, { onConflict: 'id' });
+      if (!retryRes.error) continue;
+      if (isMissingTableError(retryRes.error, retryRes.status)) {
         return { ok: true, skipped: true };
       }
-      return { ok: false, error: formatErr(res.error, res.status) };
+
+      // Fall back to row-by-row so one colliding row never blocks the rest of the batch
+      for (const row of chunk) {
+        const single = await upsertSingleRowWithSuffixFallback(client, table, row, spec);
+        if (!single.ok && !firstError) {
+          firstError = single.error;
+        }
+      }
+      continue;
+    }
+
+    return { ok: false, error: formatErr(res.error, res.status) };
+  }
+
+  return firstError ? { ok: false, error: firstError } : { ok: true };
+}
+
+async function fetchExistingIds(
+  client: SupabaseClient,
+  table: string,
+  ids: string[]
+): Promise<Set<string> | null> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0) return new Set();
+  const found = new Set<string>();
+  for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+    const res = await client
+      .from(table)
+      .select('id')
+      .in('id', uniqueIds.slice(i, i + BATCH_SIZE));
+    if (res.error) return null;
+    for (const row of (res.data || []) as Array<{ id?: unknown }>) {
+      if (row.id) found.add(String(row.id));
     }
   }
-  return { ok: true };
+  return found;
 }
 
 /**
@@ -1043,12 +1291,44 @@ export async function syncAllTablesToSupabase(
         continue;
       }
 
-      if (spec.rows.length > 0) {
+      let rowsToUpsert = spec.rows;
+      let partialForMissingParent = false;
+
+      if (spec.table === 'payments' && errors.invoices && rowsToUpsert.length > 0) {
+        const existingInvIds = await fetchExistingIds(
+          client,
+          'invoices',
+          rowsToUpsert.map((r) => str(r.invoice_id))
+        );
+        if (existingInvIds) {
+          const filtered = rowsToUpsert.filter((r) => existingInvIds.has(str(r.invoice_id)));
+          if (filtered.length < rowsToUpsert.length) {
+            partialForMissingParent = true;
+            rowsToUpsert = filtered;
+          }
+        }
+      } else if (spec.table === 'supplier_payments' && errors.suppliers && rowsToUpsert.length > 0) {
+        const existingSupIds = await fetchExistingIds(
+          client,
+          'suppliers',
+          rowsToUpsert.map((r) => str(r.supplier_id))
+        );
+        if (existingSupIds) {
+          const filtered = rowsToUpsert.filter((r) => existingSupIds.has(str(r.supplier_id)));
+          if (filtered.length < rowsToUpsert.length) {
+            partialForMissingParent = true;
+            rowsToUpsert = filtered;
+          }
+        }
+      }
+
+      if (rowsToUpsert.length > 0) {
         const res = await upsertTableRows(
           client,
           spec.table,
-          spec.rows,
-          schemaCols?.get(spec.table)
+          rowsToUpsert,
+          schemaCols?.get(spec.table),
+          currentIds
         );
         if (!res.ok && res.error) {
           errors[spec.table] = res.error;
@@ -1063,7 +1343,9 @@ export async function syncAllTablesToSupabase(
       if (isInitialBackfill) {
         syncedTableIds.set(spec.table, currentIds);
       }
-      lastTableHashes.set(spec.table, nextHash);
+      if (!partialForMissingParent) {
+        lastTableHashes.set(spec.table, nextHash);
+      }
     }
   }
 
@@ -1111,7 +1393,7 @@ export async function syncAllTablesToSupabase(
   if (isInitialBackfill) {
     console.log(
       `[DB] Relational Supabase backfill complete: synced ${syncedTables} non-empty tables` +
-        (errEntries.length > 0 ? ` (${errEntries.length} warnings: ${lastSyncSummaryError})` : ' with 0 errors.')
+        (errEntries.length > 0 ? ` (${errEntries.length} warnings: ${lastSyncSummaryError})` : ' cleanly.')
     );
   }
 

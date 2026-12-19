@@ -933,6 +933,28 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  recalculateItemsPricing: (body: {
+    businessId: string;
+    itemIds?: string[];
+    flexyNonDesignerRate: number;
+    flexyDesignerRate: number;
+    savNonDesignerRate: number;
+    savDesignerRate: number;
+    productionCostPercent: number;
+    recalculateLargeFormatPrices?: boolean;
+    recalculateCost?: boolean;
+    onlyMissingPrices?: boolean;
+    onlyMissingCost?: boolean;
+    updateBusinessDefaults?: boolean;
+  }) =>
+    request<{
+      updatedCount: number;
+      skippedCount: number;
+      businessUpdated: boolean;
+    }>('/api/workspace/items/recalculate-pricing', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateItem: (id: string, body: Record<string, unknown>) =>
     request<CatalogItem>(`/api/workspace/items/${encodeURIComponent(id)}`, {
       method: 'PATCH',

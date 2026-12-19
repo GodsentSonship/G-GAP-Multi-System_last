@@ -69,6 +69,7 @@ import {
   subCategoryToMaterial,
   type ParsedCatalogRow,
 } from '../lib/catalog';
+import { computeCatalogItemPricing } from '../lib/catalogPricing';
 import {
   downloadDebtorsTemplateXlsx,
   parseDebtorsSpreadsheetFile,
@@ -2133,9 +2134,42 @@ export function ItemsPage() {
   const [bulkErrors, setBulkErrors] = useState<string[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
 
+  // CEO / Administrator pricing calculator state
+  const isCeo = workspace?.user.role === 'ceo';
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [calcBusy, setCalcBusy] = useState(false);
+  const [calcScope, setCalcScope] = useState<'all' | 'filtered'>('all');
+  const [calcFlexyStd, setCalcFlexyStd] = useState('');
+  const [calcFlexyDes, setCalcFlexyDes] = useState('');
+  const [calcSavStd, setCalcSavStd] = useState('');
+  const [calcSavDes, setCalcSavDes] = useState('');
+  const [calcCostPct, setCalcCostPct] = useState('');
+  const [calcDoLfPrices, setCalcDoLfPrices] = useState(true);
+  const [calcDoCost, setCalcDoCost] = useState(true);
+  const [calcOnlyMissingPrices, setCalcOnlyMissingPrices] = useState(false);
+  const [calcOnlyMissingCost, setCalcOnlyMissingCost] = useState(false);
+  const [calcSaveDefaults, setCalcSaveDefaults] = useState(true);
+  const [calcShowAllRows, setCalcShowAllRows] = useState(false);
+
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const prodCostPct = activeBusiness?.productionCostPercent ?? 74;
+
+  function openPricingCalculator() {
+    setCalcFlexyStd(String(activeBusiness?.flexyPricePerSqft ?? 4));
+    setCalcFlexyDes(String(activeBusiness?.flexyPricePerSqftDesigner ?? 3));
+    setCalcSavStd(String(activeBusiness?.savPricePerSqft ?? 3.5));
+    setCalcSavDes(String(activeBusiness?.savPricePerSqftDesigner ?? 2.6));
+    setCalcCostPct(String(activeBusiness?.productionCostPercent ?? 74));
+    setCalcScope('all');
+    setCalcDoLfPrices(true);
+    setCalcDoCost(true);
+    setCalcOnlyMissingPrices(false);
+    setCalcOnlyMissingCost(false);
+    setCalcSaveDefaults(true);
+    setCalcShowAllRows(false);
+    setCalcOpen(true);
+  }
 
   function applyAddFormCalc(next: typeof form): typeof form {
     if (!isLargeFormatCategory(next.category)) return next;
@@ -2526,6 +2560,102 @@ export function ItemsPage() {
     });
   }, [editing, editIsLargeFormat, editSubCategory, activeBusiness]);
 
+  const calcSourceItems = useMemo(
+    () => (calcScope === 'filtered' ? items : allItems),
+    [calcScope, items, allItems]
+  );
+
+  const calcRates = useMemo(() => {
+    const parseNonNeg = (raw: string, fallback: number) => {
+      const n = Number(raw);
+      return raw.trim() !== '' && Number.isFinite(n) && n >= 0 ? n : fallback;
+    };
+    const rawPct = Number(calcCostPct);
+    return {
+      flexyNonDesignerRate: parseNonNeg(calcFlexyStd, activeBusiness?.flexyPricePerSqft ?? 4),
+      flexyDesignerRate: parseNonNeg(calcFlexyDes, activeBusiness?.flexyPricePerSqftDesigner ?? 3),
+      savNonDesignerRate: parseNonNeg(calcSavStd, activeBusiness?.savPricePerSqft ?? 3.5),
+      savDesignerRate: parseNonNeg(calcSavDes, activeBusiness?.savPricePerSqftDesigner ?? 2.6),
+      productionCostPercent:
+        calcCostPct.trim() !== '' && Number.isFinite(rawPct)
+          ? Math.min(100, Math.max(0, rawPct))
+          : (activeBusiness?.productionCostPercent ?? 74),
+    };
+  }, [calcFlexyStd, calcFlexyDes, calcSavStd, calcSavDes, calcCostPct, activeBusiness]);
+
+  const calcPreview = useMemo(() => {
+    if (!calcOpen) {
+      return {
+        rows: [],
+        changedCount: 0,
+        avgCost: 0,
+        avgNonDesigner: 0,
+        avgDesigner: 0,
+        lfCount: 0,
+        avgMargin: 0,
+        avgDesignerMargin: 0,
+      };
+    }
+    const rows = calcSourceItems.map((it) =>
+      computeCatalogItemPricing(it, {
+        ...calcRates,
+        recalculateLargeFormatPrices: calcDoLfPrices,
+        recalculateCost: calcDoCost,
+        onlyMissingPrices: calcOnlyMissingPrices,
+        onlyMissingCost: calcOnlyMissingCost,
+      })
+    );
+    const changedCount = rows.filter((r) => r.changed).length;
+    const avgCost = rows.length > 0 ? rows.reduce((s, r) => s + r.newCostPrice, 0) / rows.length : 0;
+    const avgNonDesigner = rows.length > 0 ? rows.reduce((s, r) => s + r.newUnitPrice, 0) / rows.length : 0;
+    const avgMargin = rows.length > 0 ? rows.reduce((s, r) => s + r.newMarginPercent, 0) / rows.length : 0;
+    const lfWithDes = rows.filter((r) => r.isLargeFormat && r.newDesignerUnitPrice !== undefined);
+    const avgDesigner =
+      lfWithDes.length > 0
+        ? lfWithDes.reduce((s, r) => s + (r.newDesignerUnitPrice ?? 0), 0) / lfWithDes.length
+        : 0;
+    const avgDesignerMargin =
+      lfWithDes.length > 0
+        ? lfWithDes.reduce((s, r) => s + (r.designerMarginPercent ?? 0), 0) / lfWithDes.length
+        : 0;
+    return {
+      rows,
+      changedCount,
+      avgCost,
+      avgNonDesigner,
+      avgDesigner,
+      lfCount: lfWithDes.length,
+      avgMargin,
+      avgDesignerMargin,
+    };
+  }, [calcOpen, calcSourceItems, calcRates, calcDoLfPrices, calcDoCost, calcOnlyMissingPrices, calcOnlyMissingCost]);
+
+  async function applyPricingCalculation() {
+    if (!isCeo || !bizId) return;
+    setCalcBusy(true);
+    try {
+      const res = await api.recalculateItemsPricing({
+        businessId: bizId,
+        itemIds: calcScope === 'filtered' ? items.map((i) => i.id) : undefined,
+        ...calcRates,
+        recalculateLargeFormatPrices: calcDoLfPrices,
+        recalculateCost: calcDoCost,
+        onlyMissingPrices: calcOnlyMissingPrices,
+        onlyMissingCost: calcOnlyMissingCost,
+        updateBusinessDefaults: calcSaveDefaults,
+      });
+      await refreshWorkspace();
+      setCalcOpen(false);
+      toast(
+        `Calculated & updated ${res.updatedCount} item${res.updatedCount === 1 ? '' : 's'}${res.businessUpdated ? ' and saved business defaults' : ''}.`
+      );
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setCalcBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2536,6 +2666,16 @@ export function ItemsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {isCeo && (
+            <button
+              type="button"
+              onClick={openPricingCalculator}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-emerald-600/35 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/15 cursor-pointer"
+            >
+              <Calculator className="size-3.5" />
+              Calculate Pricing
+            </button>
+          )}
           <button
             type="button"
             onClick={() => downloadCatalogTemplateXlsx(currency)}
@@ -3629,6 +3769,364 @@ export function ItemsPage() {
                   className="h-9 rounded-md bg-primary px-5 text-xs font-medium text-primary-foreground disabled:opacity-50 cursor-pointer"
                 >
                   {bulkBusy ? 'Importing...' : `Import ${bulkRows.length} item${bulkRows.length === 1 ? '' : 's'}`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CEO / Administrator Pricing Calculator Modal */}
+      {isCeo && calcOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => !calcBusy && setCalcOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-5xl max-h-[90vh] overflow-y-auto rounded-xl border border-border bg-card p-6 space-y-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold flex items-center gap-2">
+                  <Calculator className="size-5 text-emerald-700" />
+                  Calculate Cost, Non-Designer, Designer &amp; Margin
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  CEO / Administrator tool. Large Format items (including Labels) recalculate Non-Designer &amp; Designer prices from sq.ft rates (Labels &amp; SAV use SAV rates). Cost is calculated as a % of Non-Designer selling price.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !calcBusy && setCalcOpen(false)}
+                aria-label="Close calculator"
+                className="rounded p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">Flexy Non-Designer ({currency}/sq.ft)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={calcFlexyStd}
+                  onChange={(e) => setCalcFlexyStd(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">Flexy Designer ({currency}/sq.ft)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={calcFlexyDes}
+                  onChange={(e) => setCalcFlexyDes(e.target.value)}
+                  className="h-9 w-full rounded-md border border-primary/40 bg-primary/5 px-2.5 text-sm tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">SAV / Label Non-Designer ({currency}/sq.ft)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={calcSavStd}
+                  onChange={(e) => setCalcSavStd(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">SAV / Label Designer ({currency}/sq.ft)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={calcSavDes}
+                  onChange={(e) => setCalcSavDes(e.target.value)}
+                  className="h-9 w-full rounded-md border border-primary/40 bg-primary/5 px-2.5 text-sm tabular-nums"
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-muted-foreground">Production Cost Ratio (%)</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="100"
+                  value={calcCostPct}
+                  onChange={(e) => setCalcCostPct(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm tabular-nums"
+                />
+              </label>
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/30 p-3.5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+              <div className="space-y-1.5">
+                <span className="font-semibold text-foreground block">Scope</span>
+                <div className="flex items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="calcScope"
+                      checked={calcScope === 'all'}
+                      onChange={() => setCalcScope('all')}
+                    />
+                    All items ({allItems.length})
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="calcScope"
+                      checked={calcScope === 'filtered'}
+                      onChange={() => setCalcScope('filtered')}
+                    />
+                    Filtered ({items.length})
+                  </label>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={calcDoLfPrices}
+                    onChange={(e) => setCalcDoLfPrices(e.target.checked)}
+                  />
+                  <span>Recalculate Large Format prices</span>
+                </label>
+                <label className={`flex items-center gap-2 pl-5 ${calcDoLfPrices ? 'cursor-pointer' : 'opacity-50'}`}>
+                  <input
+                    type="checkbox"
+                    disabled={!calcDoLfPrices}
+                    checked={calcOnlyMissingPrices}
+                    onChange={(e) => setCalcOnlyMissingPrices(e.target.checked)}
+                  />
+                  <span className="text-muted-foreground">Only fill missing / zero prices</span>
+                </label>
+              </div>
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={calcDoCost}
+                    onChange={(e) => setCalcDoCost(e.target.checked)}
+                  />
+                  <span>Recalculate Cost from Non-Designer price</span>
+                </label>
+                <label className={`flex items-center gap-2 pl-5 ${calcDoCost ? 'cursor-pointer' : 'opacity-50'}`}>
+                  <input
+                    type="checkbox"
+                    disabled={!calcDoCost}
+                    checked={calcOnlyMissingCost}
+                    onChange={(e) => setCalcOnlyMissingCost(e.target.checked)}
+                  />
+                  <span className="text-muted-foreground">Only fill missing / zero cost</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="rounded-lg border border-border bg-background p-3">
+                <div className="text-[11px] font-medium text-muted-foreground">Items to Update</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums">
+                  {calcPreview.changedCount}{' '}
+                  <span className="text-xs font-normal text-muted-foreground">/ {calcPreview.rows.length}</span>
+                </div>
+              </div>
+              <div className="rounded-lg border border-border bg-background p-3">
+                <div className="text-[11px] font-medium text-muted-foreground">Avg. Cost</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums">
+                  {formatMoney(calcPreview.avgCost, currency)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border bg-background p-3">
+                <div className="text-[11px] font-medium text-muted-foreground">Avg. Non-Designer</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums">
+                  {formatMoney(calcPreview.avgNonDesigner, currency)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border bg-background p-3">
+                <div className="text-[11px] font-medium text-muted-foreground">Avg. Designer (LF)</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-primary">
+                  {calcPreview.lfCount > 0 ? formatMoney(calcPreview.avgDesigner, currency) : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border bg-background p-3">
+                <div className="text-[11px] font-medium text-muted-foreground">Avg. Margin</div>
+                <div
+                  className={`mt-0.5 text-lg font-semibold tabular-nums ${
+                    calcPreview.avgMargin >= 20
+                      ? 'text-emerald-700'
+                      : calcPreview.avgMargin > 0
+                        ? 'text-amber-700'
+                        : 'text-destructive'
+                  }`}
+                >
+                  {calcPreview.avgMargin.toFixed(1)}%
+                </div>
+                {calcPreview.lfCount > 0 && (
+                  <div className="text-[11px] text-muted-foreground tabular-nums">
+                    Designer: {calcPreview.avgDesignerMargin.toFixed(1)}%
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-border overflow-x-auto max-h-[340px] overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-muted text-muted-foreground z-10">
+                  <tr>
+                    <th className="px-3 py-2 text-left font-medium">Item</th>
+                    <th className="px-3 py-2 text-right font-medium">Cost</th>
+                    <th className="px-3 py-2 text-right font-medium">Non-Designer</th>
+                    <th className="px-3 py-2 text-right font-medium">Designer</th>
+                    <th className="px-3 py-2 text-right font-medium">Margin</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {(calcShowAllRows ? calcPreview.rows : calcPreview.rows.slice(0, 60)).map((r) => (
+                    <tr key={r.id} className={r.changed ? 'bg-emerald-500/5' : 'opacity-65'}>
+                      <td className="px-3 py-2">
+                        <div className="font-medium text-foreground">{r.name}</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          <span className="font-mono">{r.code}</span>
+                          {r.isLargeFormat && r.hasDimensions && r.areaSqft !== undefined
+                            ? ` · ${r.areaSqft} sq.ft (${r.material === 'sav' ? 'SAV' : 'Flexy'})`
+                            : r.isLargeFormat
+                              ? ` · per sq.ft (${r.material === 'sav' ? 'SAV' : 'Flexy'})`
+                              : ''}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
+                        {r.oldCostPrice !== r.newCostPrice ? (
+                          <>
+                            <span className="line-through text-muted-foreground mr-1.5">
+                              {formatMoney(r.oldCostPrice, currency)}
+                            </span>
+                            <span className="font-semibold text-foreground">
+                              {formatMoney(r.newCostPrice, currency)}
+                            </span>
+                          </>
+                        ) : (
+                          formatMoney(r.newCostPrice, currency)
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
+                        {r.oldUnitPrice !== r.newUnitPrice ? (
+                          <>
+                            <span className="line-through text-muted-foreground mr-1.5">
+                              {formatMoney(r.oldUnitPrice, currency)}
+                            </span>
+                            <span className="font-semibold text-foreground">
+                              {formatMoney(r.newUnitPrice, currency)}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="font-medium">{formatMoney(r.newUnitPrice, currency)}</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
+                        {r.isLargeFormat ? (
+                          r.oldDesignerUnitPrice !== r.newDesignerUnitPrice ? (
+                            <>
+                              {r.oldDesignerUnitPrice !== undefined && (
+                                <span className="line-through text-muted-foreground mr-1.5">
+                                  {formatMoney(r.oldDesignerUnitPrice, currency)}
+                                </span>
+                              )}
+                              <span className="font-semibold text-primary">
+                                {formatMoney(r.newDesignerUnitPrice ?? 0, currency)}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="font-medium text-primary">
+                              {r.newDesignerUnitPrice !== undefined
+                                ? formatMoney(r.newDesignerUnitPrice, currency)
+                                : '—'}
+                            </span>
+                          )
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">
+                        <span
+                          className={`font-semibold ${
+                            r.newMarginPercent >= 20
+                              ? 'text-emerald-700'
+                              : r.newMarginPercent > 0
+                                ? 'text-amber-700'
+                                : 'text-destructive'
+                          }`}
+                        >
+                          {r.newMarginPercent.toFixed(1)}%
+                        </span>
+                        {r.isLargeFormat && r.designerMarginPercent !== undefined && (
+                          <div className="text-[11px] text-muted-foreground">
+                            Des: {r.designerMarginPercent.toFixed(1)}%
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {calcPreview.rows.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-6 text-center text-muted-foreground">
+                        No catalogue items in this scope.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {calcPreview.rows.length > 60 && !calcShowAllRows && (
+              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                <span>Showing first 60 of {calcPreview.rows.length} items. All matching items will be updated.</span>
+                <button
+                  type="button"
+                  onClick={() => setCalcShowAllRows(true)}
+                  className="text-primary underline cursor-pointer"
+                >
+                  Show all rows
+                </button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border">
+              <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={calcSaveDefaults}
+                  onChange={(e) => setCalcSaveDefaults(e.target.checked)}
+                />
+                <span>Save these rates &amp; cost ratio as business defaults</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={calcBusy}
+                  onClick={() => setCalcOpen(false)}
+                  className="h-9 rounded-md border border-border px-4 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={calcBusy || (!calcDoLfPrices && !calcDoCost && !calcSaveDefaults)}
+                  onClick={() => void applyPricingCalculation()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-5 text-xs font-semibold text-primary-foreground disabled:opacity-50 cursor-pointer"
+                >
+                  <Calculator className="size-3.5" />
+                  {calcBusy
+                    ? 'Applying...'
+                    : `Apply to ${calcPreview.changedCount} item${calcPreview.changedCount === 1 ? '' : 's'}`}
                 </button>
               </div>
             </div>

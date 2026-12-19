@@ -93,6 +93,7 @@ import {
   customerWorkedInPeriod,
   normalizeSmsPhoneKey,
 } from './src/lib/bulkSmsAudience.ts';
+import { computeCatalogItemPricing } from './src/lib/catalogPricing.ts';
 import {
   checkNumbersOnWhatsapp,
   disconnectWhatsappSession,
@@ -9380,6 +9381,38 @@ async function startServer() {
     return { customerId: created.id, customerName: created.name, customer: created };
   }
 
+  function nextUniquePrefixedCode(
+    existingValues: Iterable<string>,
+    prefix: string,
+    startSeq: number,
+    pad = 4
+  ): string {
+    const used = new Set<string>();
+    const lowerPrefix = prefix.toLowerCase();
+    let maxSeq = startSeq - 1;
+    for (const raw of existingValues) {
+      const val = String(raw || '').trim().toLowerCase();
+      if (!val) continue;
+      used.add(val);
+      if (val.startsWith(lowerPrefix)) {
+        const rest = val.slice(lowerPrefix.length);
+        if (/^\d+$/.test(rest)) {
+          const parsed = Number(rest);
+          if (Number.isFinite(parsed) && parsed > maxSeq) {
+            maxSeq = parsed;
+          }
+        }
+      }
+    }
+    let seq = Math.max(1, maxSeq + 1);
+    let candidate = `${prefix}${String(seq).padStart(pad, '0')}`;
+    while (used.has(candidate.toLowerCase())) {
+      seq += 1;
+      candidate = `${prefix}${String(seq).padStart(pad, '0')}`;
+    }
+    return candidate;
+  }
+
   function autoEnsureCatalogItemsForLines(
     db: DatabaseState,
     authUser: UserAccount,
@@ -9443,7 +9476,11 @@ async function startServer() {
           : 'banner'
         : undefined;
 
-      const code = `PRT-${String(db.items.length + 52).padStart(4, '0')}`;
+      const code = nextUniquePrefixedCode(
+        db.items.filter((i) => i.businessId === businessId).map((i) => i.code),
+        'PRT-',
+        db.items.length + 52
+      );
       const newItem = {
         id: `itm-${Date.now()}-${idx}-${Math.floor(10 + Math.random() * 90)}`,
         businessId,
@@ -9483,16 +9520,11 @@ async function startServer() {
     }
     let code = String(req.body.code || '').trim();
     if (!code) {
-      let seq = db.items.length + 52;
-      const existingCodes = new Set(
-        db.items
-          .filter((i) => i.businessId === req.body.businessId)
-          .map((i) => i.code.toLowerCase())
+      code = nextUniquePrefixedCode(
+        db.items.filter((i) => i.businessId === req.body.businessId).map((i) => i.code),
+        'PRT-',
+        db.items.length + 52
       );
-      do {
-        code = `PRT-${String(seq).padStart(4, '0')}`;
-        seq += 1;
-      } while (existingCodes.has(code.toLowerCase()));
     }
     const dup = db.items.find(
       (i) =>
@@ -9713,7 +9745,13 @@ async function startServer() {
         return;
       }
 
-      const code = incomingCode || `PRT-${String(db.items.length + 52).padStart(4, '0')}`;
+      const code =
+        incomingCode ||
+        nextUniquePrefixedCode(
+          db.items.filter((i) => i.businessId === businessId).map((i) => i.code),
+          'PRT-',
+          db.items.length + 52
+        );
       db.items.unshift({
         id: `itm-${Date.now()}-${idx}-${Math.floor(10 + Math.random() * 90)}`,
         businessId,
@@ -9749,6 +9787,106 @@ async function startServer() {
     );
     saveDb(db);
     res.status(201).json({ created, updated, skipped, errors });
+  });
+
+  app.post('/api/workspace/items/recalculate-pricing', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Only the CEO / Administrator can recalculate catalogue pricing.',
+      });
+      return;
+    }
+    const db = getDb();
+    const businessId = String(req.body?.businessId || '').trim();
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const biz = db.businesses.find((b) => b.id === businessId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+
+    const parseRate = (raw: unknown, fallback: number): number => {
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : fallback;
+    };
+
+    const flexyNonDesignerRate = parseRate(req.body?.flexyNonDesignerRate, biz.flexyPricePerSqft ?? 4);
+    const flexyDesignerRate = parseRate(req.body?.flexyDesignerRate, biz.flexyPricePerSqftDesigner ?? 3);
+    const savNonDesignerRate = parseRate(req.body?.savNonDesignerRate, biz.savPricePerSqft ?? 3.5);
+    const savDesignerRate = parseRate(req.body?.savDesignerRate, biz.savPricePerSqftDesigner ?? 2.6);
+    const rawCostPct = Number(req.body?.productionCostPercent);
+    const productionCostPercent = Number.isFinite(rawCostPct)
+      ? Math.min(100, Math.max(0, Math.round(rawCostPct * 100) / 100))
+      : (biz.productionCostPercent ?? 74);
+
+    const recalculateLargeFormatPrices = req.body?.recalculateLargeFormatPrices !== false;
+    const recalculateCost = req.body?.recalculateCost !== false;
+    const onlyMissingPrices = Boolean(req.body?.onlyMissingPrices);
+    const onlyMissingCost = Boolean(req.body?.onlyMissingCost);
+    const updateBusinessDefaults = Boolean(req.body?.updateBusinessDefaults);
+
+    const allowedIds = Array.isArray(req.body?.itemIds)
+      ? new Set(req.body.itemIds.map((id: unknown) => String(id || '').trim()).filter(Boolean))
+      : null;
+
+    let updatedCount = 0;
+    let skippedCount = 0;
+
+    for (const item of db.items) {
+      if (item.businessId !== businessId) continue;
+      if (allowedIds && !allowedIds.has(item.id)) continue;
+
+      const calc = computeCatalogItemPricing(item, {
+        flexyNonDesignerRate,
+        flexyDesignerRate,
+        savNonDesignerRate,
+        savDesignerRate,
+        productionCostPercent,
+        recalculateLargeFormatPrices,
+        recalculateCost,
+        onlyMissingPrices,
+        onlyMissingCost,
+      });
+
+      if (!calc.changed) {
+        skippedCount += 1;
+        continue;
+      }
+
+      item.costPrice = calc.newCostPrice;
+      item.unitPrice = calc.newUnitPrice;
+      if (calc.isLargeFormat) {
+        item.subCategory = calc.subCategory;
+        item.material = calc.material;
+        item.designerUnitPrice = calc.newDesignerUnitPrice;
+        item.pricePerSqft = calc.pricePerSqft;
+        item.designerPricePerSqft = calc.designerPricePerSqft;
+      }
+      updatedCount += 1;
+    }
+
+    let businessUpdated = false;
+    if (updateBusinessDefaults) {
+      biz.flexyPricePerSqft = flexyNonDesignerRate;
+      biz.flexyPricePerSqftDesigner = flexyDesignerRate;
+      biz.savPricePerSqft = savNonDesignerRate;
+      biz.savPricePerSqftDesigner = savDesignerRate;
+      biz.productionCostPercent = productionCostPercent;
+      businessUpdated = true;
+    }
+
+    if (updatedCount > 0 || businessUpdated) {
+      appendAudit(
+        db,
+        req.authUser!,
+        'recalculated catalogue pricing',
+        `${updatedCount} item(s) updated`,
+        `Flexy ${flexyNonDesignerRate}/${flexyDesignerRate}, SAV ${savNonDesignerRate}/${savDesignerRate}, Cost ${productionCostPercent}%`
+      );
+      saveDb(db);
+    }
+
+    res.json({ updatedCount, skippedCount, businessUpdated });
   });
 
   app.patch('/api/workspace/items/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -9980,7 +10118,11 @@ async function startServer() {
       jobReference: String(req.body.jobReference || '').trim() || undefined,
       deliveryDate: String(req.body.deliveryDate || '').trim() || undefined,
       artworkStatus: String(req.body.artworkStatus || '').trim() || undefined,
-      quoteNumber: `QT-2026-${String(db.quotations.length + 1).padStart(4, '0')}`,
+      quoteNumber: nextUniquePrefixedCode(
+        db.quotations.filter((q) => q.businessId === req.body.businessId).map((q) => q.quoteNumber),
+        'QT-2026-',
+        db.quotations.length + 1
+      ),
       quoteDate: req.body.quoteDate || new Date().toISOString().slice(0, 10),
       expiryDate: req.body.expiryDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
       lines: normalized.lines,
@@ -10551,7 +10693,11 @@ async function startServer() {
       return;
     }
     qt.status = 'converted';
-    const invNum = `INV-2026-${String(db.invoices.length + 30).padStart(4, '0')}`;
+    const invNum = nextUniquePrefixedCode(
+      db.invoices.filter((i) => i.businessId === qt.businessId).map((i) => i.invoiceNumber),
+      'INV-2026-',
+      db.invoices.length + 30
+    );
     const subtotal = qt.subtotal ?? qt.total;
     const discountTotal = qt.discountTotal ?? 0;
     const taxAmount = qt.taxAmount ?? 0;
@@ -10676,7 +10822,11 @@ async function startServer() {
     const branch = req.body.branchId
       ? db.branches.find((b) => b.id === req.body.branchId && b.businessId === req.body.businessId)
       : undefined;
-    const invNum = `INV-2026-${String(db.invoices.length + 30).padStart(4, '0')}`;
+    const invNum = nextUniquePrefixedCode(
+      db.invoices.filter((i) => i.businessId === req.body.businessId).map((i) => i.invoiceNumber),
+      'INV-2026-',
+      db.invoices.length + 30
+    );
     const issueDate = req.body.issueDate || new Date().toISOString().slice(0, 10);
     const defaultDue = new Date(new Date(issueDate).getTime() + 5 * 86400000).toISOString().slice(0, 10);
     const invStatus: 'draft' | 'sent' | 'partial' | 'paid' = isDraft
@@ -11343,7 +11493,11 @@ async function startServer() {
       };
       db.customers.unshift(cust);
     }
-    const invNum = `INV-2026-${String(db.invoices.length + 30).padStart(4, '0')}`;
+    const invNum = nextUniquePrefixedCode(
+      db.invoices.filter((i) => i.businessId === ir.businessId).map((i) => i.invoiceNumber),
+      'INV-2026-',
+      db.invoices.length + 30
+    );
     const inv = {
       id: `inv-${Date.now()}`,
       businessId: ir.businessId,
@@ -12068,7 +12222,11 @@ async function startServer() {
     const job = {
       id: `pj-${Date.now()}`,
       businessId: req.body.businessId,
-      jobNumber: `JOB-2026-${String(db.printJobs.length + 9).padStart(4, '0')}`,
+      jobNumber: nextUniquePrefixedCode(
+        db.printJobs.filter((j) => j.businessId === req.body.businessId).map((j) => j.jobNumber),
+        'JOB-2026-',
+        db.printJobs.length + 9
+      ),
       title: String(req.body.title).trim(),
       customerId: cust?.id || null,
       customerName: cust?.name || req.body.customerName || 'Walk-in Client',
@@ -13415,7 +13573,11 @@ async function startServer() {
       db.moneyAccounts.find((m) => m.businessId === req.body.businessId);
 
     const poId = `po-${Date.now()}`;
-    const poNumber = `PO-2026-${String(db.purchaseOrders.length + 1).padStart(4, '0')}`;
+    const poNumber = nextUniquePrefixedCode(
+      db.purchaseOrders.filter((p) => p.businessId === req.body.businessId).map((p) => p.poNumber),
+      'PO-2026-',
+      db.purchaseOrders.length + 1
+    );
     let expenseId: string | undefined;
 
     if (totalAmount > 0 && req.body.recordExpense !== false) {
