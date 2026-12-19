@@ -838,27 +838,36 @@ export function DailyClosingPage() {
   ]);
 
   // Auto-calculate (not in system) = closing balance recorded by user − records kept in the system
+  // MoMo & Bank closing balances are strictly CEO-only, so non-CEO users never calculate or see MoMo/Bank diffs
   const hasActualCashInput = actualCashInput.trim() !== '' && Number.isFinite(Number(actualCashInput));
   const rawCashOutsideDiff = hasActualCashInput ? round2(Number(actualCashInput) - systemRecordedCash) : 0;
   const cashOutsideBox = hasActualCashInput ? Math.max(0, rawCashOutsideDiff) : 0;
 
   const hasActualMomoInput =
-    actualMomoInput !== null && actualMomoInput.trim() !== '' && Number.isFinite(Number(actualMomoInput));
+    isCeo &&
+    actualMomoInput !== null &&
+    actualMomoInput.trim() !== '' &&
+    Number.isFinite(Number(actualMomoInput));
   const rawMomoOutsideDiff = hasActualMomoInput ? round2(Number(actualMomoInput) - systemRecordedMomo) : 0;
   const momoOutsideBox = hasActualMomoInput ? Math.max(0, rawMomoOutsideDiff) : 0;
 
-  const hasAnyPerBankInput = perBankBase.some((b) => b.hasInput);
+  const hasAnyPerBankInput = isCeo && perBankBase.some((b) => b.hasInput);
   const hasAggregateBankInput =
-    actualBankInput !== null && actualBankInput.trim() !== '' && Number.isFinite(Number(actualBankInput));
-  const hasActualBankInput = perBankBase.length > 0 ? hasAnyPerBankInput : hasAggregateBankInput;
-  const rawBankOutsideDiff =
-    perBankBase.length > 0
+    isCeo &&
+    actualBankInput !== null &&
+    actualBankInput.trim() !== '' &&
+    Number.isFinite(Number(actualBankInput));
+  const hasActualBankInput = isCeo && (perBankBase.length > 0 ? hasAnyPerBankInput : hasAggregateBankInput);
+  const rawBankOutsideDiff = !isCeo
+    ? 0
+    : perBankBase.length > 0
       ? round2(perBankBase.reduce((s, b) => s + (b.hasInput ? b.rawDiff : 0), 0))
       : hasAggregateBankInput
         ? round2(Number(actualBankInput) - systemRecordedBank)
         : 0;
-  const bankOutsideBox =
-    perBankBase.length > 0
+  const bankOutsideBox = !isCeo
+    ? 0
+    : perBankBase.length > 0
       ? round2(perBankBase.reduce((s, b) => s + b.derivedOutside, 0))
       : hasAggregateBankInput
         ? Math.max(0, rawBankOutsideDiff)
@@ -1091,12 +1100,13 @@ export function DailyClosingPage() {
     systemReceiptsBreakdown.total + totals.offSystemTotal
   );
   const dayBalanceDiff = round2(totalMoneyAccountedFor - totalMoneyReceivedForBalance);
-  const isDayBalanced =
-    Math.abs(cashVar) < 0.01 &&
-    Math.abs(momoVar) < 0.01 &&
-    isBankReconciled &&
-    Math.abs(cashAndMomoIncomeDiff) < 0.01 &&
-    Math.abs(dayBalanceDiff) < 0.01;
+  const isDayBalanced = isCeo
+    ? Math.abs(cashVar) < 0.01 &&
+      Math.abs(momoVar) < 0.01 &&
+      isBankReconciled &&
+      Math.abs(cashAndMomoIncomeDiff) < 0.01 &&
+      Math.abs(dayBalanceDiff) < 0.01
+    : Math.abs(cashVar) < 0.01;
 
   function resetAllFormFields() {
     setReceivingMomoAccountId('');
@@ -1244,7 +1254,9 @@ export function DailyClosingPage() {
     e.preventDefault();
     if (!isDayBalanced) {
       toast(
-        `Day does not balance yet (difference: ${dayBalanceDiff >= 0 ? '+' : ''}${formatMoney(dayBalanceDiff, currency)}). Record any missing expense, deposit, or withdrawal, or recount Cash, MoMo & Bank until balanced.`,
+        isCeo
+          ? `Day does not balance yet (difference: ${dayBalanceDiff >= 0 ? '+' : ''}${formatMoney(dayBalanceDiff, currency)}). Record any missing expense, deposit, or withdrawal, or recount Cash, MoMo & Bank until balanced.`
+          : `Physical cash does not balance yet (difference: ${cashVar >= 0 ? '+' : ''}${formatMoney(cashVar, currency)}). Record any missing cash expense, deposit, or withdrawal, or recount cash until balanced.`,
         'error'
       );
       return;
@@ -1253,7 +1265,7 @@ export function DailyClosingPage() {
     setBusy(true);
     try {
       const bankRecPayload =
-        perBankRows.length > 0
+        isCeo && perBankRows.length > 0
           ? perBankRows.map((br) => ({
               moneyAccountId: br.moneyAccountId,
               actualClosing: br.actualClosing,
@@ -1281,14 +1293,18 @@ export function DailyClosingPage() {
         await api.createDailyClosing({
           businessId: bizId,
           closingDate,
-          totalMoneyReceivedReported: effectiveTotalReceived,
+          totalMoneyReceivedReported: isCeo ? effectiveTotalReceived : totalCashReceivedToday,
           expectedCash,
           actualCash: actualCashNum,
-          expectedMomo,
-          actualMomo: actualMomoNum,
-          expectedBank,
-          actualBank: actualBankNum,
-          bankReconciliations: bankRecPayload,
+          ...(isCeo
+            ? {
+                expectedMomo,
+                actualMomo: actualMomoNum,
+                expectedBank,
+                actualBank: actualBankNum,
+                bankReconciliations: bankRecPayload,
+              }
+            : {}),
           entries: compiledEntries,
           applyToAccounts,
           notes,
@@ -1778,13 +1794,283 @@ export function DailyClosingPage() {
       ) : (
         <form onSubmit={submitClosing} className="space-y-5">
           {/* ================================================================
-              CARD 1: 1. All money for today
+              CARD 1 (FIRST): 1. Record closing balances for the day
+              ================================================================ */}
+          <section
+            id="dc-closing-balances"
+            className="rounded-xl border border-primary/30 bg-card p-5 sm:p-6 space-y-5 scroll-mt-20"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-bold text-foreground">1. Record closing balances for the day</h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {isCeo
+                    ? 'Start here by entering your actual end-of-day Cash, MoMo, and Bank closing balances. Physical cash, MoMo, and Bank transfer (not in system) are calculated automatically below and cannot be edited.'
+                    : 'Start here by counting and entering the physical cash left at the end of the business day. Physical cash (not in system) is calculated automatically below. MoMo and Bank closing balances are restricted to the CEO / Administrator.'}
+                </p>
+              </div>
+              {isCeo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActualCashInput(String(systemRecordedCash));
+                    setActualMomoInput(String(systemRecordedMomo));
+                    if (perBankBase.length > 0) {
+                      const nextBanks: Record<string, string> = {};
+                      for (const b of perBankBase) nextBanks[b.moneyAccountId] = String(b.systemRecordedClosing);
+                      setBankActualInputs(nextBanks);
+                    } else {
+                      setActualBankInput(String(systemRecordedBank));
+                    }
+                  }}
+                  className="h-8 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+                >
+                  Match all to system
+                </button>
+              )}
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label className="block text-sm font-semibold text-foreground" htmlFor="dc-cash-in-hand">
+                  Cash left at the end of the business day
+                </label>
+                <input
+                  id="dc-cash-in-hand"
+                  type="number"
+                  step="0.01"
+                  placeholder={systemRecordedCash.toFixed(2)}
+                  value={actualCashInput}
+                  onChange={(e) => setActualCashInput(e.target.value)}
+                  className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                  <span className="text-muted-foreground">
+                    System records: <strong className="text-foreground">{formatMoney(systemRecordedCash, currency)}</strong>
+                  </span>
+                  <span
+                    className={`font-semibold ${
+                      Math.abs(cashVar) >= 0.01
+                        ? 'text-destructive'
+                        : cashOutsideBox > 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-muted-foreground'
+                    }`}
+                  >
+                    {Math.abs(cashVar) >= 0.01
+                      ? `Shortage: ${formatMoney(cashVar, currency)}`
+                      : `Not in system: ${formatMoney(cashOutsideBox, currency)}`}
+                  </span>
+                </div>
+              </div>
+
+              {isCeo ? (
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-semibold text-foreground" htmlFor="dc-momo-now">
+                    MoMo balance (end of day)
+                  </label>
+                  <input
+                    id="dc-momo-now"
+                    type="number"
+                    step="0.01"
+                    placeholder={systemRecordedMomo.toFixed(2)}
+                    value={actualMomoInput ?? ''}
+                    onChange={(e) => setActualMomoInput(e.target.value)}
+                    className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                    <span className="text-muted-foreground">
+                      System records: <strong className="text-foreground">{formatMoney(systemRecordedMomo, currency)}</strong>
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        Math.abs(momoVar) >= 0.01
+                          ? 'text-destructive'
+                          : momoOutsideBox > 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      {Math.abs(momoVar) >= 0.01
+                        ? `Shortage: ${formatMoney(momoVar, currency)}`
+                        : `Not in system: ${formatMoney(momoOutsideBox, currency)}`}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="text-sm font-semibold text-foreground flex items-center gap-1.5">
+                    <Lock className="size-3.5 text-muted-foreground" />
+                    MoMo &amp; Bank closing balances
+                  </div>
+                  <div className="flex h-11 w-full items-center gap-2 rounded-md border border-border bg-muted/40 px-3.5 text-xs font-medium text-muted-foreground">
+                    <ShieldCheck className="size-4 shrink-0" />
+                    Restricted — CEO / Administrator access only
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Only the CEO can view, record, or verify MoMo and Bank closing balances.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Bank-by-bank reconciliation table (CEO / Administrator ONLY) */}
+            {isCeo &&
+              (perBankRows.length > 0 ? (
+                <div className="rounded-lg border border-border overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/40 px-3.5 py-2.5 border-b border-border">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                      <Landmark className="size-4 text-primary" />
+                      Bank Cash Movement &amp; Closing Balance Reconciliation
+                    </span>
+                    <span
+                      className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                        isBankReconciled
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {isBankReconciled
+                        ? bankOutsideBox > 0
+                          ? `Reconciled (+${formatMoney(bankOutsideBox, currency)} not in system)`
+                          : 'All banks reconciled'
+                        : 'Variance detected'}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs tabular-nums">
+                      <thead className="bg-muted/20 text-muted-foreground border-b border-border">
+                        <tr>
+                          <th className="px-3 py-2 text-left font-medium">Bank Account</th>
+                          <th className="px-3 py-2 text-right font-medium">Opening</th>
+                          <th className="px-3 py-2 text-right font-medium">In (+)</th>
+                          <th className="px-3 py-2 text-right font-medium">Out (−)</th>
+                          <th className="px-3 py-2 text-right font-medium">System Record</th>
+                          <th className="px-3 py-2 text-right font-medium">Closing Balance</th>
+                          <th className="px-3 py-2 text-right font-medium">Not in System / Var</th>
+                          <th className="px-3 py-2 text-center font-medium">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {perBankRows.map((br, idx) => {
+                          const baseRow = perBankBase[idx];
+                          return (
+                            <tr key={br.moneyAccountId}>
+                              <td className="px-3 py-2 font-medium whitespace-nowrap">{br.accountName}</td>
+                              <td className="px-3 py-2 text-right text-muted-foreground">
+                                {formatMoney(br.openingBalance, currency)}
+                              </td>
+                              <td className="px-3 py-2 text-right text-emerald-700">
+                                <div>+{formatMoney(br.cashIn, currency)}</div>
+                                {(br.systemIn || 0) > 0 && (
+                                  <div className="text-[10px] text-muted-foreground">
+                                    Sys +{formatMoney(br.systemIn || 0, currency)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-right text-rose-700">
+                                <div>−{formatMoney(br.cashOut, currency)}</div>
+                                {(br.systemOut || 0) > 0 && (
+                                  <div className="text-[10px] text-muted-foreground">
+                                    Sys −{formatMoney(br.systemOut || 0, currency)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-right font-semibold">
+                                {formatMoney(baseRow?.systemRecordedClosing ?? br.expectedClosing, currency)}
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  placeholder={(baseRow?.systemRecordedClosing ?? br.expectedClosing).toFixed(2)}
+                                  value={bankActualInputs[br.moneyAccountId] ?? ''}
+                                  onChange={(e) =>
+                                    setBankActualInputs((prev) => ({
+                                      ...prev,
+                                      [br.moneyAccountId]: e.target.value,
+                                    }))
+                                  }
+                                  className="h-8 w-28 rounded-md border border-input bg-background px-2 text-right text-xs tabular-nums"
+                                />
+                              </td>
+                              <td
+                                className={`px-3 py-2 text-right font-semibold ${
+                                  !br.reconciled
+                                    ? 'text-destructive'
+                                    : (baseRow?.derivedOutside || 0) > 0
+                                      ? 'text-emerald-700'
+                                      : 'text-muted-foreground'
+                                }`}
+                              >
+                                {!br.reconciled
+                                  ? formatMoney(br.variance, currency)
+                                  : formatMoney(baseRow?.derivedOutside || 0, currency)}
+                              </td>
+                              <td className="px-3 py-2 text-center">
+                                {br.reconciled ? (
+                                  <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                    <CheckCircle2 className="size-3" />
+                                    OK
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                    <AlertTriangle className="size-3" />
+                                    Short
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-semibold text-foreground" htmlFor="dc-bank-now">
+                    Bank closing balance
+                  </label>
+                  <input
+                    id="dc-bank-now"
+                    type="number"
+                    step="0.01"
+                    placeholder={systemRecordedBank.toFixed(2)}
+                    value={actualBankInput ?? ''}
+                    onChange={(e) => setActualBankInput(e.target.value)}
+                    className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                    <span className="text-muted-foreground">
+                      System records: <strong className="text-foreground">{formatMoney(systemRecordedBank, currency)}</strong>
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        Math.abs(bankVar) >= 0.01
+                          ? 'text-destructive'
+                          : bankOutsideBox > 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      {Math.abs(bankVar) >= 0.01
+                        ? `Shortage: ${formatMoney(bankVar, currency)}`
+                        : `Not in system: ${formatMoney(bankOutsideBox, currency)}`}
+                    </span>
+                  </div>
+                </div>
+              ))}
+          </section>
+
+          {/* ================================================================
+              CARD 2: 2. All money for today
               ================================================================ */}
           <section className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-6">
             <div>
-              <h2 className="text-lg font-bold text-foreground">1. All money for today</h2>
+              <h2 className="text-lg font-bold text-foreground">2. All money for today</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                System payments are loaded above. Enter deposits, withdrawals, expenses, and susu here, then enter your closing balances in Section 3 — money not in the system is calculated automatically (closing balance − system records).
+                Money not in the system is calculated automatically from the closing balances recorded in Section 1 minus system records and cannot be typed in manually. Enter today&apos;s deposits, withdrawals, expenses, and susu below.
               </p>
             </div>
 
@@ -1809,14 +2095,28 @@ export function DailyClosingPage() {
                 </div>
                 <div className="rounded-md border border-border/70 bg-background px-3 py-2">
                   <div className="text-muted-foreground">MoMo balance (previous day)</div>
-                  <div className="text-sm font-bold text-foreground mt-0.5">
-                    {formatMoney(openingBeforeTodayMomo, currency)}
+                  <div className="text-sm font-bold text-foreground mt-0.5 flex items-center gap-1">
+                    {isCeo ? (
+                      formatMoney(openingBeforeTodayMomo, currency)
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                        <Lock className="size-3" />
+                        CEO only
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="rounded-md border border-border/70 bg-background px-3 py-2">
                   <div className="text-muted-foreground">Bank balance (previous day)</div>
-                  <div className="text-sm font-bold text-foreground mt-0.5">
-                    {formatMoney(openingBeforeTodayBank, currency)}
+                  <div className="text-sm font-bold text-foreground mt-0.5 flex items-center gap-1">
+                    {isCeo ? (
+                      formatMoney(openingBeforeTodayBank, currency)
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                        <Lock className="size-3" />
+                        CEO only
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1836,38 +2136,55 @@ export function DailyClosingPage() {
               <div>
                 <div className="text-muted-foreground">MoMo Received</div>
                 <div className="text-sm font-bold text-foreground mt-0.5">
-                  {formatMoney(totalMomoReceivedToday, currency)}
+                  {isCeo
+                    ? formatMoney(totalMomoReceivedToday, currency)
+                    : formatMoney(systemReceiptsBreakdown.momo, currency)}
                 </div>
                 <div className="text-[10px] text-muted-foreground">
-                  Sys {formatMoney(systemReceiptsBreakdown.momo, currency)} + Outside {formatMoney(momoOutsideBox, currency)}
+                  {isCeo
+                    ? `Sys ${formatMoney(systemReceiptsBreakdown.momo, currency)} + Outside ${formatMoney(momoOutsideBox, currency)}`
+                    : `System recorded (outside CEO only)`}
                 </div>
               </div>
               <div>
                 <div className="text-muted-foreground">Bank Transfer Received</div>
                 <div className="text-sm font-bold text-foreground mt-0.5">
-                  {formatMoney(totalBankReceivedToday, currency)}
+                  {isCeo
+                    ? formatMoney(totalBankReceivedToday, currency)
+                    : formatMoney(systemReceiptsBreakdown.bank, currency)}
                 </div>
                 <div className="text-[10px] text-muted-foreground">
-                  Sys {formatMoney(systemReceiptsBreakdown.bank, currency)} + Outside {formatMoney(bankOutsideBox, currency)}
+                  {isCeo
+                    ? `Sys ${formatMoney(systemReceiptsBreakdown.bank, currency)} + Outside ${formatMoney(bankOutsideBox, currency)}`
+                    : `System recorded (outside CEO only)`}
                 </div>
               </div>
               <div className="sm:border-l sm:border-border sm:pl-3">
-                <div className="text-muted-foreground font-medium">Day&apos;s Income Generated</div>
+                <div className="text-muted-foreground font-medium">
+                  {isCeo ? "Day's Income Generated" : 'System + Cash Income'}
+                </div>
                 <div className="text-base font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                  {formatMoney(effectiveTotalReceived, currency)}
+                  {formatMoney(
+                    isCeo
+                      ? effectiveTotalReceived
+                      : round2(totalCashReceivedToday + systemReceiptsBreakdown.momo + systemReceiptsBreakdown.bank),
+                    currency
+                  )}
                 </div>
                 <div className="text-[10px] text-muted-foreground">
-                  Cash+MoMo {formatMoney(cashAndMomoIncomeGenerated, currency)}
-                  {totalBankReceivedToday > 0 ? ` + Bank ${formatMoney(totalBankReceivedToday, currency)}` : ''}
+                  {isCeo
+                    ? `Cash+MoMo ${formatMoney(cashAndMomoIncomeGenerated, currency)}${totalBankReceivedToday > 0 ? ` + Bank ${formatMoney(totalBankReceivedToday, currency)}` : ''}`
+                    : 'MoMo/Bank outside receipts are CEO only'}
                 </div>
               </div>
             </div>
 
-            {/* Auto-calculated off-system receipts per channel (Closing balance − Records in system) */}
+            {/* Auto-calculated off-system receipts per channel (STRICTLY READ-ONLY) */}
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-foreground">
-                  Auto-Calculated Money Not in System (Closing Balance − System Records)
+                <span className="font-semibold text-foreground inline-flex items-center gap-1.5">
+                  <Lock className="size-3.5 text-muted-foreground" />
+                  Auto-Calculated Money Not in System (Read-Only — Closing Balance − System Records)
                 </span>
                 <button
                   type="button"
@@ -1878,31 +2195,37 @@ export function DailyClosingPage() {
                   }
                   className="font-semibold text-primary hover:underline cursor-pointer"
                 >
-                  Enter closing balances ↓
+                  Edit closing balances ↑
                 </button>
               </div>
               <div className="grid gap-4 sm:grid-cols-3">
-                {/* Physical cash received (auto-calculated) */}
+                {/* Physical cash received (auto-calculated, read-only) */}
                 <div className="space-y-1.5">
                   <div className="text-sm font-semibold text-foreground">
                     Physical cash (not in system)
                   </div>
                   <div
                     id="dc-cash-outside"
-                    className={`flex h-11 w-full items-center justify-between rounded-md border px-3.5 text-base font-bold tabular-nums ${
+                    role="textbox"
+                    aria-readonly="true"
+                    aria-label="Physical cash not in system (auto-calculated, read-only)"
+                    className={`flex h-11 w-full select-none items-center justify-between rounded-md border px-3.5 text-base font-bold tabular-nums ${
                       hasActualCashInput && rawCashOutsideDiff < -0.009
                         ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
                         : cashOutsideBox > 0
                           ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                          : 'border-border bg-muted/35 text-foreground'
+                          : 'border-border bg-muted/40 text-foreground'
                     }`}
                   >
                     <span>{formatMoney(cashOutsideBox, currency)}</span>
-                    <span className="text-[11px] font-medium text-muted-foreground">Auto</span>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                      <Lock className="size-3" />
+                      Auto
+                    </span>
                   </div>
                   <p className="text-xs text-muted-foreground tabular-nums">
                     {!hasActualCashInput ? (
-                      <>Enter closing cash balance below (system records: {formatMoney(systemRecordedCash, currency)}).</>
+                      <>Enter closing cash balance in Section 1 (system records: {formatMoney(systemRecordedCash, currency)}).</>
                     ) : rawCashOutsideDiff < -0.009 ? (
                       <span className="text-destructive font-medium">
                         {formatMoney(Number(actualCashInput), currency)} − {formatMoney(systemRecordedCash, currency)} ={' '}
@@ -1917,27 +2240,46 @@ export function DailyClosingPage() {
                   </p>
                 </div>
 
-                {/* MoMo received (auto-calculated) + receiving account */}
+                {/* MoMo received (auto-calculated, read-only; CEO only) */}
                 <div className="space-y-1.5">
                   <div className="text-sm font-semibold text-foreground">
                     MoMo received (not in system)
                   </div>
                   <div
                     id="dc-momo-outside"
-                    className={`flex h-11 w-full items-center justify-between rounded-md border px-3.5 text-base font-bold tabular-nums ${
-                      hasActualMomoInput && rawMomoOutsideDiff < -0.009
-                        ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                        : momoOutsideBox > 0
-                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                          : 'border-border bg-muted/35 text-foreground'
+                    role="textbox"
+                    aria-readonly="true"
+                    aria-label="MoMo received not in system (auto-calculated, read-only)"
+                    className={`flex h-11 w-full select-none items-center justify-between rounded-md border px-3.5 text-base font-bold tabular-nums ${
+                      !isCeo
+                        ? 'border-border bg-muted/40 text-muted-foreground'
+                        : hasActualMomoInput && rawMomoOutsideDiff < -0.009
+                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                          : momoOutsideBox > 0
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-border bg-muted/40 text-foreground'
                     }`}
                   >
-                    <span>{formatMoney(momoOutsideBox, currency)}</span>
-                    <span className="text-[11px] font-medium text-muted-foreground">Auto</span>
+                    {isCeo ? (
+                      <>
+                        <span>{formatMoney(momoOutsideBox, currency)}</span>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                          <Lock className="size-3" />
+                          Auto
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-xs font-medium">CEO / Admin only</span>
+                        <Lock className="size-3.5 shrink-0" />
+                      </>
+                    )}
                   </div>
                   <p className="text-xs text-muted-foreground tabular-nums">
-                    {!hasActualMomoInput ? (
-                      <>Enter closing MoMo balance below (system records: {formatMoney(systemRecordedMomo, currency)}).</>
+                    {!isCeo ? (
+                      <>Calculated automatically once the CEO records the MoMo closing balance.</>
+                    ) : !hasActualMomoInput ? (
+                      <>Enter closing MoMo balance in Section 1 (system records: {formatMoney(systemRecordedMomo, currency)}).</>
                     ) : rawMomoOutsideDiff < -0.009 ? (
                       <span className="text-destructive font-medium">
                         {formatMoney(Number(actualMomoInput), currency)} − {formatMoney(systemRecordedMomo, currency)} ={' '}
@@ -1950,7 +2292,7 @@ export function DailyClosingPage() {
                       </>
                     )}
                   </p>
-                  {momoAccounts.length > 1 && (
+                  {isCeo && momoAccounts.length > 1 && (
                     <select
                       value={receivingMomoAccountId}
                       onChange={(e) => setReceivingMomoAccountId(e.target.value)}
@@ -1968,27 +2310,46 @@ export function DailyClosingPage() {
                   )}
                 </div>
 
-                {/* Bank transfer received (auto-calculated) */}
+                {/* Bank transfer received (auto-calculated, read-only; CEO only) */}
                 <div className="space-y-1.5">
                   <div className="text-sm font-semibold text-foreground">
                     Bank transfer (not in system)
                   </div>
                   <div
                     id="dc-bank-outside"
-                    className={`flex h-11 w-full items-center justify-between rounded-md border px-3.5 text-base font-bold tabular-nums ${
-                      hasActualBankInput && rawBankOutsideDiff < -0.009
-                        ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                        : bankOutsideBox > 0
-                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                          : 'border-border bg-muted/35 text-foreground'
+                    role="textbox"
+                    aria-readonly="true"
+                    aria-label="Bank transfer not in system (auto-calculated, read-only)"
+                    className={`flex h-11 w-full select-none items-center justify-between rounded-md border px-3.5 text-base font-bold tabular-nums ${
+                      !isCeo
+                        ? 'border-border bg-muted/40 text-muted-foreground'
+                        : hasActualBankInput && rawBankOutsideDiff < -0.009
+                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                          : bankOutsideBox > 0
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-border bg-muted/40 text-foreground'
                     }`}
                   >
-                    <span>{formatMoney(bankOutsideBox, currency)}</span>
-                    <span className="text-[11px] font-medium text-muted-foreground">Auto</span>
+                    {isCeo ? (
+                      <>
+                        <span>{formatMoney(bankOutsideBox, currency)}</span>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                          <Lock className="size-3" />
+                          Auto
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-xs font-medium">CEO / Admin only</span>
+                        <Lock className="size-3.5 shrink-0" />
+                      </>
+                    )}
                   </div>
                   <p className="text-xs text-muted-foreground tabular-nums">
-                    {!hasActualBankInput ? (
-                      <>Enter closing bank balance(s) below (system records: {formatMoney(systemRecordedBank, currency)}).</>
+                    {!isCeo ? (
+                      <>Calculated automatically once the CEO records the Bank closing balance.</>
+                    ) : !hasActualBankInput ? (
+                      <>Enter closing bank balance(s) in Section 1 (system records: {formatMoney(systemRecordedBank, currency)}).</>
                     ) : rawBankOutsideDiff < -0.009 ? (
                       <span className="text-destructive font-medium">
                         Difference vs system records: {formatMoney(rawBankOutsideDiff, currency)} (below system — check shortage/expense)
@@ -2005,7 +2366,7 @@ export function DailyClosingPage() {
                       </>
                     )}
                   </p>
-                  {perBankBase.length === 0 && bankAccounts.length > 0 && (
+                  {isCeo && perBankBase.length === 0 && bankAccounts.length > 0 && (
                     <select
                       value={receivingBankAccountId}
                       onChange={(e) => setReceivingBankAccountId(e.target.value)}
@@ -2787,11 +3148,11 @@ export function DailyClosingPage() {
           </section>
 
           {/* ================================================================
-              CARD 2: 2. The system's calculation
+              CARD 3: 3. The system's calculation
               ================================================================ */}
           <section className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-bold text-foreground">2. The system&apos;s calculation</h2>
+              <h2 className="text-lg font-bold text-foreground">3. The system&apos;s calculation</h2>
               <button
                 type="button"
                 onClick={() => setShowChannelBridge((v) => !v)}
@@ -2876,7 +3237,7 @@ export function DailyClosingPage() {
 
             {/* Expandable 3-channel summary showing Opening + System + Off-System + Transfers - Expenses/Susu = Closing */}
             {showChannelBridge && (
-              <div className="grid gap-3 pt-2 sm:grid-cols-3 text-xs tabular-nums">
+              <div className={`grid gap-3 pt-2 ${isCeo ? 'sm:grid-cols-3' : 'sm:grid-cols-1 max-w-sm'} text-xs tabular-nums`}>
                 {[
                   {
                     label: 'Cash',
@@ -2889,28 +3250,32 @@ export function DailyClosingPage() {
                     offOut: round2(totals.officeExpCash + totals.personalExpCash + totals.susuCash),
                     exp: expectedCash,
                   },
-                  {
-                    label: 'Mobile Money (MoMo)',
-                    open: openingBeforeTodayMomo,
-                    sysIn: systemReceiptsBreakdown.momo,
-                    offIn: totals.offSystemMomo,
-                    xferIn: totals.cashDepositToMomo,
-                    xferOut: round2(totals.momoDepositToBank + totals.momoWithdrawToCash),
-                    sysOut: systemExpensesBreakdown.momo,
-                    offOut: round2(totals.officeExpMomo + totals.personalExpMomo + totals.susuMomo),
-                    exp: expectedMomo,
-                  },
-                  {
-                    label: 'Bank Transfer',
-                    open: openingBeforeTodayBank,
-                    sysIn: systemReceiptsBreakdown.bank,
-                    offIn: totals.offSystemBank,
-                    xferIn: round2(totals.cashDepositToBank + totals.momoDepositToBank),
-                    xferOut: totals.bankDrawToCash,
-                    sysOut: systemExpensesBreakdown.bank,
-                    offOut: round2(totals.officeExpBank + totals.personalExpBank + totals.bankDrawPersonal),
-                    exp: expectedBank,
-                  },
+                  ...(isCeo
+                    ? [
+                        {
+                          label: 'Mobile Money (MoMo)',
+                          open: openingBeforeTodayMomo,
+                          sysIn: systemReceiptsBreakdown.momo,
+                          offIn: totals.offSystemMomo,
+                          xferIn: totals.cashDepositToMomo,
+                          xferOut: round2(totals.momoDepositToBank + totals.momoWithdrawToCash),
+                          sysOut: systemExpensesBreakdown.momo,
+                          offOut: round2(totals.officeExpMomo + totals.personalExpMomo + totals.susuMomo),
+                          exp: expectedMomo,
+                        },
+                        {
+                          label: 'Bank Transfer',
+                          open: openingBeforeTodayBank,
+                          sysIn: systemReceiptsBreakdown.bank,
+                          offIn: totals.offSystemBank,
+                          xferIn: round2(totals.cashDepositToBank + totals.momoDepositToBank),
+                          xferOut: totals.bankDrawToCash,
+                          sysOut: systemExpensesBreakdown.bank,
+                          offOut: round2(totals.officeExpBank + totals.personalExpBank + totals.bankDrawPersonal),
+                          exp: expectedBank,
+                        },
+                      ]
+                    : []),
                 ].map((ch) => (
                   <div key={ch.label} className="rounded-lg border border-border bg-muted/25 p-3 space-y-1">
                     <div className="font-semibold text-foreground">{ch.label}</div>
@@ -2959,370 +3324,148 @@ export function DailyClosingPage() {
               </div>
             )}
 
-            {/* Day's Income Generated Reconciliation Proof */}
-            <div
-              className={`rounded-lg border p-3.5 text-xs tabular-nums space-y-3 ${
-                isDayBalanced
-                  ? 'border-emerald-500/40 bg-emerald-500/10'
-                  : 'border-rose-500/40 bg-rose-500/10'
-              }`}
-            >
-              <div className="flex items-center justify-between font-semibold text-foreground">
-                <span className="inline-flex items-center gap-1.5">
-                  {isDayBalanced ? (
-                    <CheckCircle2 className="size-4 text-emerald-700 dark:text-emerald-400" />
-                  ) : (
-                    <AlertTriangle className="size-4 text-rose-700 dark:text-rose-400" />
-                  )}
-                  Day&apos;s Income Generated Balance Check
-                </span>
-                <span
-                  className={
-                    isDayBalanced
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-rose-700 dark:text-rose-400'
-                  }
-                >
-                  {isDayBalanced ? 'Balanced (0.00)' : 'Not balanced'}
-                </span>
-              </div>
-
-              {/* Cash & MoMo Income Generated Proof (User's exact 6-part check) */}
-              <div className="rounded-md border border-border/60 bg-background/70 p-2.5 space-y-1">
-                <div className="font-semibold text-foreground text-[11px] uppercase tracking-wide">
-                  Cash &amp; MoMo Income Proof
-                </div>
-                <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
-                  <span>
-                    MoMo received (Sys {formatMoney(systemReceiptsBreakdown.momo, currency)} + Outside{' '}
-                    {formatMoney(totals.offSystemMomo, currency)}) + Physical cash received (Sys{' '}
-                    {formatMoney(systemReceiptsBreakdown.cash, currency)} + Outside{' '}
-                    {formatMoney(totals.offSystemCash, currency)})
-                  </span>
-                  <strong className="text-foreground">{formatMoney(cashAndMomoIncomeGenerated, currency)}</strong>
-                </div>
-                <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
-                  <span>
-                    Cash left at end of day ({formatMoney(actualCashNum, currency)}) + Cash deposit to bank (
-                    {formatMoney(totals.cashDepositToBank, currency)}) + MoMo balance left (
-                    {formatMoney(actualMomoNum, currency)}) + MoMo deposit to bank (
-                    {formatMoney(totals.momoDepositToBank, currency)})
-                    {cashAndMomoOutflowsAndSusu > 0
-                      ? ` + Cash & MoMo Expenses/Susu (${formatMoney(cashAndMomoOutflowsAndSusu, currency)})`
-                      : ''}
-                    {totals.bankDrawToCash > 0
-                      ? ` − Bank→Cash (${formatMoney(totals.bankDrawToCash, currency)})`
-                      : ''}
-                    {' '}− Physical cash from previous day ({formatMoney(openingBeforeTodayCash, currency)}) − Previous MoMo balance (
-                    {formatMoney(openingBeforeTodayMomo, currency)})
-                  </span>
-                  <strong className="text-foreground">{formatMoney(cashAndMomoAccountedIncome, currency)}</strong>
-                </div>
-                <div className="flex justify-between border-t border-border/60 pt-1 font-semibold">
-                  <span>Cash &amp; MoMo Income vs. Accounted</span>
-                  <span
-                    className={
-                      Math.abs(cashAndMomoIncomeDiff) < 0.01
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-rose-700 dark:text-rose-400'
-                    }
-                  >
-                    {cashAndMomoIncomeDiff >= 0 ? '+' : ''}
-                    {formatMoney(cashAndMomoIncomeDiff, currency)}
-                  </span>
-                </div>
-              </div>
-
-              {/* All-Channel Summary (includes Direct Bank Transfers) */}
-              <div className="space-y-1">
-                <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
-                  <span>
-                    Total day&apos;s income generated (Cash {formatMoney(totalCashReceivedToday, currency)} + MoMo{' '}
-                    {formatMoney(totalMomoReceivedToday, currency)} + Bank Transfer {formatMoney(totalBankReceivedToday, currency)})
-                  </span>
-                  <strong className="text-foreground">{formatMoney(totalMoneyReceivedForBalance, currency)}</strong>
-                </div>
-                <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
-                  <span>
-                    All outflows today (Expenses {formatMoney(round2(systemExpensesBreakdown.total + totals.officeExpTotal), currency)}, Personal{' '}
-                    {formatMoney(round2(totals.personalExpTotal + totals.bankDrawPersonal), currency)}, Susu {formatMoney(totals.susuTotal, currency)})
-                  </span>
-                  <span className="text-foreground">{formatMoney(totalOutflowsToday, currency)}</span>
-                </div>
-                <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
-                  <span>
-                    Net counted retained change (Cash {netCashRetainedActual >= 0 ? '+' : ''}
-                    {formatMoney(netCashRetainedActual, currency)}, MoMo{' '}
-                    {round2(actualMomoNum - openingBeforeTodayMomo) >= 0 ? '+' : ''}
-                    {formatMoney(round2(actualMomoNum - openingBeforeTodayMomo), currency)}, Bank{' '}
-                    {round2(actualBankNum - openingBeforeTodayBank) >= 0 ? '+' : ''}
-                    {formatMoney(round2(actualBankNum - openingBeforeTodayBank), currency)})
-                  </span>
-                  <span className="text-foreground">{formatMoney(totalDayMoneyRetainedActual, currency)}</span>
-                </div>
-                <div className="flex justify-between border-t border-border/70 pt-1.5 font-bold text-foreground">
-                  <span>Total accounted for vs. day&apos;s income generated</span>
-                  <span
-                    className={
-                      Math.abs(dayBalanceDiff) < 0.01
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-rose-700 dark:text-rose-400'
-                    }
-                  >
-                    {formatMoney(totalMoneyAccountedFor, currency)} (
-                    {dayBalanceDiff >= 0 ? '+' : ''}
-                    {formatMoney(dayBalanceDiff, currency)})
-                  </span>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* ================================================================
-              CARD 3: 3. Count your cash & reconcile bank
-              ================================================================ */}
-          <section
-            id="dc-closing-balances"
-            className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-5 scroll-mt-20"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-lg font-bold text-foreground">3. Enter closing balances (by the day)</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  Enter your actual end-of-day Cash, MoMo, and Bank closing balances. Any amount above system records is automatically calculated as received not in the system.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setActualCashInput(String(systemRecordedCash));
-                  setActualMomoInput(String(systemRecordedMomo));
-                  if (perBankBase.length > 0) {
-                    const nextBanks: Record<string, string> = {};
-                    for (const b of perBankBase) nextBanks[b.moneyAccountId] = String(b.systemRecordedClosing);
-                    setBankActualInputs(nextBanks);
-                  } else {
-                    setActualBankInput(String(systemRecordedBank));
-                  }
-                }}
-                className="h-8 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+            {/* Day's Income Generated Reconciliation Proof (Full Cash+MoMo+Bank for CEO; Cash-only for staff) */}
+            {isCeo ? (
+              <div
+                className={`rounded-lg border p-3.5 text-xs tabular-nums space-y-3 ${
+                  isDayBalanced
+                    ? 'border-emerald-500/40 bg-emerald-500/10'
+                    : 'border-rose-500/40 bg-rose-500/10'
+                }`}
               >
-                Match all to system
-              </button>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label className="block text-sm font-semibold text-foreground" htmlFor="dc-cash-in-hand">
-                  Cash left at the end of the business day
-                </label>
-                <input
-                  id="dc-cash-in-hand"
-                  type="number"
-                  step="0.01"
-                  placeholder={systemRecordedCash.toFixed(2)}
-                  value={actualCashInput}
-                  onChange={(e) => setActualCashInput(e.target.value)}
-                  className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/40"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
-                  <span className="text-muted-foreground">
-                    System records: <strong className="text-foreground">{formatMoney(systemRecordedCash, currency)}</strong>
+                <div className="flex items-center justify-between font-semibold text-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    {isDayBalanced ? (
+                      <CheckCircle2 className="size-4 text-emerald-700 dark:text-emerald-400" />
+                    ) : (
+                      <AlertTriangle className="size-4 text-rose-700 dark:text-rose-400" />
+                    )}
+                    Day&apos;s Income Generated Balance Check
                   </span>
                   <span
-                    className={`font-semibold ${
-                      Math.abs(cashVar) >= 0.01
-                        ? 'text-destructive'
-                        : cashOutsideBox > 0
+                    className={
+                      isDayBalanced
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-700 dark:text-rose-400'
+                    }
+                  >
+                    {isDayBalanced ? 'Balanced (0.00)' : 'Not balanced'}
+                  </span>
+                </div>
+
+                {/* Cash & MoMo Income Generated Proof (User's exact 6-part check) */}
+                <div className="rounded-md border border-border/60 bg-background/70 p-2.5 space-y-1">
+                  <div className="font-semibold text-foreground text-[11px] uppercase tracking-wide">
+                    Cash &amp; MoMo Income Proof
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                    <span>
+                      MoMo received (Sys {formatMoney(systemReceiptsBreakdown.momo, currency)} + Outside{' '}
+                      {formatMoney(totals.offSystemMomo, currency)}) + Physical cash received (Sys{' '}
+                      {formatMoney(systemReceiptsBreakdown.cash, currency)} + Outside{' '}
+                      {formatMoney(totals.offSystemCash, currency)})
+                    </span>
+                    <strong className="text-foreground">{formatMoney(cashAndMomoIncomeGenerated, currency)}</strong>
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                    <span>
+                      Cash left at end of day ({formatMoney(actualCashNum, currency)}) + Cash deposit to bank (
+                      {formatMoney(totals.cashDepositToBank, currency)}) + MoMo balance left (
+                      {formatMoney(actualMomoNum, currency)}) + MoMo deposit to bank (
+                      {formatMoney(totals.momoDepositToBank, currency)})
+                      {cashAndMomoOutflowsAndSusu > 0
+                        ? ` + Cash & MoMo Expenses/Susu (${formatMoney(cashAndMomoOutflowsAndSusu, currency)})`
+                        : ''}
+                      {totals.bankDrawToCash > 0
+                        ? ` − Bank→Cash (${formatMoney(totals.bankDrawToCash, currency)})`
+                        : ''}
+                      {' '}− Physical cash from previous day ({formatMoney(openingBeforeTodayCash, currency)}) − Previous MoMo balance (
+                      {formatMoney(openingBeforeTodayMomo, currency)})
+                    </span>
+                    <strong className="text-foreground">{formatMoney(cashAndMomoAccountedIncome, currency)}</strong>
+                  </div>
+                  <div className="flex justify-between border-t border-border/60 pt-1 font-semibold">
+                    <span>Cash &amp; MoMo Income vs. Accounted</span>
+                    <span
+                      className={
+                        Math.abs(cashAndMomoIncomeDiff) < 0.01
                           ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-muted-foreground'
-                    }`}
-                  >
-                    {Math.abs(cashVar) >= 0.01
-                      ? `Shortage: ${formatMoney(cashVar, currency)}`
-                      : `Not in system: ${formatMoney(cashOutsideBox, currency)}`}
-                  </span>
+                          : 'text-rose-700 dark:text-rose-400'
+                      }
+                    >
+                      {cashAndMomoIncomeDiff >= 0 ? '+' : ''}
+                      {formatMoney(cashAndMomoIncomeDiff, currency)}
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <div className="space-y-1.5">
-                <label className="block text-sm font-semibold text-foreground" htmlFor="dc-momo-now">
-                  MoMo balance (end of day)
-                </label>
-                <input
-                  id="dc-momo-now"
-                  type="number"
-                  step="0.01"
-                  placeholder={systemRecordedMomo.toFixed(2)}
-                  value={actualMomoInput ?? ''}
-                  onChange={(e) => setActualMomoInput(e.target.value)}
-                  className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/40"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
-                  <span className="text-muted-foreground">
-                    System records: <strong className="text-foreground">{formatMoney(systemRecordedMomo, currency)}</strong>
-                  </span>
-                  <span
-                    className={`font-semibold ${
-                      Math.abs(momoVar) >= 0.01
-                        ? 'text-destructive'
-                        : momoOutsideBox > 0
+                {/* All-Channel Summary (includes Direct Bank Transfers) */}
+                <div className="space-y-1">
+                  <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                    <span>
+                      Total day&apos;s income generated (Cash {formatMoney(totalCashReceivedToday, currency)} + MoMo{' '}
+                      {formatMoney(totalMomoReceivedToday, currency)} + Bank Transfer {formatMoney(totalBankReceivedToday, currency)})
+                    </span>
+                    <strong className="text-foreground">{formatMoney(totalMoneyReceivedForBalance, currency)}</strong>
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                    <span>
+                      All outflows today (Expenses {formatMoney(round2(systemExpensesBreakdown.total + totals.officeExpTotal), currency)}, Personal{' '}
+                      {formatMoney(round2(totals.personalExpTotal + totals.bankDrawPersonal), currency)}, Susu {formatMoney(totals.susuTotal, currency)})
+                    </span>
+                    <span className="text-foreground">{formatMoney(totalOutflowsToday, currency)}</span>
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2 text-muted-foreground">
+                    <span>
+                      Net counted retained change (Cash {netCashRetainedActual >= 0 ? '+' : ''}
+                      {formatMoney(netCashRetainedActual, currency)}, MoMo{' '}
+                      {round2(actualMomoNum - openingBeforeTodayMomo) >= 0 ? '+' : ''}
+                      {formatMoney(round2(actualMomoNum - openingBeforeTodayMomo), currency)}, Bank{' '}
+                      {round2(actualBankNum - openingBeforeTodayBank) >= 0 ? '+' : ''}
+                      {formatMoney(round2(actualBankNum - openingBeforeTodayBank), currency)})
+                    </span>
+                    <span className="text-foreground">{formatMoney(totalDayMoneyRetainedActual, currency)}</span>
+                  </div>
+                  <div className="flex justify-between border-t border-border/70 pt-1.5 font-bold text-foreground">
+                    <span>Total accounted for vs. day&apos;s income generated</span>
+                    <span
+                      className={
+                        Math.abs(dayBalanceDiff) < 0.01
                           ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-muted-foreground'
-                    }`}
-                  >
-                    {Math.abs(momoVar) >= 0.01
-                      ? `Shortage: ${formatMoney(momoVar, currency)}`
-                      : `Not in system: ${formatMoney(momoOutsideBox, currency)}`}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Bank-by-bank reconciliation table */}
-            {perBankRows.length > 0 ? (
-              <div className="rounded-lg border border-border overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/40 px-3.5 py-2.5 border-b border-border">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
-                    <Landmark className="size-4 text-primary" />
-                    Bank Cash Movement &amp; Closing Balance Reconciliation
-                  </span>
-                  <span
-                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                      isBankReconciled
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                    }`}
-                  >
-                    {isBankReconciled
-                      ? bankOutsideBox > 0
-                        ? `Reconciled (+${formatMoney(bankOutsideBox, currency)} not in system)`
-                        : 'All banks reconciled'
-                      : 'Variance detected'}
-                  </span>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs tabular-nums">
-                    <thead className="bg-muted/20 text-muted-foreground border-b border-border">
-                      <tr>
-                        <th className="px-3 py-2 text-left font-medium">Bank Account</th>
-                        <th className="px-3 py-2 text-right font-medium">Opening</th>
-                        <th className="px-3 py-2 text-right font-medium">In (+)</th>
-                        <th className="px-3 py-2 text-right font-medium">Out (−)</th>
-                        <th className="px-3 py-2 text-right font-medium">System Record</th>
-                        <th className="px-3 py-2 text-right font-medium">Closing Balance</th>
-                        <th className="px-3 py-2 text-right font-medium">Not in System / Var</th>
-                        <th className="px-3 py-2 text-center font-medium">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {perBankRows.map((br, idx) => {
-                        const baseRow = perBankBase[idx];
-                        return (
-                          <tr key={br.moneyAccountId}>
-                            <td className="px-3 py-2 font-medium whitespace-nowrap">{br.accountName}</td>
-                            <td className="px-3 py-2 text-right text-muted-foreground">
-                              {formatMoney(br.openingBalance, currency)}
-                            </td>
-                            <td className="px-3 py-2 text-right text-emerald-700">
-                              <div>+{formatMoney(br.cashIn, currency)}</div>
-                              {(br.systemIn || 0) > 0 && (
-                                <div className="text-[10px] text-muted-foreground">
-                                  Sys +{formatMoney(br.systemIn || 0, currency)}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-3 py-2 text-right text-rose-700">
-                              <div>−{formatMoney(br.cashOut, currency)}</div>
-                              {(br.systemOut || 0) > 0 && (
-                                <div className="text-[10px] text-muted-foreground">
-                                  Sys −{formatMoney(br.systemOut || 0, currency)}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-3 py-2 text-right font-semibold">
-                              {formatMoney(baseRow?.systemRecordedClosing ?? br.expectedClosing, currency)}
-                            </td>
-                            <td className="px-3 py-2 text-right">
-                              <input
-                                type="number"
-                                step="0.01"
-                                placeholder={(baseRow?.systemRecordedClosing ?? br.expectedClosing).toFixed(2)}
-                                value={bankActualInputs[br.moneyAccountId] ?? ''}
-                                onChange={(e) =>
-                                  setBankActualInputs((prev) => ({
-                                    ...prev,
-                                    [br.moneyAccountId]: e.target.value,
-                                  }))
-                                }
-                                className="h-8 w-28 rounded-md border border-input bg-background px-2 text-right text-xs tabular-nums"
-                              />
-                            </td>
-                            <td
-                              className={`px-3 py-2 text-right font-semibold ${
-                                !br.reconciled
-                                  ? 'text-destructive'
-                                  : (baseRow?.derivedOutside || 0) > 0
-                                    ? 'text-emerald-700'
-                                    : 'text-muted-foreground'
-                              }`}
-                            >
-                              {!br.reconciled
-                                ? formatMoney(br.variance, currency)
-                                : formatMoney(baseRow?.derivedOutside || 0, currency)}
-                            </td>
-                            <td className="px-3 py-2 text-center">
-                              {br.reconciled ? (
-                                <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                                  <CheckCircle2 className="size-3" />
-                                  OK
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                                  <AlertTriangle className="size-3" />
-                                  Short
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                          : 'text-rose-700 dark:text-rose-400'
+                      }
+                    >
+                      {formatMoney(totalMoneyAccountedFor, currency)} (
+                      {dayBalanceDiff >= 0 ? '+' : ''}
+                      {formatMoney(dayBalanceDiff, currency)})
+                    </span>
+                  </div>
                 </div>
               </div>
             ) : (
-              <div className="space-y-1.5">
-                <label className="block text-sm font-semibold text-foreground" htmlFor="dc-bank-now">
-                  Bank closing balance
-                </label>
-                <input
-                  id="dc-bank-now"
-                  type="number"
-                  step="0.01"
-                  placeholder={systemRecordedBank.toFixed(2)}
-                  value={actualBankInput ?? ''}
-                  onChange={(e) => setActualBankInput(e.target.value)}
-                  className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-base font-medium tabular-nums"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
-                  <span className="text-muted-foreground">
-                    System records: <strong className="text-foreground">{formatMoney(systemRecordedBank, currency)}</strong>
+              <div
+                className={`rounded-lg border p-3.5 text-xs tabular-nums space-y-1.5 ${
+                  isDayBalanced
+                    ? 'border-emerald-500/40 bg-emerald-500/10'
+                    : 'border-rose-500/40 bg-rose-500/10'
+                }`}
+              >
+                <div className="flex items-center justify-between font-semibold text-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    {isDayBalanced ? (
+                      <CheckCircle2 className="size-4 text-emerald-700 dark:text-emerald-400" />
+                    ) : (
+                      <AlertTriangle className="size-4 text-rose-700 dark:text-rose-400" />
+                    )}
+                    Physical Cash Balance Check
                   </span>
-                  <span
-                    className={`font-semibold ${
-                      Math.abs(bankVar) >= 0.01
-                        ? 'text-destructive'
-                        : bankOutsideBox > 0
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-muted-foreground'
-                    }`}
-                  >
-                    {Math.abs(bankVar) >= 0.01
-                      ? `Shortage: ${formatMoney(bankVar, currency)}`
-                      : `Not in system: ${formatMoney(bankOutsideBox, currency)}`}
+                  <span className={isDayBalanced ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}>
+                    {isDayBalanced ? 'Balanced (0.00)' : `Difference: ${cashVar >= 0 ? '+' : ''}${formatMoney(cashVar, currency)}`}
                   </span>
                 </div>
+                <p className="text-muted-foreground">
+                  Cash left at end of day ({formatMoney(actualCashNum, currency)}) vs. expected cash ({formatMoney(expectedCash, currency)}). MoMo and Bank closing balances are reconciled separately by the CEO / Administrator.
+                </p>
               </div>
             )}
           </section>
@@ -3335,9 +3478,11 @@ export function DailyClosingPage() {
               <div className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-900 dark:text-rose-200">
                 <AlertTriangle className="size-4 shrink-0 mt-0.5" />
                 <div>
-                  <strong className="block">Day must balance before closing</strong>
+                  <strong className="block">{isCeo ? 'Day must balance before closing' : 'Physical cash must balance before closing'}</strong>
                   <span>
-                    {`Difference of ${dayBalanceDiff >= 0 ? '+' : ''}${formatMoney(dayBalanceDiff, currency)} detected (Cash ${cashVar >= 0 ? '+' : ''}${formatMoney(cashVar, currency)}, MoMo ${momoVar >= 0 ? '+' : ''}${formatMoney(momoVar, currency)}, Bank ${bankVar >= 0 ? '+' : ''}${formatMoney(bankVar, currency)}). Record any missing expense, deposit, or withdrawal, or recount so all channels balance to ${formatMoney(0, currency)}.`}
+                    {isCeo
+                      ? `Difference of ${dayBalanceDiff >= 0 ? '+' : ''}${formatMoney(dayBalanceDiff, currency)} detected (Cash ${cashVar >= 0 ? '+' : ''}${formatMoney(cashVar, currency)}, MoMo ${momoVar >= 0 ? '+' : ''}${formatMoney(momoVar, currency)}, Bank ${bankVar >= 0 ? '+' : ''}${formatMoney(bankVar, currency)}). Record any missing expense, deposit, or withdrawal, or recount so all channels balance to ${formatMoney(0, currency)}.`
+                      : `Physical cash difference of ${cashVar >= 0 ? '+' : ''}${formatMoney(cashVar, currency)} detected. Record any missing cash expense, deposit, or withdrawal, or recount cash so it balances to ${formatMoney(0, currency)}.`}
                   </span>
                 </div>
               </div>
@@ -3345,9 +3490,11 @@ export function DailyClosingPage() {
               <div className="flex items-start gap-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-900 dark:text-emerald-200">
                 <CheckCircle2 className="size-4 shrink-0 mt-0.5" />
                 <div>
-                  <strong className="block">All money received today is balanced</strong>
+                  <strong className="block">{isCeo ? 'All money received today is balanced' : 'Physical cash is balanced'}</strong>
                   <span>
-                    Total received ({formatMoney(totalMoneyReceivedForBalance, currency)}) matches all outflows plus closing Cash, MoMo &amp; Bank balances with zero variance.
+                    {isCeo
+                      ? `Total received (${formatMoney(totalMoneyReceivedForBalance, currency)}) matches all outflows plus closing Cash, MoMo & Bank balances with zero variance.`
+                      : `Physical cash counted (${formatMoney(actualCashNum, currency)}) matches expected cash with zero variance. MoMo & Bank closing balances remain restricted to the CEO / Administrator.`}
                   </span>
                 </div>
               </div>
@@ -3410,7 +3557,7 @@ export function DailyClosingPage() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="text-xs text-muted-foreground tabular-nums">
-                End-of-day difference:{' '}
+                {isCeo ? 'End-of-day difference:' : 'Physical cash difference:'}{' '}
                 <strong
                   className={
                     isDayBalanced
@@ -3418,8 +3565,8 @@ export function DailyClosingPage() {
                       : 'text-destructive'
                   }
                 >
-                  {dayBalanceDiff >= 0 ? '+' : ''}
-                  {formatMoney(dayBalanceDiff, currency)}
+                  {(isCeo ? dayBalanceDiff : cashVar) >= 0 ? '+' : ''}
+                  {formatMoney(isCeo ? dayBalanceDiff : cashVar, currency)}
                   {isDayBalanced ? ' (Balanced)' : ' (Must be 0.00)'}
                 </strong>
               </div>

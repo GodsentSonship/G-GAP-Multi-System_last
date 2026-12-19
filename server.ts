@@ -5330,7 +5330,12 @@ async function startServer() {
               redacted: true,
             })),
       purchaseOrders: byBiz(db.purchaseOrders),
-      moneyAccounts: byBiz(db.moneyAccounts),
+      moneyAccounts:
+        user.role === 'ceo'
+          ? byBiz(db.moneyAccounts)
+          : byBiz(db.moneyAccounts).map((a) =>
+              a.kind === 'momo' || a.kind === 'bank' ? { ...a, balance: 0 } : a
+            ),
       ledgerAccounts: byBiz(db.ledgerAccounts),
       expenses:
         user.role === 'ceo'
@@ -5387,7 +5392,7 @@ async function startServer() {
         return result;
       })(),
       inquiries: isGlobal ? db.inquiries : [],
-      momoBalances: byBiz(db.momoBalances),
+      momoBalances: user.role === 'ceo' ? byBiz(db.momoBalances) : [],
       businessLoans: byBiz(db.businessLoans),
       assets: byBiz(db.assets || []),
       auditLogs: isAdmin
@@ -13105,6 +13110,8 @@ async function startServer() {
       (e) => e.businessId === businessId && (e.date || '').startsWith(closingDate)
     );
 
+    const isCeoUser = req.authUser!.role === 'ceo';
+
     const bankReconciliations = buildBankReconciliations(
       bizBankAccounts,
       bizAccounts,
@@ -13112,15 +13119,17 @@ async function startServer() {
       paymentsOnDate,
       expensesOnDate,
       parsed.entries,
-      req.body.bankReconciliations
+      isCeoUser ? req.body.bankReconciliations : undefined
     );
 
     const actualCash = round2(Number(req.body.actualCash ?? expectedCash));
-    const actualMomo = round2(Number(req.body.actualMomo ?? expectedMomo));
-    const actualBank =
-      Array.isArray(req.body.bankReconciliations) && bankReconciliations.length > 0
+    // MoMo & Bank closing balances are strictly CEO-only; staff submissions leave them at expected server balance
+    const actualMomo = isCeoUser ? round2(Number(req.body.actualMomo ?? expectedMomo)) : expectedMomo;
+    const actualBank = isCeoUser
+      ? Array.isArray(req.body.bankReconciliations) && bankReconciliations.length > 0
         ? round2(bankReconciliations.reduce((s, br) => s + br.actualClosing, 0))
-        : round2(Number(req.body.actualBank ?? expectedBank));
+        : round2(Number(req.body.actualBank ?? expectedBank))
+      : expectedBank;
 
     if (!Number.isFinite(actualCash) || !Number.isFinite(actualMomo) || !Number.isFinite(actualBank)) {
       res.status(400).json({ error: 'Actual counted balances must be valid numbers.' });
@@ -13128,18 +13137,21 @@ async function startServer() {
     }
 
     const cashVariance = round2(actualCash - expectedCash);
-    const momoVariance = round2(actualMomo - expectedMomo);
-    const bankVariance = round2(actualBank - expectedBank);
-    const bankReconciled =
-      Math.abs(bankVariance) < 0.01 && bankReconciliations.every((br) => br.reconciled);
-    const allChannelsBalanced =
-      Math.abs(cashVariance) < 0.01 && Math.abs(momoVariance) < 0.01 && bankReconciled;
+    const momoVariance = isCeoUser ? round2(actualMomo - expectedMomo) : 0;
+    const bankVariance = isCeoUser ? round2(actualBank - expectedBank) : 0;
+    const bankReconciled = isCeoUser
+      ? Math.abs(bankVariance) < 0.01 && bankReconciliations.every((br) => br.reconciled)
+      : true;
+    const allChannelsBalanced = isCeoUser
+      ? Math.abs(cashVariance) < 0.01 && Math.abs(momoVariance) < 0.01 && bankReconciled
+      : Math.abs(cashVariance) < 0.01;
     const notes = String(req.body.notes || '').trim();
 
     if (!allChannelsBalanced && !notes) {
       res.status(400).json({
-        error:
-          'Cash, MoMo, or Bank balances do not reconcile with recorded movements. Reconcile all channels or enter an explanation in Closing Notes.',
+        error: isCeoUser
+          ? 'Cash, MoMo, or Bank balances do not reconcile with recorded movements. Reconcile all channels or enter an explanation in Closing Notes.'
+          : 'Physical cash closing balance does not reconcile with recorded cash movements. Recount cash or enter an explanation in Closing Notes.',
       });
       return;
     }
@@ -13813,6 +13825,12 @@ async function startServer() {
   });
 
   app.post('/api/workspace/momo-balances', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Access denied: only the CEO / Administrator can access or record MoMo closing balances.',
+      });
+      return;
+    }
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
     const rec = {
