@@ -14,6 +14,7 @@ import {
   FilePenLine,
   FileSpreadsheet,
   FileWarning,
+  FolderPlus,
   Link2,
   Mail,
   MessageCircle,
@@ -2109,6 +2110,7 @@ export function ItemsPage() {
     code: '',
     category: 'General Printing' as CatalogCategory,
     subCategory: 'banner' as LargeFormatSubCategory,
+    customSubCategory: '',
     material: 'banner' as LargeFormatMaterial,
     dimensionUnit: 'ft' as DimensionUnit,
     length: '',
@@ -2121,9 +2123,19 @@ export function ItemsPage() {
     taxRate: '0',
     status: 'active' as 'active' | 'inactive',
   });
+  const [customSubFilter, setCustomSubFilter] = useState('all');
   const [editing, setEditing] = useState<CatalogItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CatalogItem | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // CEO-only Category & Sub-Category Manager state
+  const [catModalOpen, setCatModalOpen] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatSubsInput, setNewCatSubsInput] = useState('');
+  const [subDraftByCat, setSubDraftByCat] = useState<Record<string, string>>({});
+  const [renamingCatId, setRenamingCatId] = useState<string | null>(null);
+  const [renameCatValue, setRenameCatValue] = useState('');
+  const [catBusy, setCatBusy] = useState(false);
 
   // Bulk Excel upload state
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -2233,16 +2245,59 @@ export function ItemsPage() {
     [workspace?.items, bizId]
   );
 
+  const bizCategoryDefs = useMemo(
+    () => (workspace?.catalogCategories || []).filter((c) => c.businessId === bizId),
+    [workspace?.catalogCategories, bizId]
+  );
+  const getCategoryDefByName = (catName?: string | null) => {
+    const key = String(catName || '').trim().toLowerCase();
+    if (!key) return undefined;
+    return bizCategoryDefs.find((c) => c.name.trim().toLowerCase() === key);
+  };
+  const getCustomSubsForCategory = (catName?: string | null): string[] => {
+    return getCategoryDefByName(catName)?.subCategories || [];
+  };
+  const availableCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const c of UI_CATALOG_CATEGORIES) {
+      seen.add(c.toLowerCase());
+      list.push(c);
+    }
+    for (const def of bizCategoryDefs) {
+      const k = def.name.trim().toLowerCase();
+      if (k && !seen.has(k) && k !== 'labels') {
+        seen.add(k);
+        list.push(def.name);
+      }
+    }
+    for (const itm of allItems) {
+      const nm = String(itm.category || '').trim();
+      const k = nm.toLowerCase();
+      if (k && !seen.has(k) && k !== 'labels') {
+        seen.add(k);
+        list.push(nm);
+      }
+    }
+    return list;
+  }, [bizCategoryDefs, allItems]);
+
   const items = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = allItems
       .filter((i) => matchesCategoryAndSubCategory(i, categoryFilter, subCategoryFilter))
+      .filter((i) => {
+        if (customSubFilter === 'all') return true;
+        return String(i.customSubCategory || '').trim().toLowerCase() === customSubFilter.toLowerCase();
+      })
       .filter((i) => kindFilter === 'all' || (i.kind || 'service') === kindFilter)
       .filter((i) => statusFilter === 'all' || (i.status || 'active') === statusFilter)
       .filter((i) => {
         if (!q) return true;
         const subLbl = getLargeFormatSubCategoryLabel(getLargeFormatSubCategory(i));
-        return `${i.name} ${i.code} ${i.unit} ${i.category || ''} ${subLbl}`.toLowerCase().includes(q);
+        return `${i.name} ${i.code} ${i.unit} ${i.category || ''} ${subLbl} ${i.customSubCategory || ''}`
+          .toLowerCase()
+          .includes(q);
       });
     if (sortBy === 'price_desc') return [...list].sort((a, b) => b.unitPrice - a.unitPrice);
     if (sortBy === 'price_asc') return [...list].sort((a, b) => a.unitPrice - b.unitPrice);
@@ -2254,7 +2309,7 @@ export function ItemsPage() {
       });
     }
     return [...list].sort((a, b) => a.name.localeCompare(b.name));
-  }, [allItems, search, categoryFilter, subCategoryFilter, kindFilter, statusFilter, sortBy]);
+  }, [allItems, search, categoryFilter, subCategoryFilter, customSubFilter, kindFilter, statusFilter, sortBy]);
 
   const activeCount = allItems.filter((i) => (i.status || 'active') === 'active').length;
   const serviceCount = allItems.filter((i) => (i.kind || 'service') === 'service').length;
@@ -2295,6 +2350,7 @@ export function ItemsPage() {
         code: form.code,
         category: form.category,
         ...(isLF && effectiveSub ? { subCategory: effectiveSub } : {}),
+        ...(form.customSubCategory.trim() ? { customSubCategory: form.customSubCategory.trim() } : {}),
         kind: form.kind,
         unit: form.unit || (hasDims ? form.dimensionUnit : isLF ? 'sq.ft' : 'piece'),
         unitPrice: sell,
@@ -2317,6 +2373,7 @@ export function ItemsPage() {
         code: '',
         category: 'General Printing',
         subCategory: 'banner',
+        customSubCategory: '',
         material: 'banner',
         dimensionUnit: 'ft',
         length: '',
@@ -2353,6 +2410,7 @@ export function ItemsPage() {
         code: editing.code,
         category: isLF ? LARGE_FORMAT_CATEGORY : editing.category || 'Others',
         subCategory: isLF ? effectiveSub : undefined,
+        customSubCategory: editing.customSubCategory || '',
         kind: editing.kind || 'service',
         unit: editing.unit || (hasDims ? editing.dimensionUnit || 'ft' : isLF ? 'sq.ft' : 'piece'),
         unitPrice: Number(editing.unitPrice),
@@ -2667,14 +2725,29 @@ export function ItemsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {isCeo && (
-            <button
-              type="button"
-              onClick={openPricingCalculator}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-emerald-600/35 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/15 cursor-pointer"
-            >
-              <Calculator className="size-3.5" />
-              Calculate Pricing
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewCatName('');
+                  setNewCatSubsInput('');
+                  setRenamingCatId(null);
+                  setCatModalOpen(true);
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-primary/35 bg-primary/8 px-3 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer"
+              >
+                <FolderPlus className="size-3.5" />
+                Categories &amp; Sub-categories
+              </button>
+              <button
+                type="button"
+                onClick={openPricingCalculator}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-emerald-600/35 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/15 cursor-pointer"
+              >
+                <Calculator className="size-3.5" />
+                Calculate Pricing
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -2706,6 +2779,7 @@ export function ItemsPage() {
                   'SKU',
                   'Name',
                   'Category',
+                  'Sub-Category',
                   'Kind',
                   'Unit',
                   'Cost Price',
@@ -2718,10 +2792,17 @@ export function ItemsPage() {
                 items.map((i) => {
                   const margin = i.unitPrice > 0 ? ((i.unitPrice - i.costPrice) / i.unitPrice) * 100 : 0;
                   const isLF = isLargeFormatCategory(i.category);
+                  const subDisplay = [
+                    isLF ? getLargeFormatSubCategoryLabel(getLargeFormatSubCategory(i)) : '',
+                    i.customSubCategory || '',
+                  ]
+                    .filter(Boolean)
+                    .join(' / ');
                   return [
                     i.code,
                     i.name,
                     i.category || 'Others',
+                    subDisplay,
                     i.kind || 'service',
                     i.unit,
                     i.costPrice,
@@ -2836,40 +2917,73 @@ export function ItemsPage() {
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
             />
-            <select
-              value={form.category}
-              onChange={(e) => {
-                const nextCat = e.target.value as CatalogCategory;
-                const nextIsLF = isLargeFormatCategory(nextCat);
-                setForm((prev) =>
-                  applyAddFormCalc({
-                    ...prev,
-                    category: nextCat,
-                    material: nextIsLF ? subCategoryToMaterial(prev.subCategory) : prev.material,
-                    unit: nextIsLF ? prev.dimensionUnit : prev.unit === 'ft' || prev.unit === 'inches' || prev.unit === 'sq.ft' ? 'piece' : prev.unit,
-                    designerUnitPrice: nextIsLF ? prev.designerUnitPrice : '',
-                    length: nextIsLF ? prev.length : '',
-                    breadth: nextIsLF ? prev.breadth : '',
-                  })
-                );
-              }}
-              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-            >
-              {UI_CATALOG_CATEGORIES.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-            <select
-              value={form.kind}
-              onChange={(e) => setForm({ ...form, kind: e.target.value as 'service' | 'product' })}
-              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-            >
-              <option value="service">Service</option>
-              <option value="product">Product</option>
-            </select>
-          </div>
+              <select
+                value={form.category}
+                onChange={(e) => {
+                  const nextCat = e.target.value as CatalogCategory;
+                  const nextIsLF = isLargeFormatCategory(nextCat);
+                  setForm((prev) =>
+                    applyAddFormCalc({
+                      ...prev,
+                      category: nextCat,
+                      customSubCategory: '',
+                      material: nextIsLF ? subCategoryToMaterial(prev.subCategory) : prev.material,
+                      unit: nextIsLF ? prev.dimensionUnit : prev.unit === 'ft' || prev.unit === 'inches' || prev.unit === 'sq.ft' ? 'piece' : prev.unit,
+                      designerUnitPrice: nextIsLF ? prev.designerUnitPrice : '',
+                      length: nextIsLF ? prev.length : '',
+                      breadth: nextIsLF ? prev.breadth : '',
+                    })
+                  );
+                }}
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+              >
+                {availableCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={form.kind}
+                onChange={(e) => setForm({ ...form, kind: e.target.value as 'service' | 'product' })}
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+              >
+                <option value="service">Service</option>
+                <option value="product">Product</option>
+              </select>
+            </div>
+
+          {(getCustomSubsForCategory(form.category).length > 0 || isCeo) && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {getCustomSubsForCategory(form.category).length > 0 && (
+                <label className="flex items-center gap-2">
+                  <span className="font-medium text-muted-foreground whitespace-nowrap">Sub-category:</span>
+                  <select
+                    value={form.customSubCategory}
+                    onChange={(e) => setForm({ ...form, customSubCategory: e.target.value })}
+                    className="h-9 rounded-md border border-input bg-background px-3 text-xs"
+                  >
+                    <option value="">None / General</option>
+                    {getCustomSubsForCategory(form.category).map((sc) => (
+                      <option key={sc} value={sc}>
+                        {sc}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {isCeo && (
+                <button
+                  type="button"
+                  onClick={() => setCatModalOpen(true)}
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-dashed border-primary/45 px-2.5 text-[11px] font-medium text-primary hover:bg-primary/5 cursor-pointer"
+                >
+                  <Plus className="size-3" />
+                  Add / manage categories &amp; sub-categories
+                </button>
+              )}
+            </div>
+          )}
 
           {formIsLargeFormat && (
             <div className="rounded-lg border border-primary/30 bg-primary/5 p-4 space-y-3">
@@ -3110,6 +3224,7 @@ export function ItemsPage() {
                     ...editing,
                     category: nextCat,
                     subCategory: nextSub,
+                    customSubCategory: '',
                     unit: nextIsLF ? editing.dimensionUnit || 'ft' : editing.unit === 'sq.ft' || editing.unit === 'ft' || editing.unit === 'inches' ? 'piece' : editing.unit,
                     material: nextIsLF ? subCategoryToMaterial(nextSub) : undefined,
                     length: nextIsLF ? editing.length : undefined,
@@ -3121,7 +3236,7 @@ export function ItemsPage() {
               }}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             >
-              {UI_CATALOG_CATEGORIES.map((cat) => (
+              {availableCategories.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}
                 </option>
@@ -3136,6 +3251,31 @@ export function ItemsPage() {
               <option value="product">Product</option>
             </select>
           </div>
+
+          {(getCustomSubsForCategory(getDisplayCatalogCategory(editing.category)).length > 0 ||
+            editing.customSubCategory) && (
+            <label className="flex items-center gap-2 text-xs">
+              <span className="font-medium text-muted-foreground whitespace-nowrap">Sub-category:</span>
+              <select
+                value={editing.customSubCategory || ''}
+                onChange={(e) => setEditing({ ...editing, customSubCategory: e.target.value || undefined })}
+                className="h-9 rounded-md border border-input bg-background px-3 text-xs"
+              >
+                <option value="">None / General</option>
+                {getCustomSubsForCategory(getDisplayCatalogCategory(editing.category)).map((sc) => (
+                  <option key={sc} value={sc}>
+                    {sc}
+                  </option>
+                ))}
+                {editing.customSubCategory &&
+                  !getCustomSubsForCategory(getDisplayCatalogCategory(editing.category)).some(
+                    (s) => s.toLowerCase() === editing.customSubCategory!.toLowerCase()
+                  ) && (
+                    <option value={editing.customSubCategory}>{editing.customSubCategory}</option>
+                  )}
+              </select>
+            </label>
+          )}
 
           {editIsLargeFormat && (
             <div className="rounded-lg border border-primary/25 bg-background p-3 space-y-2">
@@ -3299,6 +3439,7 @@ export function ItemsPage() {
           onChange={(e) => {
             const nextCat = e.target.value;
             setCategoryFilter(nextCat);
+            setCustomSubFilter('all');
             if (nextCat !== 'all' && nextCat !== LARGE_FORMAT_CATEGORY) {
               setSubCategoryFilter('all');
             }
@@ -3306,7 +3447,7 @@ export function ItemsPage() {
           className="h-9 rounded-md border border-input bg-card px-3 text-xs font-medium"
         >
           <option value="all">All categories</option>
-          {UI_CATALOG_CATEGORIES.map((cat) => (
+          {availableCategories.map((cat) => (
             <option key={cat} value={cat}>
               {cat}
             </option>
@@ -3323,6 +3464,21 @@ export function ItemsPage() {
             {LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
               <option key={sc.value} value={sc.value}>
                 {sc.label}
+              </option>
+            ))}
+          </select>
+        )}
+        {categoryFilter !== 'all' && getCustomSubsForCategory(categoryFilter).length > 0 && (
+          <select
+            value={customSubFilter}
+            onChange={(e) => setCustomSubFilter(e.target.value)}
+            aria-label="Filter by custom sub-category"
+            className="h-9 rounded-md border border-input bg-card px-3 text-xs font-medium"
+          >
+            <option value="all">All {categoryFilter} sub-categories</option>
+            {getCustomSubsForCategory(categoryFilter).map((sc) => (
+              <option key={sc} value={sc}>
+                {sc}
               </option>
             ))}
           </select>
@@ -3418,6 +3574,11 @@ export function ItemsPage() {
                         {isLF && subLabel && (
                           <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-foreground">
                             {subLabel}
+                          </span>
+                        )}
+                        {item.customSubCategory && (
+                          <span className="inline-flex items-center rounded border border-primary/25 bg-primary/5 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                            {item.customSubCategory}
                           </span>
                         )}
                       </div>
@@ -3770,6 +3931,313 @@ export function ItemsPage() {
                 >
                   {bulkBusy ? 'Importing...' : `Import ${bulkRows.length} item${bulkRows.length === 1 ? '' : 's'}`}
                 </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CEO / Administrator Manage Categories & Sub-Categories Modal */}
+      {isCeo && catModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => !catBusy && setCatModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-xl border border-border bg-card p-6 space-y-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold flex items-center gap-2">
+                  <FolderPlus className="size-5 text-primary" />
+                  Manage Categories &amp; Sub-Categories
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  CEO / Administrator only. Add new categories or add sub-categories under any built-in or custom category.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={catBusy}
+                onClick={() => setCatModalOpen(false)}
+                className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            {/* Add New Category Form */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const name = newCatName.trim();
+                if (!name) return;
+                const subCategories = newCatSubsInput
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                setCatBusy(true);
+                try {
+                  await api.createCatalogCategory({ businessId: bizId, name, subCategories });
+                  setNewCatName('');
+                  setNewCatSubsInput('');
+                  await refreshWorkspace();
+                  toast(`Category "${name}" added.`);
+                } catch (err) {
+                  toast((err as Error).message, 'error');
+                } finally {
+                  setCatBusy(false);
+                }
+              }}
+              className="rounded-lg border border-primary/25 bg-primary/5 p-4 space-y-3"
+            >
+              <div className="text-xs font-semibold text-foreground">Add New Category</div>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <input
+                  required
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  placeholder="Category name (e.g. Graphic Design)"
+                  className="h-9 rounded-md border border-input bg-background px-3 text-xs"
+                />
+                <input
+                  value={newCatSubsInput}
+                  onChange={(e) => setNewCatSubsInput(e.target.value)}
+                  placeholder="Sub-categories, comma-separated (optional)"
+                  className="h-9 rounded-md border border-input bg-background px-3 text-xs"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={catBusy || !newCatName.trim()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground disabled:opacity-50 cursor-pointer"
+                >
+                  <Plus className="size-3.5" />
+                  {catBusy ? 'Adding...' : 'Add Category'}
+                </button>
+              </div>
+            </form>
+
+            {/* All Categories (Built-in + Custom) */}
+            <div className="space-y-3">
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Categories &amp; Sub-Categories ({availableCategories.length})
+              </div>
+              <div className="space-y-2.5">
+                {availableCategories.map((catName) => {
+                  const isBuiltIn = UI_CATALOG_CATEGORIES.some(
+                    (c) => c.toLowerCase() === catName.toLowerCase()
+                  );
+                  const def = getCategoryDefByName(catName);
+                  const subs = def?.subCategories || [];
+                  const itemCount = allItems.filter(
+                    (i) => (isBuiltIn && catName === LARGE_FORMAT_CATEGORY ? isLargeFormatCategory(i.category) : (i.category || 'Others').toLowerCase() === catName.toLowerCase())
+                  ).length;
+                  const draftVal = subDraftByCat[catName] || '';
+
+                  return (
+                    <div
+                      key={catName}
+                      className="rounded-lg border border-border bg-background p-3.5 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {def && renamingCatId === def.id ? (
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                const next = renameCatValue.trim();
+                                if (!next) return;
+                                setCatBusy(true);
+                                try {
+                                  await api.updateCatalogCategory(def.id, { name: next });
+                                  setRenamingCatId(null);
+                                  await refreshWorkspace();
+                                  toast(`Category renamed to "${next}".`);
+                                } catch (err) {
+                                  toast((err as Error).message, 'error');
+                                } finally {
+                                  setCatBusy(false);
+                                }
+                              }}
+                              className="flex items-center gap-1.5"
+                            >
+                              <input
+                                autoFocus
+                                value={renameCatValue}
+                                onChange={(e) => setRenameCatValue(e.target.value)}
+                                className="h-7 rounded border border-input bg-card px-2 text-xs font-semibold"
+                              />
+                              <button
+                                type="submit"
+                                disabled={catBusy}
+                                className="h-7 rounded bg-primary px-2.5 text-[11px] font-semibold text-primary-foreground cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRenamingCatId(null)}
+                                className="h-7 rounded border border-border px-2 text-[11px] cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          ) : (
+                            <>
+                              <span className="text-sm font-semibold text-foreground">{catName}</span>
+                              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                {isBuiltIn ? 'Built-in' : 'Custom'}
+                              </span>
+                              <span className="text-[11px] text-muted-foreground tabular-nums">
+                                {itemCount} item{itemCount === 1 ? '' : 's'}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {!isBuiltIn && def && renamingCatId !== def.id && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingCatId(def.id);
+                                setRenameCatValue(def.name);
+                              }}
+                              className="inline-flex h-7 items-center gap-1 rounded border border-border px-2 text-[11px] font-medium hover:bg-muted cursor-pointer"
+                            >
+                              <Pencil className="size-3" />
+                              Rename
+                            </button>
+                            <button
+                              type="button"
+                              disabled={catBusy}
+                              onClick={async () => {
+                                setCatBusy(true);
+                                try {
+                                  const res = await api.deleteCatalogCategory(def.id);
+                                  await refreshWorkspace();
+                                  toast(
+                                    res.reassignedItems > 0
+                                      ? `Deleted "${def.name}" and moved ${res.reassignedItems} item(s) to Others.`
+                                      : `Deleted category "${def.name}".`
+                                  );
+                                } catch (err) {
+                                  toast((err as Error).message, 'error');
+                                } finally {
+                                  setCatBusy(false);
+                                }
+                              }}
+                              className="inline-flex h-7 items-center gap-1 rounded border border-destructive/35 px-2 text-[11px] font-medium text-destructive hover:bg-destructive/10 cursor-pointer"
+                            >
+                              <Trash2 className="size-3" />
+                              Delete
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Sub-category chips */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isBuiltIn &&
+                          catName === LARGE_FORMAT_CATEGORY &&
+                          LARGE_FORMAT_SUBCATEGORIES.map((sc) => (
+                            <span
+                              key={`lf-${sc.value}`}
+                              className="inline-flex items-center rounded border border-border bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground"
+                            >
+                              {sc.label}
+                            </span>
+                          ))}
+                        {subs.map((sc) => (
+                          <span
+                            key={sc}
+                            className="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/8 px-2 py-0.5 text-[11px] font-medium text-primary"
+                          >
+                            {sc}
+                            <button
+                              type="button"
+                              disabled={catBusy || !def}
+                              title={`Remove sub-category ${sc}`}
+                              onClick={async () => {
+                                if (!def) return;
+                                setCatBusy(true);
+                                try {
+                                  await api.updateCatalogCategory(def.id, {
+                                    subCategories: subs.filter((x) => x !== sc),
+                                  });
+                                  await refreshWorkspace();
+                                  toast(`Removed sub-category "${sc}".`);
+                                } catch (err) {
+                                  toast((err as Error).message, 'error');
+                                } finally {
+                                  setCatBusy(false);
+                                }
+                              }}
+                              className="hover:text-destructive cursor-pointer"
+                            >
+                              <X className="size-3" />
+                            </button>
+                          </span>
+                        ))}
+                        {subs.length === 0 && !(isBuiltIn && catName === LARGE_FORMAT_CATEGORY) && (
+                          <span className="text-[11px] text-muted-foreground">No sub-categories yet.</span>
+                        )}
+                      </div>
+
+                      {/* Inline Add Sub-Category */}
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const nextSub = draftVal.trim();
+                          if (!nextSub) return;
+                          setCatBusy(true);
+                          try {
+                            if (def) {
+                              await api.updateCatalogCategory(def.id, {
+                                subCategories: [...subs, nextSub],
+                              });
+                            } else {
+                              await api.createCatalogCategory({
+                                businessId: bizId,
+                                name: catName,
+                                subCategories: [nextSub],
+                              });
+                            }
+                            setSubDraftByCat((prev) => ({ ...prev, [catName]: '' }));
+                            await refreshWorkspace();
+                            toast(`Sub-category "${nextSub}" added under ${catName}.`);
+                          } catch (err) {
+                            toast((err as Error).message, 'error');
+                          } finally {
+                            setCatBusy(false);
+                          }
+                        }}
+                        className="flex items-center gap-2 pt-1"
+                      >
+                        <input
+                          value={draftVal}
+                          onChange={(e) =>
+                            setSubDraftByCat((prev) => ({ ...prev, [catName]: e.target.value }))
+                          }
+                          placeholder={`Add sub-category under ${catName}...`}
+                          className="h-8 flex-1 rounded-md border border-input bg-card px-2.5 text-xs"
+                        />
+                        <button
+                          type="submit"
+                          disabled={catBusy || !draftVal.trim()}
+                          className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                        >
+                          <Plus className="size-3" />
+                          Add Sub-Category
+                        </button>
+                      </form>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>

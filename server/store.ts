@@ -25,6 +25,7 @@ import type {
   BulkSmsCampaign,
   Business,
   BusinessLoan,
+  CatalogCategoryDefinition,
   CatalogItem,
   CustomFormQuestion,
   Customer,
@@ -86,6 +87,7 @@ export interface DatabaseState {
   suppliers: Supplier[];
   supplierPayments: SupplierPayment[];
   items: CatalogItem[];
+  catalogCategories?: CatalogCategoryDefinition[];
   quotations: Quotation[];
   priceSamples?: PriceSampleList[];
   invoices: Invoice[];
@@ -1423,6 +1425,7 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
     supplierPayments: Array.isArray(parsed.supplierPayments) ? parsed.supplierPayments : [],
     items: Array.isArray(parsed.items) ? parsed.items : [],
+    catalogCategories: Array.isArray(parsed.catalogCategories) ? parsed.catalogCategories : [],
     quotations: Array.isArray(parsed.quotations) ? parsed.quotations : [],
     priceSamples: Array.isArray(parsed.priceSamples) ? parsed.priceSamples : [],
     invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],

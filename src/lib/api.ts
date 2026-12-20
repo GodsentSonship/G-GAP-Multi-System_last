@@ -14,6 +14,7 @@ import type {
   BulkSmsCampaign,
   Business,
   BusinessLoan,
+  CatalogCategoryDefinition,
   CatalogItem,
   CustomFormQuestion,
   Customer,
@@ -107,6 +108,7 @@ export interface WorkspaceData {
   suppliers: Supplier[];
   supplierPayments?: SupplierPayment[];
   items: CatalogItem[];
+  catalogCategories?: CatalogCategoryDefinition[];
   quotations: Quotation[];
   priceSamples?: PriceSampleList[];
   invoices: Invoice[];
@@ -1676,6 +1678,26 @@ export const api = {
       {
         method: 'PATCH',
         body: JSON.stringify(body),
+      }
+    ),
+  createCatalogCategory: (body: { businessId: string; name: string; subCategories?: string[] }) =>
+    request<{ category: CatalogCategoryDefinition }>('/api/workspace/catalog-categories', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateCatalogCategory: (id: string, body: { name?: string; subCategories?: string[] }) =>
+    request<{ category: CatalogCategoryDefinition }>(
+      `/api/workspace/catalog-categories/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
+  deleteCatalogCategory: (id: string) =>
+    request<{ ok: boolean; reassignedItems: number }>(
+      `/api/workspace/catalog-categories/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
       }
     ),
   updateLoan: (id: string, body: Record<string, unknown>) =>

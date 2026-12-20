@@ -40,6 +40,7 @@ import type {
   BulkSmsCustomerPeriod,
   BulkSmsRecipientResult,
   Business,
+  CatalogCategoryDefinition,
   Customer,
   DailyClosingBankReconciliation,
   DailyClosingChannel,
@@ -5298,6 +5299,7 @@ async function startServer() {
       suppliers: byBiz(db.suppliers),
       supplierPayments: byBiz(db.supplierPayments || []),
       items: byBiz(db.items),
+      catalogCategories: byBiz(db.catalogCategories || []),
       quotations: byBiz(db.quotations),
       priceSamples: byBiz(db.priceSamples || []),
       invoices: byBiz(db.invoices),
@@ -9323,11 +9325,22 @@ async function startServer() {
     return Object.keys(out).length > 0 ? out : undefined;
   }
 
-  function normalizeServerCatalogCategory(raw: unknown): ValidCatalogCat {
-    const val = String(raw || '').trim().toLowerCase();
+  function normalizeServerCatalogCategory(
+    raw: unknown,
+    db?: DatabaseState,
+    businessId?: string
+  ): string {
+    const trimmed = String(raw || '').trim();
+    const val = trimmed.toLowerCase();
     if (!val) return 'Others';
     const exact = VALID_CATALOG_CATEGORIES.find((c) => c.toLowerCase() === val);
     if (exact) return exact;
+    if (db && businessId) {
+      const custom = (db.catalogCategories || []).find(
+        (c) => c.businessId === businessId && c.name.trim().toLowerCase() === val
+      );
+      if (custom) return custom.name;
+    }
     if (val.includes('label')) {
       return 'Labels';
     }
@@ -9470,8 +9483,8 @@ async function startServer() {
         return;
       }
 
-      const inferredCategory: ValidCatalogCat = raw?.category
-        ? normalizeServerCatalogCategory(raw.category)
+      const inferredCategory = raw?.category
+        ? normalizeServerCatalogCategory(raw.category, db, businessId)
         : line.widthFt && line.heightFt
           ? 'Large Format Printing'
           : 'Others';
@@ -9533,6 +9546,173 @@ async function startServer() {
     });
   }
 
+  function sanitizeSubCategoryList(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const entry of raw) {
+      const cleaned = String(entry || '').trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(cleaned);
+    }
+    return out;
+  }
+
+  // CEO-only: Create a product/service Category (or attach custom sub-categories to a built-in category)
+  app.post('/api/workspace/catalog-categories', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can create product and service categories.' });
+      return;
+    }
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const name = String(req.body.name || '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Category name is required.' });
+      return;
+    }
+    const subCategories = sanitizeSubCategoryList(req.body.subCategories);
+    if (!Array.isArray(db.catalogCategories)) db.catalogCategories = [];
+    const existing = db.catalogCategories.find(
+      (c) => c.businessId === businessId && c.name.trim().toLowerCase() === name.toLowerCase()
+    );
+    if (existing) {
+      res.status(409).json({ error: `Category "${existing.name}" already exists.` });
+      return;
+    }
+    const record: CatalogCategoryDefinition = {
+      id: `cat-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      businessId,
+      name,
+      subCategories,
+      createdBy: req.authUser!.fullName,
+      createdAt: new Date().toISOString(),
+    };
+    db.catalogCategories.push(record);
+    appendAudit(
+      db,
+      req.authUser!,
+      'created product category',
+      record.name,
+      subCategories.length > 0 ? `Sub-categories: ${subCategories.join(', ')}` : 'Category added'
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { reason: 'catalog_category_created' });
+    res.status(201).json({ category: record });
+  });
+
+  // CEO-only: Rename a custom category or update sub-categories on any category
+  app.patch('/api/workspace/catalog-categories/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can edit product and service categories.' });
+      return;
+    }
+    const db = getDb();
+    if (!Array.isArray(db.catalogCategories)) db.catalogCategories = [];
+    const existing = db.catalogCategories.find((c) => c.id === req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, existing.businessId, res)) return;
+
+    const isBuiltIn = VALID_CATALOG_CATEGORIES.some(
+      (c) => c.toLowerCase() === existing.name.trim().toLowerCase()
+    );
+    const oldName = existing.name;
+    if (req.body.name !== undefined) {
+      const nextName = String(req.body.name || '').trim();
+      if (!nextName) {
+        res.status(400).json({ error: 'Category name cannot be empty.' });
+        return;
+      }
+      if (isBuiltIn && nextName.toLowerCase() !== oldName.toLowerCase()) {
+        res.status(400).json({ error: 'Built-in category names cannot be renamed, only sub-categories can be edited.' });
+        return;
+      }
+      const dup = db.catalogCategories.find(
+        (c) =>
+          c.id !== existing.id &&
+          c.businessId === existing.businessId &&
+          c.name.trim().toLowerCase() === nextName.toLowerCase()
+      );
+      if (dup) {
+        res.status(409).json({ error: `Category "${dup.name}" already exists.` });
+        return;
+      }
+      existing.name = nextName;
+      if (nextName !== oldName) {
+        for (const itm of db.items) {
+          if (itm.businessId === existing.businessId && (itm.category || '') === oldName) {
+            itm.category = nextName;
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(req.body.subCategories)) {
+      existing.subCategories = sanitizeSubCategoryList(req.body.subCategories);
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated product category',
+      existing.name,
+      `Sub-categories (${existing.subCategories.length}): ${existing.subCategories.join(', ') || 'none'}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, existing.businessId, 'workspace:updated', { reason: 'catalog_category_updated' });
+    res.json({ category: existing });
+  });
+
+  // CEO-only: Delete a custom category (reassigns affected items to 'Others')
+  app.delete('/api/workspace/catalog-categories/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can delete product and service categories.' });
+      return;
+    }
+    const db = getDb();
+    if (!Array.isArray(db.catalogCategories)) db.catalogCategories = [];
+    const idx = db.catalogCategories.findIndex((c) => c.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+    const target = db.catalogCategories[idx];
+    if (!assertBusinessAccess(db, req.authUser!, target.businessId, res)) return;
+    const isBuiltIn = VALID_CATALOG_CATEGORIES.some(
+      (c) => c.toLowerCase() === target.name.trim().toLowerCase()
+    );
+    if (isBuiltIn) {
+      res.status(400).json({ error: 'Built-in categories cannot be deleted. Remove their custom sub-categories instead.' });
+      return;
+    }
+    let reassignedItems = 0;
+    for (const itm of db.items) {
+      if (itm.businessId === target.businessId && (itm.category || '').toLowerCase() === target.name.toLowerCase()) {
+        itm.category = 'Others';
+        itm.customSubCategory = undefined;
+        reassignedItems += 1;
+      }
+    }
+    db.catalogCategories.splice(idx, 1);
+    appendAudit(
+      db,
+      req.authUser!,
+      'deleted product category',
+      target.name,
+      reassignedItems > 0 ? `Reassigned ${reassignedItems} item(s) to Others` : 'No items affected'
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, target.businessId, 'workspace:updated', { reason: 'catalog_category_deleted' });
+    res.json({ ok: true, reassignedItems });
+  });
+
   app.post('/api/workspace/items', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
@@ -9558,7 +9738,8 @@ async function startServer() {
       res.status(409).json({ error: `Item "${dup.name}" (${dup.code}) already exists.` });
       return;
     }
-    const category = normalizeServerCatalogCategory(req.body.category);
+    const category = normalizeServerCatalogCategory(req.body.category, db, req.body.businessId);
+    const customSubCategory = String(req.body.customSubCategory || '').trim() || undefined;
     const isLF = isSizedCatalogCategory(category);
     const lfSubCategory = isLF
       ? normalizeServerSubCategory(req.body.subCategory, category, req.body.material, name)
@@ -9611,6 +9792,7 @@ async function startServer() {
       name,
       category,
       ...(isLF && lfSubCategory ? { subCategory: lfSubCategory } : {}),
+      ...(customSubCategory ? { customSubCategory } : {}),
       kind: (req.body.kind === 'product' ? 'product' : 'service') as 'service' | 'product',
       unit: String(req.body.unit || (lfDimUnit || (isLF ? 'sq.ft' : 'piece'))).trim(),
       unitPrice,
@@ -9666,7 +9848,7 @@ async function startServer() {
         errors.push(`Row ${idx + 1} ("${name}"): Invalid selling price.`);
         return;
       }
-      const category = normalizeServerCatalogCategory(raw?.category);
+      const category = normalizeServerCatalogCategory(raw?.category, db, businessId);
       const isLF = isSizedCatalogCategory(category);
       const lfSubCategory = isLF
         ? normalizeServerSubCategory(raw?.subCategory, category, raw?.material, name)
@@ -9923,7 +10105,11 @@ async function startServer() {
     const b = (req.body || {}) as Record<string, unknown>;
     if (b.name !== undefined && String(b.name).trim()) item.name = String(b.name).trim();
     if (b.code !== undefined && String(b.code).trim()) item.code = String(b.code).trim();
-    if (b.category !== undefined) item.category = normalizeServerCatalogCategory(b.category);
+    if (b.category !== undefined) item.category = normalizeServerCatalogCategory(b.category, db, item.businessId);
+    if (b.customSubCategory !== undefined) {
+      const nextCustomSub = String(b.customSubCategory || '').trim();
+      item.customSubCategory = nextCustomSub || undefined;
+    }
     if (b.kind === 'service' || b.kind === 'product') item.kind = b.kind;
     if (b.unit !== undefined) item.unit = String(b.unit).trim();
     if (b.unitPrice !== undefined) item.unitPrice = Math.max(0, Number(b.unitPrice));

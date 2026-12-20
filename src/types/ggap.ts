@@ -323,7 +323,17 @@ export type CatalogCategory =
   | 'Customization'
   | 'Frames'
   | 'Publications'
-  | 'Others';
+  | 'Others'
+  | (string & {});
+
+export interface CatalogCategoryDefinition {
+  id: string;
+  businessId: string;
+  name: string;
+  subCategories: string[];
+  createdBy?: string;
+  createdAt?: string;
+}
 
 export type LargeFormatMaterial = 'banner' | 'sav';
 export type LargeFormatSubCategory = 'labels' | 'banner' | 'sav';
@@ -335,8 +345,10 @@ export interface CatalogItem {
   code: string;
   name: string;
   category?: CatalogCategory;
-  /** Sub-category for Large Format Printing: labels, banner (flexy), or sav (sticker) */
+  /** Built-in pricing sub-category for Large Format Printing: labels, banner (flexy), or sav (sticker) */
   subCategory?: LargeFormatSubCategory;
+  /** Optional custom CEO-created sub-category label (works for any built-in or custom category) */
+  customSubCategory?: string;
   kind: 'service' | 'product';
   unit: string;
   unitPrice: number;
