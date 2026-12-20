@@ -824,7 +824,7 @@ export function PublicQrPayPage({ token }: { token: string }) {
   const targetInvNumber = data?.invoice?.invoiceNumber || activeCounterInv?.invoiceNumber || '';
   const targetCustomerName = data?.invoice?.customerName || activeCounterInv?.customerName || '';
   const balance = data?.invoice
-    ? Math.max(0, data.invoice.total - data.invoice.paidAmount)
+    ? Math.max(0, data.invoice.total - Number(data.invoice.creditApplied || 0) - data.invoice.paidAmount)
     : activeCounterInv
     ? Math.max(0, activeCounterInv.balance)
     : 0;
@@ -1154,7 +1154,7 @@ export function PublicReceiptPage({ id }: { id: string }) {
   }, [autoDownload, data]);
 
   const balanceRemaining = data?.invoice
-    ? Math.max(0, data.invoice.total - data.invoice.paidAmount)
+    ? Math.max(0, data.invoice.total - Number(data.invoice.creditApplied || 0) - data.invoice.paidAmount)
     : 0;
 
   return (

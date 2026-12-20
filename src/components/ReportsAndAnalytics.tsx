@@ -597,7 +597,7 @@ export function ReportsCentrePage() {
     if (selected === 'sales_register') {
       const headers = ['Invoice #', 'Customer', 'Date', 'Total', 'Paid', 'Balance'];
       const regPaid = round2(invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0));
-      const regBal = round2(invoices.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0));
+      const regBal = round2(invoices.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.creditApplied || 0) - Number(i.paidAmount || 0)), 0));
       const rows: ReportPdfRow[] = [
         ...invoices.map((i) => ({
           cells: [
@@ -606,7 +606,7 @@ export function ReportsCentrePage() {
             i.issueDate,
             formatMoney(i.total, currency),
             formatMoney(i.paidAmount, currency),
-            formatMoney(Math.max(0, i.total - i.paidAmount), currency),
+            formatMoney(Math.max(0, i.total - Number(i.creditApplied || 0) - i.paidAmount), currency),
           ],
         })),
         ...(invoices.length > 0
@@ -1408,7 +1408,7 @@ export function MonthlyReportPage() {
   }, [curExp, curPr]);
 
   const unpaidMonth = curInv.filter(
-    (i) => i.status !== 'draft' && i.status !== 'written_off' && i.total - i.paidAmount > 0.01
+    (i) => i.status !== 'draft' && i.status !== 'written_off' && i.total - Number(i.creditApplied || 0) - i.paidAmount > 0.01
   );
 
   function exportPdf() {
@@ -1572,7 +1572,7 @@ export function MonthlyReportPage() {
                   <td className="px-4 py-2.5 text-xs text-muted-foreground">{formatDate(i.dueDate)}</td>
                   <td className="px-4 py-2.5 text-right tabular-nums">{formatMoney(i.total, currency)}</td>
                   <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-destructive">
-                    {formatMoney(i.total - i.paidAmount, currency)}
+                    {formatMoney(Math.max(0, i.total - Number(i.creditApplied || 0) - i.paidAmount), currency)}
                   </td>
                 </tr>
               ))}

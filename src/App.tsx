@@ -24,6 +24,7 @@ import {
 } from './components/PublicExtras';
 import { AuthPage, OnboardingPage, RecoverAccessPage, SetPasswordPage } from './components/AuthViews';
 import { OpeningWelcomePage } from './components/OpeningWelcomePage';
+import { NewYearGreetingModal } from './components/NewYearGreetingModal';
 import { WorkspaceShell } from './components/WorkspaceShell';
 import {
   BusinessDetailPage,
@@ -194,7 +195,12 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     );
   }
 
-  return <WorkspaceShell>{children}</WorkspaceShell>;
+  return (
+    <WorkspaceShell>
+      {children}
+      <NewYearGreetingModal />
+    </WorkspaceShell>
+  );
 }
 
 function AppRouter() {

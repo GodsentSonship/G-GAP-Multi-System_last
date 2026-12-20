@@ -42,6 +42,7 @@ import type {
   Business,
   CatalogCategoryDefinition,
   Customer,
+  CustomerCreditEntry,
   DailyClosingBankReconciliation,
   DailyClosingChannel,
   DailyClosingEntry,
@@ -96,6 +97,15 @@ import {
   normalizeSmsPhoneKey,
 } from './src/lib/bulkSmsAudience.ts';
 import { computeCatalogItemPricing } from './src/lib/catalogPricing.ts';
+import {
+  DEFAULT_NEW_YEAR_CUSTOMER_SMS_TEMPLATE,
+  DEFAULT_NEW_YEAR_STAFF_SMS_TEMPLATE,
+  computeAccountingPeriodState,
+  normalizeAccountingDay,
+  normalizeAccountingMonth,
+  normalizeGreetingWindowDays,
+  renderNewYearTemplate,
+} from './src/lib/accountingYear.ts';
 import {
   checkNumbersOnWhatsapp,
   disconnectWhatsappSession,
@@ -3478,7 +3488,10 @@ async function startServer() {
         smsSent: false,
       };
     }
-    const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
+    const balance = Math.max(
+      0,
+      Math.round((inv.total - Number(inv.creditApplied || 0) - inv.paidAmount) * 100) / 100
+    );
     const settledAmount = Math.min(balance, Math.max(0, Math.round(opts.baseAmount * 100) / 100));
     const payment = {
       id: `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -3507,8 +3520,12 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.payments.unshift(payment);
-    inv.paidAmount = Math.min(inv.total, Math.round((inv.paidAmount + settledAmount) * 100) / 100);
-    inv.status = inv.paidAmount >= inv.total ? 'paid' : 'partial';
+    inv.paidAmount = Math.min(
+      Math.max(0, Math.round((inv.total - Number(inv.creditApplied || 0)) * 100) / 100),
+      Math.round((inv.paidAmount + settledAmount) * 100) / 100
+    );
+    inv.status =
+      inv.paidAmount + Number(inv.creditApplied || 0) >= inv.total - 0.01 ? 'paid' : 'partial';
     const cust = db.customers.find((c) => c.id === inv.customerId);
     if (cust) {
       cust.balance = Math.max(0, Math.round((cust.balance - settledAmount) * 100) / 100);
@@ -3533,7 +3550,7 @@ async function startServer() {
         cust?.phone
     );
     if (smsReady && biz && cust?.phone) {
-      const remaining = Math.max(0, inv.total - inv.paidAmount);
+      const remaining = Math.max(0, inv.total - Number(inv.creditApplied || 0) - inv.paidAmount);
       const statusText = inv.status === 'paid' ? 'Paid in full' : `Balance: ${biz.currency} ${remaining.toFixed(2)}`;
       const custName = String(cust.name || inv.customerName || 'Customer').trim();
       const smsBody = `${custName}, thank you for paying ${biz.currency} ${settledAmount.toFixed(2)} for ${inv.invoiceNumber} at ${biz.name}. ${statusText}. Receipt: ${receiptDownloadUrl} · Rate our service: ${reviewUrl}`;
@@ -3615,7 +3632,8 @@ async function startServer() {
     const unpaidInvoices = matchingUnpaid.map((other) => {
       const total = Math.round(Number(other.total || 0) * 100) / 100;
       const paidAmount = Math.round(Number(other.paidAmount || 0) * 100) / 100;
-      const balanceOwed = Math.max(0, Math.round((total - paidAmount) * 100) / 100);
+      const creditApplied = Math.round(Number(other.creditApplied || 0) * 100) / 100;
+      const balanceOwed = Math.max(0, Math.round((total - creditApplied - paidAmount) * 100) / 100);
       return {
         id: other.id,
         invoiceNumber: other.invoiceNumber,
@@ -3675,7 +3693,13 @@ async function startServer() {
             invoiceNumber: p.invoiceNumber,
             amountPaid: p.amount,
             remaining: matchedInv
-              ? Math.max(0, Math.round((matchedInv.total - matchedInv.paidAmount) * 100) / 100)
+              ? Math.max(
+                  0,
+                  Math.round(
+                    (matchedInv.total - Number(matchedInv.creditApplied || 0) - matchedInv.paidAmount) *
+                      100
+                  ) / 100
+                )
               : 0,
           };
         }),
@@ -4219,7 +4243,10 @@ async function startServer() {
         invoice: inv,
         business: biz ? sanitizeBusinessForPublic(biz) : undefined,
         customerPhone: cust?.phone || '',
-        payable: inv.status !== 'draft' && inv.status !== 'written_off' && inv.total - inv.paidAmount > 0,
+        payable:
+          inv.status !== 'draft' &&
+          inv.status !== 'written_off' &&
+          inv.total - Number(inv.creditApplied || 0) - inv.paidAmount > 0.01,
         acceptPaymentLinks: biz?.paymentSettings?.acceptPaymentLinks !== false,
         paystackReady: isPaystackReady(biz),
       });
@@ -4252,7 +4279,7 @@ async function startServer() {
       ? matchedOpen.find((i) => i.invoiceNumber.toLowerCase() === lookup) || (matchedOpen.length === 1 ? matchedOpen[0] : undefined)
       : undefined;
     const openInvoices = matchedOpen
-      .filter((i) => i.total - i.paidAmount > 0)
+      .filter((i) => i.total - Number(i.creditApplied || 0) - i.paidAmount > 0.01)
       .slice(0, 10)
       .map((i) => ({
         id: i.id,
@@ -4261,8 +4288,12 @@ async function startServer() {
         issueDate: i.issueDate,
         dueDate: i.dueDate,
         total: i.total,
+        creditApplied: Number(i.creditApplied || 0),
         paidAmount: i.paidAmount,
-        balance: Math.max(0, Math.round((i.total - i.paidAmount) * 100) / 100),
+        balance: Math.max(
+          0,
+          Math.round((i.total - Number(i.creditApplied || 0) - i.paidAmount) * 100) / 100
+        ),
         status: i.status,
         reviewToken: i.reviewToken,
       }));
@@ -4273,7 +4304,9 @@ async function startServer() {
       invoice: exactInv,
       customerPhone: exactCust?.phone || '',
       openInvoices,
-      payable: exactInv ? exactInv.total - exactInv.paidAmount > 0 : openInvoices.length > 0,
+      payable: exactInv
+        ? exactInv.total - Number(exactInv.creditApplied || 0) - exactInv.paidAmount > 0.01
+        : openInvoices.length > 0,
       acceptPaymentLinks: counterBiz.paymentSettings?.acceptPaymentLinks !== false,
       paystackReady: isPaystackReady(counterBiz),
     });
@@ -5296,6 +5329,7 @@ async function startServer() {
       branches: byBiz(db.branches),
       departments: byBiz(db.departments),
       customers: byBiz(db.customers),
+      customerCreditEntries: byBiz(db.customerCreditEntries || []),
       suppliers: byBiz(db.suppliers),
       supplierPayments: byBiz(db.supplierPayments || []),
       items: byBiz(db.items),
@@ -6002,6 +6036,69 @@ async function startServer() {
         db.settings.publicAppOrigin = lastObservedPublicOrigin;
       }
 
+      const existingNewYearEnabled = biz.smsSettings?.newYearSmsEnabled !== false;
+      const newYearSmsEnabled =
+        sms.newYearSmsEnabled !== undefined ? Boolean(sms.newYearSmsEnabled) : existingNewYearEnabled;
+      const existingAccMonth = normalizeAccountingMonth(biz.smsSettings?.accountingYearStartMonth ?? 1);
+      const accountingYearStartMonth =
+        sms.accountingYearStartMonth !== undefined
+          ? normalizeAccountingMonth(sms.accountingYearStartMonth)
+          : existingAccMonth;
+      const existingAccDay = normalizeAccountingDay(
+        biz.smsSettings?.accountingYearStartDay ?? 1,
+        existingAccMonth
+      );
+      const accountingYearStartDay =
+        sms.accountingYearStartDay !== undefined
+          ? normalizeAccountingDay(sms.accountingYearStartDay, accountingYearStartMonth)
+          : normalizeAccountingDay(existingAccDay, accountingYearStartMonth);
+      const existingNewYearTime =
+        biz.smsSettings?.newYearSmsSendTime &&
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(biz.smsSettings.newYearSmsSendTime)
+          ? biz.smsSettings.newYearSmsSendTime
+          : '08:00';
+      const rawNewYearTime = String(sms.newYearSmsSendTime ?? existingNewYearTime).trim();
+      const newYearSmsSendTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawNewYearTime)
+        ? rawNewYearTime
+        : existingNewYearTime;
+      const existingWindowDays = normalizeGreetingWindowDays(
+        biz.smsSettings?.newYearGreetingWindowDays ?? 14
+      );
+      const newYearGreetingWindowDays =
+        sms.newYearGreetingWindowDays !== undefined
+          ? normalizeGreetingWindowDays(sms.newYearGreetingWindowDays)
+          : existingWindowDays;
+      const newYearStaffSmsTemplate =
+        sms.newYearStaffSmsTemplate !== undefined
+          ? String(sms.newYearStaffSmsTemplate || '').trim().slice(0, 600)
+          : biz.smsSettings?.newYearStaffSmsTemplate;
+      const newYearCustomerSmsTemplate =
+        sms.newYearCustomerSmsTemplate !== undefined
+          ? String(sms.newYearCustomerSmsTemplate || '').trim().slice(0, 600)
+          : biz.smsSettings?.newYearCustomerSmsTemplate;
+
+      const newYearScheduleChanged =
+        newYearSmsEnabled !== existingNewYearEnabled ||
+        accountingYearStartMonth !== existingAccMonth ||
+        accountingYearStartDay !== existingAccDay ||
+        newYearSmsSendTime !== existingNewYearTime ||
+        newYearGreetingWindowDays !== existingWindowDays ||
+        (sms.newYearStaffSmsTemplate !== undefined &&
+          newYearStaffSmsTemplate !== biz.smsSettings?.newYearStaffSmsTemplate) ||
+        (sms.newYearCustomerSmsTemplate !== undefined &&
+          newYearCustomerSmsTemplate !== biz.smsSettings?.newYearCustomerSmsTemplate);
+
+      if (newYearScheduleChanged && user.role !== 'ceo') {
+        res.status(403).json({
+          error: 'Only the CEO / Administrator can change the accounting year greeting SMS settings.',
+        });
+        return;
+      }
+
+      const periodDateChanged =
+        accountingYearStartMonth !== existingAccMonth ||
+        accountingYearStartDay !== existingAccDay;
+
       biz.smsSettings = {
         enabled: Boolean(sms.enabled),
         provider,
@@ -6033,6 +6130,17 @@ async function startServer() {
         debtorSmsScheduleUpdatedBy: scheduleChanged
           ? user.fullName
           : biz.smsSettings?.debtorSmsScheduleUpdatedBy,
+        newYearSmsEnabled,
+        accountingYearStartMonth,
+        accountingYearStartDay,
+        newYearSmsSendTime,
+        newYearGreetingWindowDays,
+        newYearStaffSmsTemplate: newYearStaffSmsTemplate || DEFAULT_NEW_YEAR_STAFF_SMS_TEMPLATE,
+        newYearCustomerSmsTemplate: newYearCustomerSmsTemplate || DEFAULT_NEW_YEAR_CUSTOMER_SMS_TEMPLATE,
+        lastNewYearSmsPeriod: periodDateChanged ? undefined : biz.smsSettings?.lastNewYearSmsPeriod,
+        lastNewYearSmsAt: biz.smsSettings?.lastNewYearSmsAt,
+        lastNewYearSmsAttemptAt: periodDateChanged ? undefined : biz.smsSettings?.lastNewYearSmsAttemptAt,
+        lastNewYearSmsSummary: biz.smsSettings?.lastNewYearSmsSummary,
       };
     }
     if (body.whatsappSettings && typeof body.whatsappSettings === 'object') {
@@ -8199,6 +8307,92 @@ async function startServer() {
     );
     saveDb(db);
     broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', { reason: 'daily_debtor_sms_sent' });
+    res.json({ ok: true, ...stats });
+  });
+
+  app.get('/api/workspace/businesses/:id/new-year-sms/preview', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    if (!isGlobalManager(user)) {
+      res.status(403).json({ error: 'Only the CEO / Administrator or Business Manager can view greeting SMS recipients.' });
+      return;
+    }
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    const { staffRecipients, customerRecipients } = collectNewYearSmsRecipients(db, biz);
+    const period = computeAccountingPeriodState(biz.smsSettings);
+    res.json({
+      ok: true,
+      gatewayReady: Boolean(biz.smsSettings?.enabled && biz.smsSettings?.apiKey),
+      period,
+      staffCount: staffRecipients.length,
+      customerCount: customerRecipients.length,
+      totalCount: staffRecipients.length + customerRecipients.length,
+      sampleStaffMessage: renderNewYearTemplate(period.staffTemplate, {
+        name: staffRecipients[0]?.name || 'Team Member',
+        business: biz.name,
+        prevYear: period.prevYearLabel,
+        newYear: period.newYearLabel,
+        periodStart: period.periodDisplayLabel,
+      }),
+      sampleCustomerMessage: renderNewYearTemplate(period.customerTemplate, {
+        name: customerRecipients[0]?.name || 'Valued Customer',
+        business: biz.name,
+        prevYear: period.prevYearLabel,
+        newYear: period.newYearLabel,
+        periodStart: period.periodDisplayLabel,
+      }),
+    });
+  });
+
+  app.post('/api/workspace/businesses/:id/send-new-year-sms', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const user = req.authUser!;
+    const bizId = String(req.params.id || '');
+    if (!assertBusinessAccess(db, user, bizId, res)) return;
+    if (user.role !== 'ceo' && !isGlobalManager(user)) {
+      res.status(403).json({ error: 'Only the CEO / Administrator or Business Manager can send New Year greeting SMS.' });
+      return;
+    }
+    const biz = db.businesses.find((b) => b.id === bizId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    if (!biz.smsSettings?.enabled || !biz.smsSettings?.apiKey) {
+      res.status(400).json({
+        error: `SMS Center is not activated for ${biz.name}. Open Business → SMS settings to enter Sender ID and API key.`,
+      });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawAudience = String(body.audience || 'all').toLowerCase();
+    const audience: 'all' | 'staff' | 'customers' =
+      rawAudience === 'staff' ? 'staff' : rawAudience === 'customers' ? 'customers' : 'all';
+    const force = Boolean(body.force);
+    const staffTemplateOverride =
+      typeof body.staffTemplate === 'string' && body.staffTemplate.trim()
+        ? body.staffTemplate.trim().slice(0, 600)
+        : undefined;
+    const customerTemplateOverride =
+      typeof body.customerTemplate === 'string' && body.customerTemplate.trim()
+        ? body.customerTemplate.trim().slice(0, 600)
+        : undefined;
+
+    const stats = await dispatchNewYearGreetingSmsForBusiness(db, biz, {
+      force,
+      audience,
+      staffTemplateOverride,
+      customerTemplateOverride,
+    });
+    appendAudit(db, user, 'sent new year greeting SMS', biz.name, stats.summary);
+    saveDb(db);
+    broadcastWorkspaceEvent(db, biz.id, 'workspace:updated', { reason: 'new_year_sms_sent' });
     res.json({ ok: true, ...stats });
   });
 
@@ -10965,6 +11159,92 @@ async function startServer() {
     res.status(201).json(inv);
   });
 
+  function roundMoney2(val: unknown): number {
+    const n = Number(val || 0);
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+  }
+
+  function ensureCustomerCreditAccount(db: DatabaseState, businessId: string) {
+    let acc = db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '2100');
+    if (!acc) {
+      acc = {
+        id: `la-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-2100`,
+        businessId,
+        code: '2100',
+        name: 'Customer credits & advances',
+        type: 'liability',
+        balance: 0,
+        description: 'Unapplied customer overpayments awaiting deduction from future invoices.',
+      };
+      db.ledgerAccounts.push(acc);
+    }
+    return acc;
+  }
+
+  function ensureBadDebtAccount(db: DatabaseState, businessId: string) {
+    let acc = db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '6900');
+    if (!acc) {
+      acc = {
+        id: `la-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-6900`,
+        businessId,
+        code: '6900',
+        name: 'Bad debt expense',
+        type: 'expense',
+        balance: 0,
+        description: 'Customer invoice balances formally written off as uncollectible.',
+      };
+      db.ledgerAccounts.push(acc);
+    }
+    return acc;
+  }
+
+  function pushCustomerCreditEntry(db: DatabaseState, entry: CustomerCreditEntry) {
+    if (!Array.isArray(db.customerCreditEntries)) db.customerCreditEntries = [];
+    db.customerCreditEntries.unshift(entry);
+  }
+
+  function getInvoiceNetPayableAmount(inv: { total?: number; creditApplied?: number }): number {
+    return Math.max(0, roundMoney2(Number(inv.total || 0) - Number(inv.creditApplied || 0)));
+  }
+
+  function getInvoiceRemainingPayable(inv: {
+    total?: number;
+    creditApplied?: number;
+    paidAmount?: number;
+  }): number {
+    return Math.max(
+      0,
+      roundMoney2(
+        Number(inv.total || 0) - Number(inv.creditApplied || 0) - Number(inv.paidAmount || 0)
+      )
+    );
+  }
+
+  function getWrittenOffOriginal(inv: {
+    total?: number;
+    creditApplied?: number;
+    paidAmount?: number;
+    writtenOffAmount?: number;
+  }): number {
+    if (Number.isFinite(Number(inv.writtenOffAmount)) && Number(inv.writtenOffAmount) > 0) {
+      return roundMoney2(inv.writtenOffAmount);
+    }
+    return getInvoiceRemainingPayable(inv);
+  }
+
+  function getWrittenOffRemaining(inv: {
+    total?: number;
+    creditApplied?: number;
+    paidAmount?: number;
+    writtenOffAmount?: number;
+    recoveredAmount?: number;
+  }): number {
+    return Math.max(
+      0,
+      roundMoney2(getWrittenOffOriginal(inv) - Math.max(0, Number(inv.recoveredAmount || 0)))
+    );
+  }
+
   app.post('/api/workspace/invoices', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
@@ -10985,15 +11265,32 @@ async function startServer() {
       req.body.customerId && req.body.customerId !== 'walk-in' && req.body.customerId !== 'new-inline'
         ? db.customers.find((c) => c.id === req.body.customerId)
         : undefined;
+    const availableCredit =
+      !isDraft && existingCust && req.body.applyCustomerCredit !== false
+        ? Math.max(0, roundMoney2(existingCust.creditBalance || 0))
+        : 0;
+    const creditToApply = Math.min(total, availableCredit);
+    const billPayableAfterCredit = Math.max(0, roundMoney2(total - creditToApply));
+
     const limit = existingCust?.debtLimit || biz?.debtLimit || 200;
     const initialPayReq = req.body.initialPayment as
       | { amount?: number; method?: string; moneyAccountId?: string; reference?: string; paymentDate?: string }
       | undefined;
-    const initPayAmt =
+    const initPayRaw =
       !isDraft && initialPayReq && Number(initialPayReq.amount) > 0
-        ? Math.min(total, Math.round(Number(initialPayReq.amount) * 100) / 100)
+        ? roundMoney2(initialPayReq.amount)
         : 0;
-    const netOwedNow = Math.max(0, total - initPayAmt);
+    const initPayApplied = Math.min(billPayableAfterCredit, initPayRaw);
+    const initPayOverpayment = Math.max(0, roundMoney2(initPayRaw - initPayApplied));
+    if (initPayOverpayment > 0.01 && !existingCust && req.body.customerId !== 'new-inline') {
+      res.status(400).json({
+        error:
+          'Select or create a customer profile before recording an overpayment so the excess balance can be credited to their account and statement.',
+      });
+      return;
+    }
+
+    const netOwedNow = Math.max(0, roundMoney2(billPayableAfterCredit - initPayApplied));
     if (!isDraft && existingCust && !req.body.overrideDebtLimit && existingCust.balance + netOwedNow > limit) {
       res.status(409).json({
         error: `Customer debt limit (GHS ${limit.toFixed(2)}) would be exceeded. Current owed: GHS ${existingCust.balance.toFixed(2)}. Enable manager override to proceed.`,
@@ -11040,11 +11337,12 @@ async function startServer() {
     const defaultDue = new Date(new Date(issueDate).getTime() + 5 * 86400000).toISOString().slice(0, 10);
     const invStatus: 'draft' | 'sent' | 'partial' | 'paid' = isDraft
       ? 'draft'
-      : initPayAmt >= total && total > 0
+      : initPayApplied + creditToApply >= total - 0.01 && total > 0
       ? 'paid'
-      : initPayAmt > 0
+      : initPayApplied + creditToApply > 0.01
       ? 'partial'
       : 'sent';
+    const nowIso = new Date().toISOString();
 
     const inv = {
       id: `inv-${Date.now()}`,
@@ -11080,23 +11378,44 @@ async function startServer() {
           }
         : {}),
       total,
-      paidAmount: initPayAmt,
+      ...(creditToApply > 0 ? { creditApplied: creditToApply } : {}),
+      paidAmount: initPayApplied,
       status: invStatus,
       qrToken: `qr-${invNum.toLowerCase()}`,
       reviewToken: generateReviewToken(),
       notes: String(req.body.notes || ''),
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
     db.invoices.unshift(inv);
 
     if (!isDraft) {
-      if (cust) cust.balance = Math.round((cust.balance + total) * 100) / 100;
+      if (cust) cust.balance = roundMoney2(cust.balance + billPayableAfterCredit);
       const revAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '4000');
-      if (revAcc) revAcc.balance = Math.round((revAcc.balance + netRevenue) * 100) / 100;
+      if (revAcc) revAcc.balance = roundMoney2(revAcc.balance + netRevenue);
       const arAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1100');
-      if (arAcc) arAcc.balance = Math.round((arAcc.balance + total) * 100) / 100;
+      if (arAcc) arAcc.balance = roundMoney2(arAcc.balance + billPayableAfterCredit);
 
-      if (initPayAmt > 0) {
+      if (creditToApply > 0 && cust) {
+        cust.creditBalance = Math.max(0, roundMoney2((cust.creditBalance || 0) - creditToApply));
+        const custCreditAcc = ensureCustomerCreditAccount(db, inv.businessId);
+        custCreditAcc.balance = Math.max(0, roundMoney2(custCreditAcc.balance - creditToApply));
+        pushCustomerCreditEntry(db, {
+          id: `ccr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          businessId: inv.businessId,
+          customerId: cust.id,
+          customerName: cust.name,
+          type: 'applied_to_invoice',
+          amount: creditToApply,
+          invoiceId: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          entryDate: issueDate,
+          notes: `Account credit deducted from ${inv.invoiceNumber} (Stated GHS ${total.toFixed(2)}, Payable GHS ${billPayableAfterCredit.toFixed(2)})`,
+          recordedBy: req.authUser!.fullName,
+          createdAt: nowIso,
+        });
+      }
+
+      if (initPayRaw > 0) {
         const payMethod = (
           initialPayReq?.method === 'cash' ||
           initialPayReq?.method === 'bank_transfer' ||
@@ -11114,7 +11433,7 @@ async function startServer() {
           db.moneyAccounts.find((m) => m.businessId === inv.businessId && m.kind === desiredKind) ||
           db.moneyAccounts.find((m) => m.businessId === inv.businessId);
         const chosenAccId = ma?.id || (desiredKind === 'cash' ? 'acc-cash' : desiredKind === 'bank' ? 'acc-bank' : 'acc-momo');
-        const initPaymentDate = String(initialPayReq?.paymentDate || issueDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+        const initPaymentDate = String(initialPayReq?.paymentDate || issueDate || nowIso.slice(0, 10)).slice(0, 10);
         const payment = {
           id: `pay-${Date.now() + 1}`,
           businessId: inv.businessId,
@@ -11122,21 +11441,52 @@ async function startServer() {
           invoiceNumber: inv.invoiceNumber,
           customerId: inv.customerId,
           customerName: inv.customerName,
-          receiptNumber: `RCT-2026-${String(db.payments.length + 4).padStart(4, '0')}`,
+          receiptNumber: nextUniquePrefixedCode(
+            db.payments.map((p) => p.receiptNumber),
+            'RCT-2026-',
+            4,
+            4
+          ),
           paymentDate: /^\d{4}-\d{2}-\d{2}$/.test(initPaymentDate) ? initPaymentDate : issueDate,
-          amount: initPayAmt,
+          amount: initPayRaw,
+          appliedAmount: initPayApplied,
+          ...(initPayOverpayment > 0 ? { creditedAmount: initPayOverpayment } : {}),
           method: payMethod,
           reference: String(initialPayReq?.reference || '').trim(),
-          notes: 'Deposit paid at invoice creation',
+          notes:
+            initPayOverpayment > 0
+              ? `Deposit paid at invoice creation (GHS ${initPayApplied.toFixed(2)} applied; GHS ${initPayOverpayment.toFixed(2)} overpayment credited to customer account)`
+              : 'Deposit paid at invoice creation',
           moneyAccountId: chosenAccId,
-          createdAt: new Date().toISOString(),
+          createdAt: nowIso,
         };
         db.payments.unshift(payment);
-        if (cust) cust.balance = Math.max(0, Math.round((cust.balance - initPayAmt) * 100) / 100);
-        if (ma) ma.balance = Math.round((ma.balance + initPayAmt) * 100) / 100;
-        if (arAcc) arAcc.balance = Math.max(0, Math.round((arAcc.balance - initPayAmt) * 100) / 100);
+        if (cust) cust.balance = Math.max(0, roundMoney2(cust.balance - initPayApplied));
+        if (ma) ma.balance = roundMoney2(ma.balance + initPayRaw);
+        if (arAcc) arAcc.balance = Math.max(0, roundMoney2(arAcc.balance - initPayApplied));
         const cashAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1000');
-        if (cashAcc) cashAcc.balance = Math.round((cashAcc.balance + initPayAmt) * 100) / 100;
+        if (cashAcc) cashAcc.balance = roundMoney2(cashAcc.balance + initPayRaw);
+        if (initPayOverpayment > 0 && cust) {
+          cust.creditBalance = roundMoney2((cust.creditBalance || 0) + initPayOverpayment);
+          const custCreditAcc = ensureCustomerCreditAccount(db, inv.businessId);
+          custCreditAcc.balance = roundMoney2(custCreditAcc.balance + initPayOverpayment);
+          pushCustomerCreditEntry(db, {
+            id: `ccr-${Date.now() + 2}-${Math.random().toString(36).slice(2, 6)}`,
+            businessId: inv.businessId,
+            customerId: cust.id,
+            customerName: cust.name,
+            type: 'overpayment',
+            amount: initPayOverpayment,
+            invoiceId: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            paymentId: payment.id,
+            receiptNumber: payment.receiptNumber,
+            entryDate: payment.paymentDate,
+            notes: `Overpayment on ${inv.invoiceNumber} (${payment.receiptNumber}) credited to account`,
+            recordedBy: req.authUser!.fullName,
+            createdAt: nowIso,
+          });
+        }
       }
     }
 
@@ -11148,7 +11498,7 @@ async function startServer() {
       biz.smsSettings.apiKey &&
       cust?.phone
     ) {
-      const balNow = Math.max(0, Math.round((total - initPayAmt) * 100) / 100);
+      const balNow = Math.max(0, roundMoney2(billPayableAfterCredit - initPayApplied));
       const otherUnpaid = (db.invoices || []).filter(
         (other) =>
           other.id !== inv.id &&
@@ -11156,16 +11506,12 @@ async function startServer() {
           other.customerId === inv.customerId &&
           other.status !== 'draft' &&
           other.status !== 'written_off' &&
-          Number(other.total || 0) - Number(other.paidAmount || 0) > 0.01
+          getInvoiceRemainingPayable(other) > 0.01
       );
-      const prevDebt =
-        Math.round(
-          otherUnpaid.reduce(
-            (sum, other) => sum + Math.max(0, Number(other.total || 0) - Number(other.paidAmount || 0)),
-            0
-          ) * 100
-        ) / 100;
-      const totalDebt = Math.round((prevDebt + balNow) * 100) / 100;
+      const prevDebt = roundMoney2(
+        otherUnpaid.reduce((sum, other) => sum + getInvoiceRemainingPayable(other), 0)
+      );
+      const totalDebt = roundMoney2(prevDebt + balNow);
       const prevNums = otherUnpaid.map((o) => o.invoiceNumber);
       const prevList =
         prevNums.length > 4
@@ -11175,19 +11521,23 @@ async function startServer() {
       const payUrl = `${baseUrl}/pay/${encodeURIComponent(inv.id)}`;
       const reviewUrl = `${baseUrl}/review/${ensureInvoiceReviewToken(inv)}`;
       const custName = String(cust.name || inv.customerName || 'Customer').trim();
+      const creditNote =
+        creditToApply > 0
+          ? ` Account credit applied: ${biz.currency} ${creditToApply.toFixed(2)}. Net bill payable: ${biz.currency} ${billPayableAfterCredit.toFixed(2)}.`
+          : '';
       let smsMsg: string;
       if (prevDebt > 0.01 && balNow > 0.01) {
-        smsMsg = `${custName}, your new invoice (${inv.invoiceNumber}) at ${biz.name} is ${biz.currency} ${total.toFixed(2)} (balance: ${biz.currency} ${balNow.toFixed(2)}). You also have an unpaid previous debt of ${biz.currency} ${prevDebt.toFixed(2)} (${prevList}). Total debt now: ${biz.currency} ${totalDebt.toFixed(2)}. Kindly pay both your old and new balances. Pay here: ${payUrl}${initPayAmt > 0 ? ` · Rate our service: ${reviewUrl}` : ''}`;
+        smsMsg = `${custName}, your new invoice (${inv.invoiceNumber}) at ${biz.name} is ${biz.currency} ${total.toFixed(2)}.${creditNote} Balance due: ${biz.currency} ${balNow.toFixed(2)}. You also have an unpaid previous debt of ${biz.currency} ${prevDebt.toFixed(2)} (${prevList}). Total debt now: ${biz.currency} ${totalDebt.toFixed(2)}. Pay here: ${payUrl}${initPayRaw > 0 ? ` · Rate our service: ${reviewUrl}` : ''}`;
       } else if (prevDebt > 0.01) {
         const oldestUnpaid = otherUnpaid[otherUnpaid.length - 1];
         const oldPayUrl = oldestUnpaid
           ? ` Pay here: ${baseUrl}/pay/${encodeURIComponent(oldestUnpaid.id)}`
           : '';
-        smsMsg = `${custName}, thank you! Your new invoice (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is paid in full. Reminder: you still have an unpaid previous debt of ${biz.currency} ${prevDebt.toFixed(2)} (${prevList}). Kindly pay your old balance.${oldPayUrl}${initPayAmt > 0 ? ` · Rate our service: ${reviewUrl}` : ''}`;
+        smsMsg = `${custName}, thank you! Your new invoice (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is paid in full.${creditNote} Reminder: unpaid previous debt ${biz.currency} ${prevDebt.toFixed(2)} (${prevList}).${oldPayUrl}${initPayRaw > 0 ? ` · Rate our service: ${reviewUrl}` : ''}`;
       } else if (balNow > 0.01) {
-        smsMsg = `${custName}, your order (${inv.invoiceNumber}) at ${biz.name} has been created. Total: ${biz.currency} ${total.toFixed(2)}, Balance: ${biz.currency} ${balNow.toFixed(2)}. Pay here: ${payUrl}${initPayAmt > 0 ? ` · Rate our service: ${reviewUrl}` : ''}`;
+        smsMsg = `${custName}, your order (${inv.invoiceNumber}) at ${biz.name} has been created. Total: ${biz.currency} ${total.toFixed(2)}.${creditNote} Balance: ${biz.currency} ${balNow.toFixed(2)}. Pay here: ${payUrl}${initPayRaw > 0 ? ` · Rate our service: ${reviewUrl}` : ''}`;
       } else {
-        smsMsg = `${custName}, thank you! Your order (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is confirmed and paid in full. Rate our service: ${reviewUrl}`;
+        smsMsg = `${custName}, thank you! Your order (${inv.invoiceNumber}) at ${biz.name} of ${biz.currency} ${total.toFixed(2)} is confirmed and paid in full.${creditNote} Rate our service: ${reviewUrl}`;
       }
       void sendSmsViaGateway(biz, cust.phone, smsMsg);
     }
@@ -11197,7 +11547,7 @@ async function startServer() {
       req.authUser!,
       isDraft ? 'saved draft invoice' : 'issued invoice',
       inv.invoiceNumber,
-      `${inv.customerName} — GHS ${total}`
+      `${inv.customerName} — GHS ${total.toFixed(2)}${creditToApply > 0 ? ` (Credit deducted: GHS ${creditToApply.toFixed(2)}, Payable: GHS ${billPayableAfterCredit.toFixed(2)})` : ''}${initPayOverpayment > 0 ? ` (Overpayment credited: GHS ${initPayOverpayment.toFixed(2)})` : ''}`
     );
     saveDb(db);
     res.status(201).json(inv);
@@ -11268,16 +11618,52 @@ async function startServer() {
       ) {
         return;
       }
-      inv.status = 'sent';
-      if (cust) cust.balance = Math.round((cust.balance + inv.total) * 100) / 100;
+      const creditToApplyDraft =
+        cust && b.applyCustomerCredit !== false
+          ? Math.min(inv.total, Math.max(0, roundMoney2(cust.creditBalance || 0)))
+          : 0;
+      const payableAfterCreditDraft = Math.max(0, roundMoney2(inv.total - creditToApplyDraft));
+      if (creditToApplyDraft > 0 && cust) {
+        inv.creditApplied = creditToApplyDraft;
+        cust.creditBalance = Math.max(0, roundMoney2((cust.creditBalance || 0) - creditToApplyDraft));
+        const custCreditAcc = ensureCustomerCreditAccount(db, inv.businessId);
+        custCreditAcc.balance = Math.max(0, roundMoney2(custCreditAcc.balance - creditToApplyDraft));
+        pushCustomerCreditEntry(db, {
+          id: `ccr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          businessId: inv.businessId,
+          customerId: cust.id,
+          customerName: cust.name,
+          type: 'applied_to_invoice',
+          amount: creditToApplyDraft,
+          invoiceId: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          entryDate: inv.issueDate || new Date().toISOString().slice(0, 10),
+          notes: `Account credit deducted on issuing ${inv.invoiceNumber} (Stated GHS ${inv.total.toFixed(2)}, Payable GHS ${payableAfterCreditDraft.toFixed(2)})`,
+          recordedBy: req.authUser!.fullName,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      inv.status =
+        creditToApplyDraft >= inv.total - 0.01 && inv.total > 0
+          ? 'paid'
+          : creditToApplyDraft > 0.01
+          ? 'partial'
+          : 'sent';
+      if (cust) cust.balance = roundMoney2(cust.balance + payableAfterCreditDraft);
       const netRevenue = Math.max(0, Math.round((inv.subtotal - (inv.discountTotal || 0)) * 100) / 100);
       const revAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '4000');
       if (revAcc) revAcc.balance = Math.round((revAcc.balance + netRevenue) * 100) / 100;
       const arAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1100');
-      if (arAcc) arAcc.balance = Math.round((arAcc.balance + inv.total) * 100) / 100;
+      if (arAcc) arAcc.balance = roundMoney2(arAcc.balance + payableAfterCreditDraft);
       if (b.artworkStatus !== undefined) inv.artworkStatus = String(b.artworkStatus).trim() || undefined;
       if (b.notes !== undefined) inv.notes = String(b.notes);
-      appendAudit(db, req.authUser!, 'issued invoice from draft', inv.invoiceNumber, inv.customerName);
+      appendAudit(
+        db,
+        req.authUser!,
+        'issued invoice from draft',
+        inv.invoiceNumber,
+        `${inv.customerName}${creditToApplyDraft > 0 ? ` (Credit deducted: GHS ${creditToApplyDraft.toFixed(2)})` : ''}`
+      );
       saveDb(db);
       broadcastWorkspaceEvent(db, inv.businessId, 'workspace:updated', {
         reason: 'invoice_issued',
@@ -11510,11 +11896,12 @@ async function startServer() {
       }
     }
 
+    const creditAppliedNow = roundMoney2(inv.creditApplied || 0);
     if (willBeDraft) {
       inv.status = 'draft';
-    } else if (paidAmt >= newTotal - 0.01 && newTotal > 0) {
+    } else if (paidAmt + creditAppliedNow >= newTotal - 0.01 && newTotal > 0) {
       inv.status = 'paid';
-    } else if (paidAmt > 0.01) {
+    } else if (paidAmt + creditAppliedNow > 0.01) {
       inv.status = 'partial';
     } else {
       inv.status = 'sent';
@@ -11555,12 +11942,35 @@ async function startServer() {
     db.invoices.splice(idx, 1);
     if (inv.status !== 'draft') {
       const cust = db.customers.find((c) => c.id === inv.customerId);
-      if (cust) cust.balance = Math.max(0, Math.round((cust.balance - inv.total) * 100) / 100);
+      const creditApplied = Math.max(0, roundMoney2(inv.creditApplied || 0));
+      const arPortion = Math.max(0, roundMoney2(inv.total - creditApplied));
+      if (cust) {
+        cust.balance = Math.max(0, roundMoney2(cust.balance - arPortion));
+        if (creditApplied > 0) {
+          cust.creditBalance = roundMoney2((cust.creditBalance || 0) + creditApplied);
+          const custCreditAcc = ensureCustomerCreditAccount(db, inv.businessId);
+          custCreditAcc.balance = roundMoney2(custCreditAcc.balance + creditApplied);
+          pushCustomerCreditEntry(db, {
+            id: `ccr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            businessId: inv.businessId,
+            customerId: cust.id,
+            customerName: cust.name,
+            type: 'reversal',
+            amount: creditApplied,
+            invoiceId: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            entryDate: new Date().toISOString().slice(0, 10),
+            notes: `Credit refunded after voiding ${inv.invoiceNumber}`,
+            recordedBy: req.authUser!.fullName,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
       const netRevenue = Math.max(0, Math.round((inv.subtotal - (inv.discountTotal || 0)) * 100) / 100);
       const revAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '4000');
       if (revAcc) revAcc.balance = Math.max(0, Math.round((revAcc.balance - netRevenue) * 100) / 100);
       const arAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1100');
-      if (arAcc) arAcc.balance = Math.max(0, Math.round((arAcc.balance - inv.total) * 100) / 100);
+      if (arAcc) arAcc.balance = Math.max(0, roundMoney2(arAcc.balance - arPortion));
     }
     appendAudit(db, req.authUser!, 'voided invoice', inv.invoiceNumber, `${inv.customerName} — GHS ${inv.total}`);
     saveDb(db);
@@ -11660,6 +12070,224 @@ async function startServer() {
     res.json({ invoice: inv, writtenOffAmount: remaining });
   });
 
+  app.post('/api/workspace/invoices/:id/recover', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const inv = db.invoices.find((i) => i.id === req.params.id) as any;
+    if (!inv) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, inv.businessId, res)) return;
+    if (inv.status !== 'written_off') {
+      res.status(400).json({ error: 'Only written-off debts can accept debt recovery payments here.' });
+      return;
+    }
+    const remainingWO = getWrittenOffRemaining(inv);
+    if (remainingWO <= 0.01) {
+      res.status(400).json({ error: 'This written-off debt has already been fully recovered.' });
+      return;
+    }
+    const rawAmount = roundMoney2(req.body?.amount);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+      res.status(400).json({ error: 'Payment amount must be greater than zero.' });
+      return;
+    }
+    const appliedAmount = Math.min(remainingWO, rawAmount);
+    const creditedAmount = Math.max(0, roundMoney2(rawAmount - appliedAmount));
+    const cust = db.customers.find((c) => c.id === inv.customerId);
+    if (creditedAmount > 0.01 && !cust) {
+      res.status(400).json({
+        error:
+          'No customer profile is linked to this invoice to store the overpayment credit. Enter the exact written-off amount or link a customer first.',
+      });
+      return;
+    }
+
+    const payMethod = (
+      req.body?.method === 'cash' ||
+      req.body?.method === 'bank_transfer' ||
+      req.body?.method === 'card'
+        ? req.body.method
+        : 'mobile_money'
+    ) as 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+    const desiredKind =
+      payMethod === 'cash' ? 'cash' : payMethod === 'mobile_money' ? 'momo' : 'bank';
+    const requestedAccId = String(req.body?.moneyAccountId || '').trim();
+    const targetAccount = requestedAccId
+      ? db.moneyAccounts.find((m) => m.id === requestedAccId && m.businessId === inv.businessId)
+      : db.moneyAccounts.find((m) => m.businessId === inv.businessId && m.kind === desiredKind) ||
+        db.moneyAccounts.find((m) => m.businessId === inv.businessId);
+    if (requestedAccId && !targetAccount) {
+      res.status(400).json({ error: 'Selected money account does not belong to this business.' });
+      return;
+    }
+    const normalizedRef = String(req.body?.reference || '').trim();
+    if (normalizedRef) {
+      const dupPayment = db.payments.find(
+        (p) =>
+          p.businessId === inv.businessId &&
+          String(p.reference || '').trim().toLowerCase() === normalizedRef.toLowerCase()
+      );
+      if (dupPayment) {
+        res.status(409).json({
+          error: `Duplicate transaction reference "${normalizedRef}". Already recorded on receipt ${dupPayment.receiptNumber} (${dupPayment.paymentDate}).`,
+        });
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const paymentDateRaw = String(req.body?.paymentDate || nowIso.slice(0, 10)).slice(0, 10);
+    const paymentDate = /^\d{4}-\d{2}-\d{2}$/.test(paymentDateRaw) ? paymentDateRaw : nowIso.slice(0, 10);
+    const defaultAcc =
+      targetAccount?.id ||
+      (desiredKind === 'cash' ? 'acc-cash' : desiredKind === 'bank' ? 'acc-bank' : 'acc-momo');
+    const customNotes = String(req.body?.notes || '').trim();
+    const recoveryNoteParts = [`Written-off debt recovery for ${inv.invoiceNumber}`];
+    if (creditedAmount > 0.01) {
+      recoveryNoteParts.push(
+        `GHS ${appliedAmount.toFixed(2)} settled debt; GHS ${creditedAmount.toFixed(2)} credited to customer account`
+      );
+    }
+    if (customNotes) recoveryNoteParts.push(customNotes);
+
+    const payment = {
+      id: `pay-${Date.now()}`,
+      businessId: inv.businessId,
+      invoiceId: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      customerId: inv.customerId,
+      customerName: inv.customerName,
+      receiptNumber: nextUniquePrefixedCode(
+        db.payments.map((p) => p.receiptNumber),
+        'RCT-2026-',
+        4,
+        4
+      ),
+      paymentDate,
+      amount: rawAmount,
+      appliedAmount,
+      ...(creditedAmount > 0 ? { creditedAmount } : {}),
+      isDebtRecovery: true,
+      method: payMethod,
+      reference: normalizedRef,
+      notes: recoveryNoteParts.join(' · '),
+      moneyAccountId: defaultAcc,
+      createdAt: nowIso,
+    };
+    db.payments.unshift(payment);
+
+    const origWO = getWrittenOffOriginal(inv);
+    inv.recoveredAmount = roundMoney2((inv.recoveredAmount || 0) + appliedAmount);
+    inv.paidAmount = Math.min(getInvoiceNetPayableAmount(inv), roundMoney2((inv.paidAmount || 0) + appliedAmount));
+    inv.recoveredAt = nowIso;
+    inv.recoveredBy = req.authUser!.fullName;
+    const newRemainingWO = Math.max(0, roundMoney2(origWO - inv.recoveredAmount));
+    const fullyRecovered = newRemainingWO <= 0.01;
+    if (fullyRecovered) {
+      inv.status = 'paid';
+    }
+    inv.updatedAt = nowIso;
+    inv.updatedBy = req.authUser!.fullName;
+
+    if (targetAccount) targetAccount.balance = roundMoney2(targetAccount.balance + rawAmount);
+    const cashAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1000');
+    if (cashAcc) cashAcc.balance = roundMoney2(cashAcc.balance + rawAmount);
+    const badDebtAcc = ensureBadDebtAccount(db, inv.businessId);
+    badDebtAcc.balance = Math.max(0, roundMoney2(badDebtAcc.balance - appliedAmount));
+
+    if (creditedAmount > 0 && cust) {
+      cust.creditBalance = roundMoney2((cust.creditBalance || 0) + creditedAmount);
+      const custCreditAcc = ensureCustomerCreditAccount(db, inv.businessId);
+      custCreditAcc.balance = roundMoney2(custCreditAcc.balance + creditedAmount);
+      pushCustomerCreditEntry(db, {
+        id: `ccr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        businessId: inv.businessId,
+        customerId: cust.id,
+        customerName: cust.name,
+        type: 'overpayment',
+        amount: creditedAmount,
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        paymentId: payment.id,
+        receiptNumber: payment.receiptNumber,
+        entryDate: paymentDate,
+        notes: `Overpayment on written-off debt recovery ${inv.invoiceNumber} (${payment.receiptNumber}) credited to account`,
+        recordedBy: req.authUser!.fullName,
+        createdAt: nowIso,
+      });
+    }
+
+    db.journalEntries.unshift({
+      id: `je-rec-${inv.id}-${Date.now()}`,
+      businessId: inv.businessId,
+      entryNo: `JV-2026-${String(db.journalEntries.length + 1).padStart(4, '0')}`,
+      entryDate: paymentDate,
+      debitAccount: cashAcc ? `${cashAcc.code} ${cashAcc.name}` : '1000 Cash on hand',
+      creditAccount: `${badDebtAcc.code} ${badDebtAcc.name}`,
+      amount: appliedAmount,
+      memo: `Written-off debt recovery: ${inv.invoiceNumber} (${inv.customerName}) — ${payment.receiptNumber}${creditedAmount > 0 ? ` (+GHS ${creditedAmount.toFixed(2)} credited to customer account)` : ''}`,
+      sourceType: 'manual',
+      sourceId: payment.id,
+      recordedBy: req.authUser!.fullName,
+      createdAt: nowIso,
+    });
+
+    const bizForSms = db.businesses.find((b) => b.id === inv.businessId);
+    const baseUrl = getPaymentBaseUrl(bizForSms, req);
+    const receiptUrl = `${baseUrl}/receipt/${payment.id}`;
+    const receiptDownloadUrl = `${baseUrl}/receipt/${payment.id}?download=1`;
+    const smsSent = Boolean(
+      bizForSms?.smsSettings?.enabled &&
+        bizForSms.smsSettings.sendPaymentReceiptAlert !== false &&
+        bizForSms.smsSettings.apiKey &&
+        cust?.phone
+    );
+    if (smsSent && bizForSms && cust?.phone) {
+      const statusText = fullyRecovered
+        ? 'Written-off debt settled in full'
+        : `Remaining written-off balance: ${bizForSms.currency} ${newRemainingWO.toFixed(2)}`;
+      const creditSms =
+        creditedAmount > 0
+          ? ` Excess ${bizForSms.currency} ${creditedAmount.toFixed(2)} credited to your account (available credit: ${bizForSms.currency} ${Number(cust.creditBalance || 0).toFixed(2)}).`
+          : '';
+      const smsBody = `${cust.name}, thank you for paying ${bizForSms.currency} ${rawAmount.toFixed(2)} toward ${inv.invoiceNumber} at ${bizForSms.name}. ${statusText}.${creditSms} Receipt: ${receiptDownloadUrl}`;
+      void sendSmsViaGateway(bizForSms, cust.phone, smsBody);
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'recovered written-off debt',
+      `${payment.receiptNumber} (GHS ${rawAmount.toFixed(2)})`,
+      `${inv.customerName} on ${inv.invoiceNumber}${creditedAmount > 0 ? ` (Credit: GHS ${creditedAmount.toFixed(2)})` : ''}${fullyRecovered ? ' — Fully recovered' : ` — Remaining GHS ${newRemainingWO.toFixed(2)}`}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, inv.businessId, 'payment:recorded', {
+      paymentId: payment.id,
+      receiptNumber: payment.receiptNumber,
+      invoiceId: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      invoiceStatus: inv.status,
+      amount: rawAmount,
+      customerName: payment.customerName,
+      source: 'debt_recovery',
+      receiptUrl,
+    });
+    res.status(201).json({
+      payment,
+      invoice: inv,
+      appliedAmount,
+      creditedAmount,
+      remainingWrittenOff: newRemainingWO,
+      customerCreditBalance: roundMoney2(cust?.creditBalance || 0),
+      fullyRecovered,
+      receiptUrl,
+      receiptDownloadUrl,
+      smsSent,
+    });
+  });
+
   app.post('/api/workspace/invoice-requests/:id/convert', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     const ir = db.invoiceRequests.find((r) => r.id === req.params.id);
@@ -11748,26 +12376,33 @@ async function startServer() {
     }
     if (!assertBusinessAccess(db, req.authUser!, inv.businessId, res)) return;
     if (inv.status === 'written_off') {
-      res.status(409).json({ error: 'This invoice debt has been written off and cannot accept new payments.' });
+      res.status(409).json({
+        error:
+          'This invoice debt was written off. Please use the Written-Off Debt Recovery payment option to record a recovery payment.',
+      });
       return;
     }
-    const remaining = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
+    const remaining = getInvoiceRemainingPayable(inv);
     if (remaining <= 0) {
       res.status(400).json({ error: 'This invoice is already paid in full.' });
       return;
     }
-    const rawAmount = Number(req.body.amount || 0);
+    const rawAmount = roundMoney2(req.body.amount);
     if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
       res.status(400).json({ error: 'Payment amount must be greater than zero.' });
       return;
     }
-    if (rawAmount > remaining + 0.01) {
+    const appliedAmount = Math.min(remaining, rawAmount);
+    const creditedAmount = Math.max(0, roundMoney2(rawAmount - appliedAmount));
+    const cust = db.customers.find((c) => c.id === inv.customerId);
+    if (creditedAmount > 0.01 && !cust) {
       res.status(400).json({
-        error: `Payment amount (GHS ${rawAmount.toFixed(2)}) exceeds the balance due (GHS ${remaining.toFixed(2)}).`,
+        error:
+          'Select or create a customer profile before recording an overpayment so the excess balance can be credited to their account and statement.',
       });
       return;
     }
-    const amount = Math.min(remaining, Math.round(rawAmount * 100) / 100);
+
     const payMethod = (
       req.body.method === 'cash' ||
       req.body.method === 'bank_transfer' ||
@@ -11803,6 +12438,19 @@ async function startServer() {
     const defaultAcc =
       targetAccount?.id ||
       (desiredKind === 'cash' ? 'acc-cash' : desiredKind === 'bank' ? 'acc-bank' : 'acc-momo');
+    const nowIso = new Date().toISOString();
+    const paymentDate = req.body.paymentDate || nowIso.slice(0, 10);
+    const baseNote = String(req.body.notes || '').trim();
+    const noteWithCredit =
+      creditedAmount > 0
+        ? [
+            baseNote,
+            `GHS ${appliedAmount.toFixed(2)} applied to ${inv.invoiceNumber}; GHS ${creditedAmount.toFixed(2)} excess credited to customer account`,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : baseNote;
+
     const payment = {
       id: `pay-${Date.now()}`,
       businessId: inv.businessId,
@@ -11816,37 +12464,64 @@ async function startServer() {
         4,
         4
       ),
-      paymentDate: req.body.paymentDate || new Date().toISOString().slice(0, 10),
-      amount,
+      paymentDate,
+      amount: rawAmount,
+      appliedAmount,
+      ...(creditedAmount > 0 ? { creditedAmount } : {}),
       method: payMethod,
       reference: normalizedRef,
-      notes: req.body.notes || '',
+      notes: noteWithCredit,
       moneyAccountId: defaultAcc,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
     db.payments.unshift(payment);
-    inv.paidAmount = Math.min(inv.total, Math.round((inv.paidAmount + amount) * 100) / 100);
-    inv.status = inv.paidAmount >= inv.total ? 'paid' : 'partial';
-    const cust = db.customers.find((c) => c.id === inv.customerId);
+
+    const netPayable = getInvoiceNetPayableAmount(inv);
+    inv.paidAmount = Math.min(netPayable, roundMoney2(inv.paidAmount + appliedAmount));
+    inv.status =
+      inv.paidAmount + Number(inv.creditApplied || 0) >= inv.total - 0.01 ? 'paid' : 'partial';
+
     if (cust) {
-      cust.balance = Math.max(0, Math.round((cust.balance - amount) * 100) / 100);
+      cust.balance = Math.max(0, roundMoney2(cust.balance - appliedAmount));
+      if (creditedAmount > 0) {
+        cust.creditBalance = roundMoney2((cust.creditBalance || 0) + creditedAmount);
+        const custCreditAcc = ensureCustomerCreditAccount(db, inv.businessId);
+        custCreditAcc.balance = roundMoney2(custCreditAcc.balance + creditedAmount);
+        pushCustomerCreditEntry(db, {
+          id: `ccr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          businessId: inv.businessId,
+          customerId: cust.id,
+          customerName: cust.name,
+          type: 'overpayment',
+          amount: creditedAmount,
+          invoiceId: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          paymentId: payment.id,
+          receiptNumber: payment.receiptNumber,
+          entryDate: paymentDate,
+          notes: `Overpayment on ${inv.invoiceNumber} (${payment.receiptNumber}) credited to account`,
+          recordedBy: req.authUser!.fullName,
+          createdAt: nowIso,
+        });
+      }
     }
     const blacklistCleared = maybeAutoClearUnpaidBlacklist(db, cust, req.authUser!.fullName);
-    if (targetAccount) targetAccount.balance = Math.round((targetAccount.balance + amount) * 100) / 100;
+    if (targetAccount) targetAccount.balance = roundMoney2(targetAccount.balance + rawAmount);
     const arAcc = db.ledgerAccounts.find(
       (a) => a.businessId === inv.businessId && a.code === '1100'
     );
-    if (arAcc) arAcc.balance = Math.max(0, Math.round((arAcc.balance - amount) * 100) / 100);
+    if (arAcc) arAcc.balance = Math.max(0, roundMoney2(arAcc.balance - appliedAmount));
     const cashAcc = db.ledgerAccounts.find(
       (a) => a.businessId === inv.businessId && a.code === '1000'
     );
-    if (cashAcc) cashAcc.balance = Math.round((cashAcc.balance + amount) * 100) / 100;
+    if (cashAcc) cashAcc.balance = roundMoney2(cashAcc.balance + rawAmount);
+
     appendAudit(
       db,
       req.authUser!,
       'recorded payment',
-      `${payment.receiptNumber} (GHS ${amount})`,
-      `${inv.customerName} on ${inv.invoiceNumber}`
+      `${payment.receiptNumber} (GHS ${rawAmount.toFixed(2)})`,
+      `${inv.customerName} on ${inv.invoiceNumber}${creditedAmount > 0 ? ` — GHS ${appliedAmount.toFixed(2)} applied, GHS ${creditedAmount.toFixed(2)} credited to account` : ''}`
     );
     const bizForSms = db.businesses.find((b) => b.id === inv.businessId);
     const revToken = ensureInvoiceReviewToken(inv);
@@ -11862,10 +12537,15 @@ async function startServer() {
         cust?.phone
     );
     if (smsSent && bizForSms && cust?.phone) {
-      const rem = Math.max(0, inv.total - inv.paidAmount);
-      const statusText = inv.status === 'paid' ? 'Paid in full' : `Balance: ${bizForSms.currency} ${rem.toFixed(2)}`;
+      const rem = getInvoiceRemainingPayable(inv);
+      const statusText =
+        inv.status === 'paid' ? 'Paid in full' : `Balance: ${bizForSms.currency} ${rem.toFixed(2)}`;
+      const creditSms =
+        creditedAmount > 0
+          ? ` Excess ${bizForSms.currency} ${creditedAmount.toFixed(2)} credited to your account (available credit: ${bizForSms.currency} ${Number(cust?.creditBalance || 0).toFixed(2)}).`
+          : '';
       const custName = String(cust.name || inv.customerName || 'Customer').trim();
-      const smsBody = `${custName}, thank you for paying ${bizForSms.currency} ${amount.toFixed(2)} for ${inv.invoiceNumber} at ${bizForSms.name}. ${statusText}. Receipt: ${receiptDownloadUrl} · Rate our service: ${reviewUrl}`;
+      const smsBody = `${custName}, thank you for paying ${bizForSms.currency} ${rawAmount.toFixed(2)} for ${inv.invoiceNumber} at ${bizForSms.name}. ${statusText}.${creditSms} Receipt: ${receiptDownloadUrl} · Rate our service: ${reviewUrl}`;
       void sendSmsViaGateway(bizForSms, cust.phone, smsBody);
     }
     if (cust?.email) {
@@ -11875,8 +12555,8 @@ async function startServer() {
         customerName: payment.customerName,
         receiptNumber: payment.receiptNumber,
         invoiceNumber: inv.invoiceNumber,
-        amount,
-        remaining: Math.max(0, inv.total - inv.paidAmount),
+        amount: rawAmount,
+        remaining: getInvoiceRemainingPayable(inv),
         status: inv.status,
         method: payment.method,
         receiptUrl,
@@ -11901,13 +12581,24 @@ async function startServer() {
       invoiceId: inv.id,
       invoiceNumber: inv.invoiceNumber,
       invoiceStatus: inv.status,
-      amount,
+      amount: rawAmount,
       customerName: payment.customerName,
       source: 'desk',
       receiptUrl,
       reviewUrl,
     });
-    res.status(201).json({ payment, invoice: inv, receiptUrl, receiptDownloadUrl, reviewUrl, smsSent, blacklistCleared });
+    res.status(201).json({
+      payment,
+      invoice: inv,
+      appliedAmount,
+      creditedAmount,
+      customerCreditBalance: roundMoney2(cust?.creditBalance || 0),
+      receiptUrl,
+      receiptDownloadUrl,
+      reviewUrl,
+      smsSent,
+      blacklistCleared,
+    });
   });
 
   app.delete('/api/workspace/payments/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -11926,26 +12617,74 @@ async function startServer() {
     if (!assertBusinessAccess(db, user, payment.businessId, res)) return;
     db.payments.splice(idx, 1);
 
+    const appliedAmt = roundMoney2(payment.appliedAmount ?? payment.amount);
+    const creditedAmt = Math.max(0, roundMoney2(payment.creditedAmount || 0));
+    const isRecovery = Boolean(payment.isDebtRecovery);
+
     const inv = db.invoices.find((i) => i.id === payment.invoiceId);
     if (inv) {
-      inv.paidAmount = Math.max(0, Math.round((inv.paidAmount - payment.amount) * 100) / 100);
-      inv.status = inv.paidAmount <= 0 ? 'sent' : inv.paidAmount >= inv.total ? 'paid' : 'partial';
+      inv.paidAmount = Math.max(0, roundMoney2(inv.paidAmount - appliedAmt));
+      if (isRecovery) {
+        inv.recoveredAmount = Math.max(0, roundMoney2((inv.recoveredAmount || 0) - appliedAmt));
+        const origWO = getWrittenOffOriginal(inv);
+        if (origWO > 0 && inv.recoveredAmount < origWO - 0.01) {
+          inv.status = 'written_off';
+        }
+      } else {
+        const creditApplied = Number(inv.creditApplied || 0);
+        inv.status =
+          inv.paidAmount + creditApplied <= 0.01
+            ? 'sent'
+            : inv.paidAmount + creditApplied >= inv.total - 0.01
+            ? 'paid'
+            : 'partial';
+      }
     }
     const cust = db.customers.find((c) => c.id === payment.customerId);
-    if (cust) cust.balance = Math.round((cust.balance + payment.amount) * 100) / 100;
+    if (cust) {
+      if (!isRecovery) {
+        cust.balance = roundMoney2(cust.balance + appliedAmt);
+      }
+      if (creditedAmt > 0) {
+        cust.creditBalance = Math.max(0, roundMoney2((cust.creditBalance || 0) - creditedAmt));
+        const custCreditAcc = ensureCustomerCreditAccount(db, payment.businessId);
+        custCreditAcc.balance = Math.max(0, roundMoney2(custCreditAcc.balance - creditedAmt));
+        pushCustomerCreditEntry(db, {
+          id: `ccr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          businessId: payment.businessId,
+          customerId: cust.id,
+          customerName: cust.name,
+          type: 'reversal',
+          amount: creditedAmt,
+          invoiceId: payment.invoiceId,
+          invoiceNumber: payment.invoiceNumber,
+          paymentId: payment.id,
+          receiptNumber: payment.receiptNumber,
+          entryDate: new Date().toISOString().slice(0, 10),
+          notes: `Overpayment credit reversed with receipt ${payment.receiptNumber}`,
+          recordedBy: user.fullName,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
     const ma = db.moneyAccounts.find((m) => m.id === payment.moneyAccountId);
-    if (ma) ma.balance = Math.max(0, Math.round((ma.balance - payment.amount) * 100) / 100);
-    const arAcc = db.ledgerAccounts.find((a) => a.businessId === payment.businessId && a.code === '1100');
-    if (arAcc) arAcc.balance = Math.round((arAcc.balance + payment.amount) * 100) / 100;
+    if (ma) ma.balance = Math.max(0, roundMoney2(ma.balance - payment.amount));
+    if (isRecovery) {
+      const badDebtAcc = ensureBadDebtAccount(db, payment.businessId);
+      badDebtAcc.balance = roundMoney2(badDebtAcc.balance + appliedAmt);
+    } else {
+      const arAcc = db.ledgerAccounts.find((a) => a.businessId === payment.businessId && a.code === '1100');
+      if (arAcc) arAcc.balance = roundMoney2(arAcc.balance + appliedAmt);
+    }
     const cashAcc = db.ledgerAccounts.find((a) => a.businessId === payment.businessId && a.code === '1000');
-    if (cashAcc) cashAcc.balance = Math.max(0, Math.round((cashAcc.balance - payment.amount) * 100) / 100);
+    if (cashAcc) cashAcc.balance = Math.max(0, roundMoney2(cashAcc.balance - payment.amount));
 
     appendAudit(
       db,
       user,
       'reversed payment receipt',
       payment.receiptNumber,
-      `${payment.customerName} — GHS ${payment.amount}`
+      `${payment.customerName} — GHS ${payment.amount}${creditedAmt > 0 ? ` (Credit reversed: GHS ${creditedAmt.toFixed(2)})` : ''}`
     );
     saveDb(db);
     broadcastWorkspaceEvent(db, payment.businessId, 'workspace:updated', { reason: 'payment_deleted' });
@@ -20642,9 +21381,11 @@ async function startServer() {
       }, 3_000);
       smsBootTimer = setTimeout(() => {
         void runAutomaticDailyDebtorSmsScheduler();
+        void runAutomaticNewYearSmsScheduler();
       }, 15_000);
       smsInterval = setInterval(() => {
         void runAutomaticDailyDebtorSmsScheduler();
+        void runAutomaticNewYearSmsScheduler();
       }, 60 * 1000);
     });
   });
@@ -20901,6 +21642,273 @@ async function runAutomaticDailyDebtorSmsScheduler() {
     console.error('[DailyDebtorSMS] Scheduler error:', err);
   } finally {
     dailyDebtorSmsRunning = false;
+  }
+}
+
+let newYearSmsRunning = false;
+
+function collectNewYearSmsRecipients(
+  db: DatabaseState,
+  biz: Business
+): {
+  staffRecipients: Array<{ name: string; phone: string; normPhone: string }>;
+  customerRecipients: Array<{ name: string; phone: string; normPhone: string }>;
+} {
+  const seenStaff = new Set<string>();
+  const staffRecipients: Array<{ name: string; phone: string; normPhone: string }> = [];
+
+  for (const emp of db.employees || []) {
+    if (emp.businessId !== biz.id) continue;
+    if (emp.status === 'inactive') continue;
+    const rawPhone = String(emp.phone || '').trim();
+    const normPhone = normalizeSmsPhoneKey(rawPhone);
+    if (!normPhone || normPhone.length < 9 || seenStaff.has(normPhone)) continue;
+    seenStaff.add(normPhone);
+    staffRecipients.push({
+      name: String(emp.fullName || 'Team Member').trim(),
+      phone: rawPhone,
+      normPhone,
+    });
+  }
+
+  for (const u of db.users || []) {
+    if (!u.active) continue;
+    if (u.role !== 'ceo' && u.businessId !== biz.id) continue;
+    const rawPhone = String(u.phone || '').trim();
+    const normPhone = normalizeSmsPhoneKey(rawPhone);
+    if (!normPhone || normPhone.length < 9 || seenStaff.has(normPhone)) continue;
+    seenStaff.add(normPhone);
+    staffRecipients.push({
+      name: String(u.fullName || 'Team Member').trim(),
+      phone: rawPhone,
+      normPhone,
+    });
+  }
+
+  const seenCustomers = new Set<string>();
+  const customerRecipients: Array<{ name: string; phone: string; normPhone: string }> = [];
+  for (const c of db.customers || []) {
+    if (c.businessId !== biz.id) continue;
+    const rawPhone = String(c.phone || '').trim();
+    const normPhone = normalizeSmsPhoneKey(rawPhone);
+    if (!normPhone || normPhone.length < 9 || seenCustomers.has(normPhone)) continue;
+    seenCustomers.add(normPhone);
+    customerRecipients.push({
+      name: String(c.name || 'Valued Customer').trim(),
+      phone: rawPhone,
+      normPhone,
+    });
+  }
+
+  return { staffRecipients, customerRecipients };
+}
+
+async function dispatchNewYearGreetingSmsForBusiness(
+  db: DatabaseState,
+  biz: Business,
+  options?: {
+    force?: boolean;
+    audience?: 'all' | 'staff' | 'customers';
+    staffTemplateOverride?: string;
+    customerTemplateOverride?: string;
+  }
+): Promise<{
+  periodKey: string;
+  prevYearLabel: string;
+  newYearLabel: string;
+  audience: 'all' | 'staff' | 'customers';
+  staffSent: number;
+  staffFailed: number;
+  customersSent: number;
+  customersFailed: number;
+  totalSent: number;
+  totalFailed: number;
+  skippedAlreadySent: boolean;
+  summary: string;
+}> {
+  const now = new Date();
+  const offsetMinutes = Number.isFinite(Number(biz.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes))
+    ? Math.trunc(Number(biz.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes))
+    : 0;
+  const { today } = getScheduleNow(offsetMinutes, now);
+  const period = computeAccountingPeriodState(biz.smsSettings, today);
+  const audience = options?.audience || 'all';
+  const force = Boolean(options?.force);
+
+  if (!force && biz.smsSettings?.lastNewYearSmsPeriod === period.periodKey) {
+    return {
+      periodKey: period.periodKey,
+      prevYearLabel: period.prevYearLabel,
+      newYearLabel: period.newYearLabel,
+      audience,
+      staffSent: 0,
+      staffFailed: 0,
+      customersSent: 0,
+      customersFailed: 0,
+      totalSent: 0,
+      totalFailed: 0,
+      skippedAlreadySent: true,
+      summary: `Already sent for ${period.newYearLabel} period (${period.periodKey}).`,
+    };
+  }
+
+  const { staffRecipients, customerRecipients } = collectNewYearSmsRecipients(db, biz);
+  const staffTpl = options?.staffTemplateOverride || period.staffTemplate;
+  const customerTpl = options?.customerTemplateOverride || period.customerTemplate;
+
+  let staffSent = 0;
+  let staffFailed = 0;
+  let customersSent = 0;
+  let customersFailed = 0;
+
+  if (audience === 'all' || audience === 'staff') {
+    for (const r of staffRecipients) {
+      const msg = renderNewYearTemplate(staffTpl, {
+        name: r.name,
+        business: biz.name,
+        prevYear: period.prevYearLabel,
+        newYear: period.newYearLabel,
+        periodStart: period.periodDisplayLabel,
+      });
+      const res = await sendSmsViaGateway(biz, r.normPhone, msg);
+      if (res.ok) staffSent += 1;
+      else staffFailed += 1;
+    }
+  }
+
+  if (audience === 'all' || audience === 'customers') {
+    for (const r of customerRecipients) {
+      const msg = renderNewYearTemplate(customerTpl, {
+        name: r.name,
+        business: biz.name,
+        prevYear: period.prevYearLabel,
+        newYear: period.newYearLabel,
+        periodStart: period.periodDisplayLabel,
+      });
+      const res = await sendSmsViaGateway(biz, r.normPhone, msg);
+      if (res.ok) customersSent += 1;
+      else customersFailed += 1;
+    }
+  }
+
+  const totalSent = staffSent + customersSent;
+  const totalFailed = staffFailed + customersFailed;
+  const totalAttempted = totalSent + totalFailed;
+  const allFailedThisRun = totalAttempted > 0 && totalSent === 0;
+
+  const summaryParts: string[] = [];
+  if (audience === 'all' || audience === 'staff') {
+    summaryParts.push(`Staff: ${staffSent} sent${staffFailed ? `, ${staffFailed} failed` : ''}`);
+  }
+  if (audience === 'all' || audience === 'customers') {
+    summaryParts.push(
+      `Customers: ${customersSent} sent${customersFailed ? `, ${customersFailed} failed` : ''}`
+    );
+  }
+  const summary =
+    totalAttempted === 0
+      ? `No staff or customer phone numbers found for ${period.newYearLabel} greetings.`
+      : `${period.prevYearLabel}→${period.newYearLabel} greetings · ${summaryParts.join(' · ')}`;
+
+  if (biz.smsSettings) {
+    biz.smsSettings.lastNewYearSmsAt = now.toISOString();
+    biz.smsSettings.lastNewYearSmsSummary = summary;
+    if (allFailedThisRun) {
+      biz.smsSettings.lastNewYearSmsAttemptAt = now.toISOString();
+    } else if (audience === 'all' || !force) {
+      biz.smsSettings.lastNewYearSmsPeriod = period.periodKey;
+      biz.smsSettings.lastNewYearSmsAttemptAt = undefined;
+    }
+  }
+
+  return {
+    periodKey: period.periodKey,
+    prevYearLabel: period.prevYearLabel,
+    newYearLabel: period.newYearLabel,
+    audience,
+    staffSent,
+    staffFailed,
+    customersSent,
+    customersFailed,
+    totalSent,
+    totalFailed,
+    skippedAlreadySent: false,
+    summary,
+  };
+}
+
+async function runAutomaticNewYearSmsScheduler() {
+  if (newYearSmsRunning) return;
+  newYearSmsRunning = true;
+  try {
+    const db = getDb();
+    const now = new Date();
+    let changed = false;
+    const updatedBizIds: string[] = [];
+
+    for (const biz of db.businesses || []) {
+      if (biz.status !== 'active') continue;
+      const sms = biz.smsSettings;
+      if (!sms || !sms.enabled || !sms.apiKey) continue;
+      if (sms.newYearSmsEnabled === false) continue;
+
+      const offsetMinutes = Number.isFinite(Number(sms.dailyDebtorSmsTimezoneOffsetMinutes))
+        ? Math.trunc(Number(sms.dailyDebtorSmsTimezoneOffsetMinutes))
+        : 0;
+      const { today, hhmm: currentHHMM } = getScheduleNow(offsetMinutes, now);
+      const period = computeAccountingPeriodState(sms, today);
+
+      // Only send automatically during the active start-of-period greeting window
+      if (!period.isWithinGreetingWindow) continue;
+      if (sms.lastNewYearSmsPeriod === period.periodKey) continue;
+
+      const scheduledTime =
+        sms.newYearSmsSendTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(sms.newYearSmsSendTime)
+          ? sms.newYearSmsSendTime
+          : '08:00';
+      if (today === period.periodStartDate && currentHHMM < scheduledTime) continue;
+
+      if (sms.lastNewYearSmsAttemptAt) {
+        const lastAttemptMs = new Date(sms.lastNewYearSmsAttemptAt).getTime();
+        if (Number.isFinite(lastAttemptMs) && now.getTime() - lastAttemptMs < 30 * 60 * 1000) {
+          continue;
+        }
+      }
+
+      const stats = await dispatchNewYearGreetingSmsForBusiness(db, biz, {
+        force: false,
+        audience: 'all',
+      });
+      changed = true;
+      updatedBizIds.push(biz.id);
+      if (!stats.skippedAlreadySent) {
+        if (!Array.isArray(db.auditLogs)) db.auditLogs = [];
+        db.auditLogs.unshift({
+          id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          userId: 'system',
+          userName: 'Automated SMS Scheduler',
+          action: 'sent automatic new year greeting SMS',
+          entity: biz.name,
+          detail: stats.summary,
+          createdAt: now.toISOString(),
+        });
+        if (db.auditLogs.length > 80) {
+          db.auditLogs.length = 80;
+        }
+        console.log(`[NewYearSMS] ${biz.name}: ${stats.summary}`);
+      }
+    }
+
+    if (changed) {
+      saveDb(db);
+      for (const bizId of updatedBizIds) {
+        broadcastWorkspaceEvent(db, bizId, 'workspace:updated', { reason: 'auto_new_year_sms' });
+      }
+    }
+  } catch (err) {
+    console.error('[NewYearSMS] Scheduler error:', err);
+  } finally {
+    newYearSmsRunning = false;
   }
 }
 

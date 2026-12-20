@@ -228,9 +228,15 @@ export async function downloadOfficialReceiptPdf(opts: {
   let y = drawBrandHeader() + 8;
 
   // Confirmation strip (auto-wraps)
-  const remaining = invoice ? Math.max(0, invoice.total - invoice.paidAmount) : 0;
-  const isPaidFull = invoice ? remaining <= 0 : true;
-  const statusMsg = isPaidFull
+  const remaining = invoice
+    ? Math.max(0, invoice.total - Number(invoice.creditApplied || 0) - invoice.paidAmount)
+    : 0;
+  const isPaidFull = invoice ? remaining <= 0.01 : true;
+  const statusMsg = payment.isDebtRecovery
+    ? isPaidFull
+      ? 'STATUS: WRITTEN-OFF DEBT RECOVERY - SETTLED IN FULL'
+      : `STATUS: WRITTEN-OFF DEBT RECOVERY - REMAINING: ${formatMoney(remaining, currency)}`
+    : isPaidFull
     ? 'STATUS: PAYMENT CONFIRMED - INVOICE SETTLED IN FULL'
     : `STATUS: PAYMENT CONFIRMED - BALANCE DUE: ${formatMoney(remaining, currency)}`;
   doc.setFont('helvetica', 'bold');
@@ -354,11 +360,24 @@ export async function downloadOfficialReceiptPdf(opts: {
   }
 
   // Highlighted amount paid card
-  const summarySubText = invoice
-    ? sanitizePdfText(
-        `Invoice Total: ${formatMoney(invoice.total, currency)}  |  Total Paid to Date: ${formatMoney(invoice.paidAmount, currency)}  |  Balance Due: ${formatMoney(remaining, currency)}`
-      )
-    : '';
+  const creditApplied = Number(invoice?.creditApplied || 0);
+  const creditedExcess = Number(payment.creditedAmount || 0);
+  const summaryParts = invoice
+    ? [
+        `Invoice Total: ${formatMoney(invoice.total, currency)}`,
+        ...(creditApplied > 0.01
+          ? [`Account Credit Deducted: -${formatMoney(creditApplied, currency)}`]
+          : []),
+        `Total Paid to Date: ${formatMoney(invoice.paidAmount, currency)}`,
+        `Balance Due: ${formatMoney(remaining, currency)}`,
+        ...(creditedExcess > 0.01
+          ? [`Excess Credited to Account: ${formatMoney(creditedExcess, currency)}`]
+          : []),
+      ]
+    : creditedExcess > 0.01
+    ? [`Excess Credited to Account: ${formatMoney(creditedExcess, currency)}`]
+    : [];
+  const summarySubText = summaryParts.length > 0 ? sanitizePdfText(summaryParts.join('  |  ')) : '';
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   const summaryLines = summarySubText ? wrapTextStrict(doc, summarySubText, usableW - 12) : [];

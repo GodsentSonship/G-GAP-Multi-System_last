@@ -103,12 +103,13 @@ export function getCustomerUnpaidInvoices(
         inv.customerId === customerId &&
         inv.status !== 'draft' &&
         inv.status !== 'written_off' &&
-        Number(inv.total || 0) - Number(inv.paidAmount || 0) > 0.01
+        Number(inv.total || 0) - Number(inv.creditApplied || 0) - Number(inv.paidAmount || 0) > 0.01
     )
     .map((inv) => {
       const total = Math.round(Number(inv.total || 0) * 100) / 100;
+      const creditApplied = Math.round(Number(inv.creditApplied || 0) * 100) / 100;
       const paidAmount = Math.round(Number(inv.paidAmount || 0) * 100) / 100;
-      const balanceOwed = Math.max(0, Math.round((total - paidAmount) * 100) / 100);
+      const balanceOwed = Math.max(0, Math.round((total - creditApplied - paidAmount) * 100) / 100);
       return {
         id: inv.id,
         invoiceNumber: inv.invoiceNumber,

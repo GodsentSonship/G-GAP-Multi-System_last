@@ -29,6 +29,7 @@ import type {
   CatalogItem,
   CustomFormQuestion,
   Customer,
+  CustomerCreditEntry,
   DailyClosingRecord,
   Department,
   OpeningCashConfirmation,
@@ -84,6 +85,7 @@ export interface DatabaseState {
   branches: Branch[];
   departments: Department[];
   customers: Customer[];
+  customerCreditEntries?: CustomerCreditEntry[];
   suppliers: Supplier[];
   supplierPayments: SupplierPayment[];
   items: CatalogItem[];
@@ -1037,6 +1039,7 @@ function createInitialState(): DatabaseState {
     stockCounts: [],
     dailyClosings: [],
     openingCashConfirmations: [],
+    customerCreditEntries: [],
     purchaseOrders: [
       {
         id: 'po-1',
@@ -1422,6 +1425,9 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     branches: Array.isArray(parsed.branches) ? parsed.branches : [],
     departments: Array.isArray(parsed.departments) ? parsed.departments : [],
     customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+    customerCreditEntries: Array.isArray(parsed.customerCreditEntries)
+      ? parsed.customerCreditEntries
+      : [],
     suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
     supplierPayments: Array.isArray(parsed.supplierPayments) ? parsed.supplierPayments : [],
     items: Array.isArray(parsed.items) ? parsed.items : [],

@@ -82,6 +82,18 @@ export interface BusinessSmsSettings {
   lastDailyDebtorSmsSummary?: string;
   debtorSmsScheduleUpdatedAt?: string;
   debtorSmsScheduleUpdatedBy?: string;
+  // New accounting year / period greeting SMS & banner settings
+  newYearSmsEnabled?: boolean;
+  accountingYearStartMonth?: number; // 1-12, default 1 (January)
+  accountingYearStartDay?: number; // 1-31, default 1
+  newYearSmsSendTime?: string; // HH:mm, default '08:00'
+  newYearGreetingWindowDays?: number; // Days to display the greeting interface after start, default 14
+  newYearStaffSmsTemplate?: string;
+  newYearCustomerSmsTemplate?: string;
+  lastNewYearSmsPeriod?: string; // YYYY-MM-DD period start key already dispatched
+  lastNewYearSmsAt?: string;
+  lastNewYearSmsAttemptAt?: string;
+  lastNewYearSmsSummary?: string;
 }
 
 export interface WhatsAppGroupContact {
@@ -271,12 +283,31 @@ export interface Customer {
   ghanaPostGps?: string;
   debtLimit?: number;
   balance: number;
+  /** Unapplied overpayment credit available to deduct from future invoices */
+  creditBalance?: number;
   isBlacklisted?: boolean;
   blacklistReasonType?: BlacklistReasonType;
   blacklistReason?: string;
   blacklistedAt?: string;
   blacklistedBy?: string;
   createdAt?: string;
+}
+
+export interface CustomerCreditEntry {
+  id: string;
+  businessId: string;
+  customerId: string;
+  customerName: string;
+  type: 'overpayment' | 'applied_to_invoice' | 'adjustment' | 'reversal';
+  amount: number;
+  invoiceId?: string;
+  invoiceNumber?: string;
+  paymentId?: string;
+  receiptNumber?: string;
+  entryDate: string;
+  notes: string;
+  recordedBy?: string;
+  createdAt: string;
 }
 
 export interface Supplier {
@@ -413,6 +444,8 @@ export interface Invoice {
   covidAmount?: number;
   vatAmount?: number;
   total: number;
+  /** Customer account credit deducted from stated invoice total before bill payable */
+  creditApplied?: number;
   paidAmount: number;
   status: 'draft' | 'sent' | 'partial' | 'paid' | 'overdue' | 'written_off';
   writtenOffAmount?: number;
@@ -420,6 +453,10 @@ export interface Invoice {
   writtenOffBy?: string;
   writeOffReason?: string;
   writtenOffCustomerPhone?: string;
+  /** Cumulative payments recovered later against a written-off debt */
+  recoveredAmount?: number;
+  recoveredAt?: string;
+  recoveredBy?: string;
   qrToken?: string;
   reviewToken?: string;
   lastDebtorSmsDate?: string;
@@ -520,6 +557,12 @@ export interface Payment {
   receiptNumber: string;
   paymentDate: string;
   amount: number;
+  /** Portion of payment applied directly to the target invoice / written-off debt */
+  appliedAmount?: number;
+  /** Excess portion credited to the customer's account balance */
+  creditedAmount?: number;
+  /** True when payment recovers a previously written-off debt */
+  isDebtRecovery?: boolean;
   method: 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
   reference: string;
   notes: string;

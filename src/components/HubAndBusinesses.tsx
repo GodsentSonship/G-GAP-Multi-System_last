@@ -24,6 +24,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Star,
   Trash2,
   TrendingDown,
@@ -50,6 +51,15 @@ import { BankAndMomoPanel } from './BankAndMomoPanel';
 import { ClockTimerSettingsPanel } from './ClockTimerSettingsPanel';
 import { LoansManagementPanel } from './LoansManagementPanel';
 import { WhatsappLinkSettingsCard } from './WhatsappLinkSettingsCard';
+import { NewYearGreetingModal } from './NewYearGreetingModal';
+import {
+  ACCOUNTING_MONTH_OPTIONS,
+  DEFAULT_NEW_YEAR_CUSTOMER_SMS_TEMPLATE,
+  DEFAULT_NEW_YEAR_STAFF_SMS_TEMPLATE,
+  computeAccountingPeriodState,
+  getDaysInMonth,
+  renderNewYearTemplate,
+} from '../lib/accountingYear';
 
 const GHANA_REGIONS = [
   'Ahafo',
@@ -954,7 +964,7 @@ export function BusinessesListPage() {
               .reduce((s, p) => s + p.amount, 0);
             const bDebt = invoices
               .filter((i) => i.businessId === biz.id)
-              .reduce((s, i) => s + Math.max(0, i.total - i.paidAmount), 0);
+              .reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
             const extUrl = safeExternalUrl(biz.website);
             return (
               <div key={biz.id} className="rounded-xl border border-border bg-card p-5 space-y-3">
@@ -1374,7 +1384,7 @@ export function BusinessDetailPage({
     debtors
       .reduce((map, inv) => {
         const key = inv.customerId || `name:${inv.customerName.trim().toLowerCase()}`;
-        const bal = Math.round((inv.total - inv.paidAmount) * 100) / 100;
+        const bal = getInvoiceCollectibleBalance(inv);
         const existing = map.get(key);
         if (!existing) {
           map.set(key, {
@@ -2322,6 +2332,15 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
     dailyDebtorSmsTime: business.smsSettings?.dailyDebtorSmsTime ?? '09:00',
     debtorSmsScope: business.smsSettings?.debtorSmsScope ?? 'all_unpaid',
     dailyDebtorSmsTimezoneOffsetMinutes: business.smsSettings?.dailyDebtorSmsTimezoneOffsetMinutes ?? 0,
+    newYearSmsEnabled: business.smsSettings?.newYearSmsEnabled ?? true,
+    accountingYearStartMonth: business.smsSettings?.accountingYearStartMonth ?? 1,
+    accountingYearStartDay: business.smsSettings?.accountingYearStartDay ?? 1,
+    newYearSmsSendTime: business.smsSettings?.newYearSmsSendTime ?? '08:00',
+    newYearGreetingWindowDays: business.smsSettings?.newYearGreetingWindowDays ?? 14,
+    newYearStaffSmsTemplate:
+      business.smsSettings?.newYearStaffSmsTemplate || DEFAULT_NEW_YEAR_STAFF_SMS_TEMPLATE,
+    newYearCustomerSmsTemplate:
+      business.smsSettings?.newYearCustomerSmsTemplate || DEFAULT_NEW_YEAR_CUSTOMER_SMS_TEMPLATE,
   });
 
   const [form, setForm] = useState<BusinessSmsSettings>(buildDefaults);
@@ -2334,12 +2353,41 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
   const [testingSms, setTestingSms] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; detail: string; messageId?: string } | null>(null);
 
+  const [showGreetingPreview, setShowGreetingPreview] = useState(false);
+  const [nyAudience, setNyAudience] = useState<'all' | 'staff' | 'customers'>('all');
+  const [nyCounts, setNyCounts] = useState<{ staffCount: number; customerCount: number; totalCount: number } | null>(null);
+  const [nyConfirmOpen, setNyConfirmOpen] = useState(false);
+  const [sendingNySms, setSendingNySms] = useState(false);
+  const [nyLastResult, setNyLastResult] = useState<{ ok: boolean; summary: string } | null>(null);
+
   useEffect(() => {
     setForm(buildDefaults());
     setApiKeyInput('');
     setTestPhone(business.phone || '');
     setTestResult(null);
+    setNyLastResult(null);
   }, [business.id, business.smsSettings]);
+
+  useEffect(() => {
+    if (!isCeo) return;
+    let active = true;
+    api
+      .getNewYearSmsPreview(business.id)
+      .then((res) => {
+        if (!active) return;
+        setNyCounts({
+          staffCount: res.staffCount,
+          customerCount: res.customerCount,
+          totalCount: res.totalCount,
+        });
+      })
+      .catch(() => {
+        if (active) setNyCounts(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [business.id, isCeo]);
 
   const isActivated = form.enabled && (Boolean(apiKeyInput.trim()) || Boolean(form.hasApiKey));
 
@@ -2367,6 +2415,15 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
         payload.dailyDebtorSmsTime = form.dailyDebtorSmsTime || '09:00';
         payload.debtorSmsScope = form.debtorSmsScope || 'all_unpaid';
         payload.dailyDebtorSmsTimezoneOffsetMinutes = form.dailyDebtorSmsTimezoneOffsetMinutes ?? 0;
+        payload.newYearSmsEnabled = form.newYearSmsEnabled !== false;
+        payload.accountingYearStartMonth = form.accountingYearStartMonth ?? 1;
+        payload.accountingYearStartDay = form.accountingYearStartDay ?? 1;
+        payload.newYearSmsSendTime = form.newYearSmsSendTime || '08:00';
+        payload.newYearGreetingWindowDays = form.newYearGreetingWindowDays ?? 14;
+        payload.newYearStaffSmsTemplate =
+          (form.newYearStaffSmsTemplate || '').trim() || DEFAULT_NEW_YEAR_STAFF_SMS_TEMPLATE;
+        payload.newYearCustomerSmsTemplate =
+          (form.newYearCustomerSmsTemplate || '').trim() || DEFAULT_NEW_YEAR_CUSTOMER_SMS_TEMPLATE;
       }
       if (apiKeyInput.trim()) {
         payload.apiKey = apiKeyInput.trim();
@@ -2410,6 +2467,32 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
       setTestingSms(false);
     }
   }
+
+  async function sendNewYearGreetingsNow() {
+    setNyConfirmOpen(false);
+    setSendingNySms(true);
+    setNyLastResult(null);
+    try {
+      const res = await api.sendNewYearGreetingSms(business.id, {
+        audience: nyAudience,
+        force: true,
+        staffTemplate: (form.newYearStaffSmsTemplate || '').trim() || undefined,
+        customerTemplate: (form.newYearCustomerSmsTemplate || '').trim() || undefined,
+      });
+      setNyLastResult({ ok: res.totalFailed === 0 || res.totalSent > 0, summary: res.summary });
+      toast(res.summary);
+      await refreshWorkspace();
+    } catch (err) {
+      const msg = (err as Error).message;
+      setNyLastResult({ ok: false, summary: msg });
+      toast(msg, 'error');
+    } finally {
+      setSendingNySms(false);
+    }
+  }
+
+  const accountingPeriod = computeAccountingPeriodState(form);
+  const maxDayForSelectedMonth = getDaysInMonth(2026, form.accountingYearStartMonth ?? 1);
 
   return (
     <div className="space-y-6 max-w-3xl">
@@ -2669,6 +2752,239 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
         </div>
       </div>
 
+      {/* New Accounting Year / Period Greeting SMS & Interface */}
+      <div className="rounded-xl border border-amber-500/30 bg-amber-50/40 dark:bg-amber-950/15 p-4 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <Sparkles className="size-4 text-amber-600 dark:text-amber-400" />
+              <div className="text-sm font-semibold text-foreground">
+                New Accounting Year Greeting SMS &amp; Welcome Screen
+              </div>
+              {!isCeo && (
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  (Managed by CEO)
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Automatically greets all active staff and thanks all customers by SMS at the start of every accounting year/period, and shows a festive welcome screen in the app.
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+            <input
+              disabled={scheduleReadOnly}
+              type="checkbox"
+              checked={form.newYearSmsEnabled !== false}
+              onChange={(e) => setForm({ ...form, newYearSmsEnabled: e.target.checked })}
+              className="size-4 accent-primary"
+            />
+            <span>Auto-send annually</span>
+          </label>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-4">
+          <label className="block space-y-1 text-xs font-medium">
+            <span>Start month</span>
+            <select
+              disabled={scheduleReadOnly}
+              value={String(form.accountingYearStartMonth ?? 1)}
+              onChange={(e) => {
+                const nextMonth = Number(e.target.value) || 1;
+                const maxD = getDaysInMonth(2026, nextMonth);
+                setForm({
+                  ...form,
+                  accountingYearStartMonth: nextMonth,
+                  accountingYearStartDay: Math.min(form.accountingYearStartDay ?? 1, maxD),
+                });
+              }}
+              className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs disabled:opacity-50"
+            >
+              {ACCOUNTING_MONTH_OPTIONS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block space-y-1 text-xs font-medium">
+            <span>Start day</span>
+            <input
+              disabled={scheduleReadOnly}
+              type="number"
+              min={1}
+              max={maxDayForSelectedMonth}
+              value={form.accountingYearStartDay ?? 1}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  accountingYearStartDay: Math.max(
+                    1,
+                    Math.min(maxDayForSelectedMonth, Number(e.target.value) || 1)
+                  ),
+                })
+              }
+              className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs tabular-nums disabled:opacity-50"
+            />
+          </label>
+          <label className="block space-y-1 text-xs font-medium">
+            <span>Send time</span>
+            <input
+              disabled={scheduleReadOnly || form.newYearSmsEnabled === false}
+              type="time"
+              value={form.newYearSmsSendTime || '08:00'}
+              onChange={(e) => setForm({ ...form, newYearSmsSendTime: e.target.value || '08:00' })}
+              className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs tabular-nums disabled:opacity-50"
+            />
+          </label>
+          <label className="block space-y-1 text-xs font-medium">
+            <span>Banner days</span>
+            <input
+              disabled={scheduleReadOnly}
+              type="number"
+              min={1}
+              max={45}
+              value={form.newYearGreetingWindowDays ?? 14}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  newYearGreetingWindowDays: Math.max(1, Math.min(45, Number(e.target.value) || 14)),
+                })
+              }
+              className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs tabular-nums disabled:opacity-50"
+            />
+          </label>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block space-y-1 text-xs font-medium">
+            <span>Staff Greeting SMS Template</span>
+            <textarea
+              disabled={scheduleReadOnly}
+              rows={3}
+              value={form.newYearStaffSmsTemplate || DEFAULT_NEW_YEAR_STAFF_SMS_TEMPLATE}
+              onChange={(e) => setForm({ ...form, newYearStaffSmsTemplate: e.target.value })}
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed disabled:opacity-50"
+            />
+            <span className="block text-[11px] font-normal text-muted-foreground">
+              Preview:{' '}
+              {renderNewYearTemplate(
+                form.newYearStaffSmsTemplate || DEFAULT_NEW_YEAR_STAFF_SMS_TEMPLATE,
+                {
+                  name: 'Ama Mensah',
+                  business: business.name,
+                  prevYear: accountingPeriod.prevYearLabel,
+                  newYear: accountingPeriod.newYearLabel,
+                  periodStart: accountingPeriod.periodDisplayLabel,
+                }
+              )}
+            </span>
+          </label>
+          <label className="block space-y-1 text-xs font-medium">
+            <span>Customer Greeting SMS Template</span>
+            <textarea
+              disabled={scheduleReadOnly}
+              rows={3}
+              value={form.newYearCustomerSmsTemplate || DEFAULT_NEW_YEAR_CUSTOMER_SMS_TEMPLATE}
+              onChange={(e) => setForm({ ...form, newYearCustomerSmsTemplate: e.target.value })}
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed disabled:opacity-50"
+            />
+            <span className="block text-[11px] font-normal text-muted-foreground">
+              Preview:{' '}
+              {renderNewYearTemplate(
+                form.newYearCustomerSmsTemplate || DEFAULT_NEW_YEAR_CUSTOMER_SMS_TEMPLATE,
+                {
+                  name: 'Kwame Asante',
+                  business: business.name,
+                  prevYear: accountingPeriod.prevYearLabel,
+                  newYear: accountingPeriod.newYearLabel,
+                  periodStart: accountingPeriod.periodDisplayLabel,
+                }
+              )}
+            </span>
+          </label>
+        </div>
+
+        <div className="text-[11px] text-muted-foreground space-y-1">
+          <div>
+            Placeholders: <code className="rounded bg-background px-1">{'{name}'}</code>,{' '}
+            <code className="rounded bg-background px-1">{'{business}'}</code>,{' '}
+            <code className="rounded bg-background px-1">{'{prevYear}'}</code>,{' '}
+            <code className="rounded bg-background px-1">{'{newYear}'}</code>
+          </div>
+          <div>
+            Current period: <strong>{accountingPeriod.periodDisplayLabel}</strong> ({accountingPeriod.prevYearLabel} → {accountingPeriod.newYearLabel}) · Next start:{' '}
+            <strong>{accountingPeriod.nextPeriodDisplayLabel}</strong>
+            {accountingPeriod.daysUntilNextPeriod > 0 ? ` (in ${accountingPeriod.daysUntilNextPeriod} day${accountingPeriod.daysUntilNextPeriod === 1 ? '' : 's'})` : ''}
+          </div>
+          {business.smsSettings?.lastNewYearSmsAt && (
+            <div>
+              Last sent: <strong>{formatDateTime(business.smsSettings.lastNewYearSmsAt)}</strong> ·{' '}
+              {business.smsSettings.lastNewYearSmsSummary}
+            </div>
+          )}
+          {nyCounts && isCeo && (
+            <div>
+              Recipients with valid phone numbers: <strong>{nyCounts.staffCount} staff</strong> ·{' '}
+              <strong>{nyCounts.customerCount} customers</strong> ({nyCounts.totalCount} total)
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={() => setShowGreetingPreview(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-background px-3.5 text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+          >
+            <Eye className="size-3.5" />
+            <span>Preview Greeting Interface</span>
+          </button>
+          {isCeo && !readOnly && (
+            <>
+              <select
+                value={nyAudience}
+                onChange={(e) =>
+                  setNyAudience(
+                    e.target.value === 'staff'
+                      ? 'staff'
+                      : e.target.value === 'customers'
+                        ? 'customers'
+                        : 'all'
+                  )
+                }
+                className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+              >
+                <option value="all">Send to All Staff &amp; Customers</option>
+                <option value="staff">Send to Staff Only</option>
+                <option value="customers">Send to Customers Only</option>
+              </select>
+              <button
+                type="button"
+                disabled={sendingNySms}
+                onClick={() => setNyConfirmOpen(true)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-amber-600 px-3.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+              >
+                <Send className="size-3.5" />
+                <span>{sendingNySms ? 'Sending...' : 'Send Greetings Now'}</span>
+              </button>
+            </>
+          )}
+        </div>
+
+        {nyLastResult && (
+          <div
+            className={`rounded-md border px-3 py-2 text-xs ${
+              nyLastResult.ok
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200'
+                : 'border-destructive/40 bg-destructive/10 text-destructive'
+            }`}
+          >
+            {nyLastResult.summary}
+          </div>
+        )}
+      </div>
+
       <div className="rounded-lg border border-border bg-muted/40 p-3.5 text-xs space-y-1">
         <div className="font-semibold text-muted-foreground">Live Receipt SMS Preview</div>
         <p className="font-mono text-foreground">
@@ -2757,6 +3073,32 @@ function SmsSettingsTab({ business, readOnly }: { business: Business; readOnly: 
     </form>
 
     <WhatsappLinkSettingsCard business={business} readOnly={readOnly} />
+
+    {showGreetingPreview && (
+      <NewYearGreetingModal
+        business={business}
+        overrideSettings={form}
+        previewMode
+        onClose={() => setShowGreetingPreview(false)}
+      />
+    )}
+
+    <ConfirmDialog
+      open={nyConfirmOpen}
+      title="Send New Year Greeting SMS"
+      message={
+        nyAudience === 'all'
+          ? `Send ${accountingPeriod.newYearLabel} greeting SMS now to all active staff (${nyCounts?.staffCount ?? '—'}) and customers (${nyCounts?.customerCount ?? '—'}) of ${business.name}?`
+          : nyAudience === 'staff'
+            ? `Send ${accountingPeriod.newYearLabel} greeting SMS now to all active staff (${nyCounts?.staffCount ?? '—'}) of ${business.name}?`
+            : `Send ${accountingPeriod.newYearLabel} thank-you SMS now to all customers (${nyCounts?.customerCount ?? '—'}) of ${business.name}?`
+      }
+      confirmLabel="Send SMS now"
+      tone="primary"
+      busy={sendingNySms}
+      onCancel={() => setNyConfirmOpen(false)}
+      onConfirm={() => void sendNewYearGreetingsNow()}
+    />
     </div>
   );
 }

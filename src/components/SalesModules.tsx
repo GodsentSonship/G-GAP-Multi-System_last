@@ -131,9 +131,12 @@ import { WhatsappLinkSettingsCard } from './WhatsappLinkSettingsCard';
 import {
   findWrittenOffDebtMatches,
   getInvoiceCollectibleBalance,
+  getInvoiceNetPayable,
   getInvoiceWrittenOffAmount,
+  getInvoiceWrittenOffOriginalAmount,
 } from '../lib/writtenOffDebt';
 import {
+  RecoverWrittenOffDebtModal,
   WriteOffDebtModal,
   WrittenOffDebtInlineWarning,
   WrittenOffDebtProceedModal,
@@ -732,8 +735,15 @@ export function CustomersPage() {
                         <span className="text-muted-foreground">Active</span>
                       )}
                     </td>
-                    <td className={`px-4 py-3 text-right font-semibold tabular-nums ${c.balance > 0 ? 'text-destructive' : ''}`}>
-                      {formatMoney(c.balance, currency)}
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      <div className={`font-semibold ${c.balance > 0 ? 'text-destructive' : ''}`}>
+                        {formatMoney(c.balance, currency)}
+                      </div>
+                      {Number(c.creditBalance || 0) > 0.01 && (
+                        <div className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                          Credit: {formatMoney(Number(c.creditBalance || 0), currency)}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
                       {isAdmin && (
@@ -5516,7 +5526,9 @@ export function InvoicesPage() {
           `${i.invoiceNumber} ${i.customerName} ${i.subject || ''}`.toLowerCase().includes(q)
       );
     if (sortBy === 'balance_desc') {
-      return [...list].sort((a, b) => b.total - b.paidAmount - (a.total - a.paidAmount));
+      return [...list].sort(
+        (a, b) => getInvoiceCollectibleBalance(b) - getInvoiceCollectibleBalance(a)
+      );
     }
     if (sortBy === 'due_asc') {
       return [...list].sort((a, b) => a.dueDate.localeCompare(b.dueDate));
@@ -6269,13 +6281,33 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
       ? undefined
       : customers.find((c) => c.id === customerId);
   const custLimit = selectedCustomer?.debtLimit || activeBusiness?.debtLimit || 200;
-  const depositNow = !isEditing && isInvoice && recordDeposit ? Math.min(totals.grandTotal, Math.max(0, Number(depositAmount || 0))) : 0;
+  const availableCustCredit =
+    !isEditing && isInvoice && selectedCustomer
+      ? Math.max(0, Math.round(Number(selectedCustomer.creditBalance || 0) * 100) / 100)
+      : 0;
+  const creditAppliedPreview = Math.min(totals.grandTotal, availableCustCredit);
+  const billPayablePreview = Math.max(
+    0,
+    Math.round((totals.grandTotal - creditAppliedPreview) * 100) / 100
+  );
+  const depositNow =
+    !isEditing && isInvoice && recordDeposit
+      ? Math.max(0, Math.round(Number(depositAmount || 0) * 100) / 100)
+      : 0;
+  const depositAppliedPreview = Math.min(billPayablePreview, depositNow);
+  const depositOverpaymentPreview = Math.max(
+    0,
+    Math.round((depositNow - billPayablePreview) * 100) / 100
+  );
   const editDeltaExposure =
     isEditing && isInvoice && existingInv
       ? existingInv.status !== 'draft' && existingInv.customerId === selectedCustomer?.id
         ? Math.max(0, totals.grandTotal - Number(existingInv.total || 0))
-        : Math.max(0, totals.grandTotal - Number(existingInv.paidAmount || 0))
-      : Math.max(0, totals.grandTotal - depositNow);
+        : Math.max(
+            0,
+            totals.grandTotal - Number(existingInv.creditApplied || 0) - Number(existingInv.paidAmount || 0)
+          )
+      : Math.max(0, billPayablePreview - depositAppliedPreview);
   const exceedsDebtLimit = Boolean(
     isInvoice &&
       selectedCustomer &&
@@ -6614,6 +6646,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           status: resolvedStatus,
           notes,
           overrideDebtLimit,
+          applyCustomerCredit: true,
           lines: cleanLines,
           ...(resolvedStatus !== 'draft' && recordDeposit && depositNow > 0
             ? {
@@ -6650,6 +6683,8 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
         toast(
           resolvedStatus === 'draft'
             ? `Draft invoice ${created.invoiceNumber} saved.`
+            : Number(created.creditApplied || 0) > 0
+            ? `Invoice ${created.invoiceNumber} issued! ${formatMoney(Number(created.creditApplied || 0), currency)} account credit deducted automatically.`
             : `Invoice ${created.invoiceNumber} issued!`
         );
         navigate(`/sales/invoices/${created.id}`);
@@ -7728,7 +7763,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                       onChange={(e) => {
                         setRecordDeposit(e.target.checked);
                         if (e.target.checked && !depositAmount) {
-                          setDepositAmount(String(totals.grandTotal || ''));
+                          setDepositAmount(String(billPayablePreview || ''));
                         }
                       }}
                       className="size-4 accent-primary"
@@ -7738,28 +7773,28 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                   </label>
 
                   {recordDeposit && (
-                    <div className="grid gap-3 sm:grid-cols-2 pt-2 border-t border-border/60">
-                      <div className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="text-muted-foreground">Amount paid now ({currency})</span>
-                          <button
-                            type="button"
-                            onClick={() => setDepositAmount(String(totals.grandTotal))}
-                            className="text-primary underline cursor-pointer"
-                          >
-                            Full total
-                          </button>
+                    <div className="space-y-3 pt-2 border-t border-border/60">
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-xs">
+                            <span className="text-muted-foreground">Amount paid now ({currency})</span>
+                            <button
+                              type="button"
+                              onClick={() => setDepositAmount(String(billPayablePreview))}
+                              className="text-primary underline cursor-pointer"
+                            >
+                              {creditAppliedPreview > 0 ? 'Full bill payable' : 'Full total'}
+                            </button>
+                          </div>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={depositAmount}
+                            onChange={(e) => setDepositAmount(e.target.value)}
+                            className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+                          />
                         </div>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min={0}
-                          max={totals.grandTotal}
-                          value={depositAmount}
-                          onChange={(e) => setDepositAmount(e.target.value)}
-                          className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm tabular-nums"
-                        />
-                      </div>
                       <div className="space-y-1">
                         <span className="text-xs text-muted-foreground">Payment method</span>
                         <select
@@ -7800,6 +7835,15 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                           className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm font-mono"
                         />
                       </div>
+                      </div>
+                      {depositOverpaymentPreview > 0.01 && (
+                        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-900 dark:text-emerald-200 tabular-nums">
+                          <strong>Overpayment:</strong> Excess{' '}
+                          <strong>{formatMoney(depositOverpaymentPreview, currency)}</strong> will be
+                          credited to {selectedCustomer?.name || newCustInline.name || 'the customer'}&apos;s
+                          account and deducted from their next invoice.
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -7864,9 +7908,21 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                   </div>
                 )}
                 <div className="flex items-center justify-between rounded-lg border border-primary/25 bg-primary/5 px-4 py-3 text-base font-bold">
-                  <span>Total ( {currency} )</span>
+                  <span>{creditAppliedPreview > 0 ? `Invoice Total ( ${currency} )` : `Total ( ${currency} )`}</span>
                   <span>{formatMoney(totals.grandTotal, currency)}</span>
                 </div>
+                {creditAppliedPreview > 0 && (
+                  <>
+                    <div className="flex items-center justify-between px-2 text-emerald-700 dark:text-emerald-400 font-medium">
+                      <span>Less Account Credit Available</span>
+                      <span>- {formatMoney(creditAppliedPreview, currency)}</span>
+                    </div>
+                    <div className="flex items-center justify-between rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-base font-bold text-emerald-900 dark:text-emerald-200">
+                      <span>Bill Payable ( {currency} )</span>
+                      <span>{formatMoney(billPayablePreview, currency)}</span>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="flex flex-wrap justify-end gap-2 pt-2">
@@ -8342,11 +8398,13 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   const [voidOpen, setVoidOpen] = useState(false);
   const [voiding, setVoiding] = useState(false);
   const [writeOffOpen, setWriteOffOpen] = useState(false);
+  const [recoverOpen, setRecoverOpen] = useState(false);
   const [issuingDraft, setIssuingDraft] = useState(false);
   const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
   const [lastPaymentLinks, setLastPaymentLinks] = useState<{
     receiptNumber: string;
     amount: number;
+    creditedAmount?: number;
     receiptUrl: string;
     reviewUrl: string;
     smsSent: boolean;
@@ -8378,13 +8436,11 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
       other.id !== inv.id &&
       other.businessId === inv.businessId &&
       other.customerId === inv.customerId &&
-      other.status !== 'draft' &&
-      other.status !== 'written_off' &&
-      other.total - other.paidAmount > 0.01
+      getInvoiceCollectibleBalance(other) > 0.01
   );
   const previousDebtTotal =
     Math.round(
-      otherUnpaidInvoices.reduce((s, o) => s + Math.max(0, o.total - o.paidAmount), 0) * 100
+      otherUnpaidInvoices.reduce((s, o) => s + getInvoiceCollectibleBalance(o), 0) * 100
     ) / 100;
   const combinedDebtTotal = Math.round((previousDebtTotal + balance) * 100) / 100;
   const prevInvNums = otherUnpaidInvoices.map((o) => o.invoiceNumber);
@@ -8412,6 +8468,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
         reference,
       });
       const recordedAmt = Number(res.payment?.amount || payAmount || balance);
+      const creditedAmt = Number(res.creditedAmount || 0);
       setPayAmount('');
       setReference('');
       const fallbackReviewUrl = `${payOrigin}/review/${res.invoice?.reviewToken || reviewToken}`;
@@ -8419,13 +8476,16 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
       setLastPaymentLinks({
         receiptNumber: res.payment.receiptNumber,
         amount: recordedAmt,
+        creditedAmount: creditedAmt,
         receiptUrl: res.receiptUrl || fallbackReceiptUrl,
         reviewUrl: res.reviewUrl || fallbackReviewUrl,
         smsSent: Boolean(res.smsSent),
       });
       await refreshWorkspace();
       toast(
-        res.smsSent
+        creditedAmt > 0.01
+          ? `Receipt ${res.payment.receiptNumber} recorded! Excess ${formatMoney(creditedAmt, currency)} credited to ${inv!.customerName}'s account.`
+          : res.smsSent
           ? `Receipt ${res.payment.receiptNumber} recorded! SMS sent with receipt & review link.`
           : `Receipt ${res.payment.receiptNumber} recorded! Review link is ready to share.`
       );
@@ -8557,26 +8617,57 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
       </div>
 
       {inv.status === 'written_off' && (
-        <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-xs space-y-1">
+        <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-xs space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-semibold text-destructive text-sm">
               <FileWarning className="size-4" />
-              Debt Written Off ({formatMoney(getInvoiceWrittenOffAmount(inv), currency)})
+              Debt Written Off — Remaining: {formatMoney(getInvoiceWrittenOffAmount(inv), currency)}
             </span>
-            {inv.writtenOffAt && (
-              <span className="text-muted-foreground">
-                Written off on {formatDateTime(inv.writtenOffAt)}
-                {inv.writtenOffBy ? ` by ${inv.writtenOffBy}` : ''}
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {inv.writtenOffAt && (
+                <span className="text-muted-foreground">
+                  Written off on {formatDateTime(inv.writtenOffAt)}
+                  {inv.writtenOffBy ? ` by ${inv.writtenOffBy}` : ''}
+                </span>
+              )}
+              {getInvoiceWrittenOffAmount(inv) > 0.01 && (
+                <button
+                  type="button"
+                  onClick={() => setRecoverOpen(true)}
+                  className="no-print inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                >
+                  <Wallet className="size-3.5" />
+                  Record Recovery Payment
+                </button>
+              )}
+            </div>
           </div>
+          {Number(inv.recoveredAmount || 0) > 0.01 && (
+            <div className="text-emerald-800 dark:text-emerald-300 font-medium tabular-nums">
+              Original written off: {formatMoney(getInvoiceWrittenOffOriginalAmount(inv), currency)} · Recovered so far: {formatMoney(Number(inv.recoveredAmount || 0), currency)}
+            </div>
+          )}
           {inv.writeOffReason && (
             <p className="text-foreground">
               <span className="font-medium">Reason:</span> {inv.writeOffReason}
             </p>
           )}
           <p className="text-muted-foreground">
-            New invoices created for this customer or telephone number ({inv.writtenOffCustomerPhone || cust?.phone || 'recorded'}) will display an automatic written-off debt reminder.
+            If the customer returns to pay off this written-off debt, click <strong>Record Recovery Payment</strong> above. Any overpayment above the remaining balance is automatically credited to their account and statement.
+          </p>
+        </div>
+      )}
+
+      {inv.status !== 'written_off' && Number(inv.writtenOffAmount || 0) > 0.01 && Number(inv.recoveredAmount || 0) > 0.01 && (
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-xs space-y-1 text-emerald-900 dark:text-emerald-200">
+          <div className="font-semibold text-sm flex items-center gap-1.5">
+            <CheckCircle2 className="size-4 text-emerald-600" />
+            Previously Written-Off Debt Recovered in Full ({formatMoney(Number(inv.recoveredAmount || 0), currency)})
+          </div>
+          <p className="text-muted-foreground">
+            Originally written off on {inv.writtenOffAt ? formatDate(inv.writtenOffAt) : '—'}
+            {inv.recoveredAt ? ` · Fully recovered on ${formatDate(inv.recoveredAt)}` : ''}
+            {inv.recoveredBy ? ` by ${inv.recoveredBy}` : ''}.
           </p>
         </div>
       )}
@@ -8779,16 +8870,28 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               );
             })()}
             <div className="flex justify-between font-medium border-t border-border/60 pt-1.5">
-              <span>Total</span>
+              <span>{Number(inv.creditApplied || 0) > 0 ? 'Invoice Total' : 'Total'}</span>
               <span>{formatMoney(inv.total, currency)}</span>
             </div>
+            {Number(inv.creditApplied || 0) > 0 && (
+              <>
+                <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                  <span>Less Account Credit</span>
+                  <span>- {formatMoney(Number(inv.creditApplied || 0), currency)}</span>
+                </div>
+                <div className="flex justify-between font-semibold border-t border-border/60 pt-1">
+                  <span>Bill Payable</span>
+                  <span>{formatMoney(getInvoiceNetPayable(inv), currency)}</span>
+                </div>
+              </>
+            )}
             <div className="flex justify-between text-primary">
               <span>Paid</span>
               <span>{formatMoney(inv.paidAmount, currency)}</span>
             </div>
             {inv.status === 'written_off' && (
               <div className="flex justify-between text-destructive">
-                <span>Written Off</span>
+                <span>Written Off (Remaining)</span>
                 <span>- {formatMoney(getInvoiceWrittenOffAmount(inv), currency)}</span>
               </div>
             )}
@@ -8807,6 +8910,11 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               <div className="font-semibold text-emerald-900 dark:text-emerald-200">
                 Payment Recorded — {lastPaymentLinks.receiptNumber} ({formatMoney(lastPaymentLinks.amount, currency)})
               </div>
+              {Number(lastPaymentLinks.creditedAmount || 0) > 0.01 && (
+                <p className="text-xs font-medium text-emerald-800 dark:text-emerald-300 mt-0.5 tabular-nums">
+                  Excess {formatMoney(Number(lastPaymentLinks.creditedAmount || 0), currency)} credited to {inv.customerName}&apos;s account and will be deducted automatically from their next invoice.
+                </p>
+              )}
               <p className="text-xs text-muted-foreground mt-0.5">
                 {lastPaymentLinks.smsSent
                   ? 'Customer was automatically sent an SMS with both their official receipt and Service Review link.'
@@ -8863,14 +8971,19 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
 
       {inv.status !== 'draft' && balance > 0 && (
         <form onSubmit={recordPay} className="no-print rounded-xl border border-border bg-card p-5 space-y-4">
-          <h2 className="text-base font-semibold">Record payment</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold">Record payment</h2>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              Balance due: <strong className="text-foreground">{formatMoney(balance, currency)}</strong>
+            </span>
+          </div>
           <div className="grid gap-3 sm:grid-cols-4">
             <input
               type="number"
               step="0.01"
-              max={balance}
+              min="0.01"
               required
-              placeholder={`Amount (max ${balance})`}
+              placeholder={`Amount (due ${balance})`}
               value={payAmount}
               onChange={(e) => setPayAmount(e.target.value)}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
@@ -8906,6 +9019,13 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               className="h-10 rounded-md border border-input bg-background px-3 text-sm font-mono"
             />
           </div>
+          {Number(payAmount || 0) > balance + 0.01 && (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-900 dark:text-emerald-200 tabular-nums">
+              <strong>Overpayment detected:</strong> {formatMoney(balance, currency)} settles this invoice in full. The extra{' '}
+              <strong>{formatMoney(Math.round((Number(payAmount) - balance) * 100) / 100, currency)}</strong> will be credited to{' '}
+              <strong>{inv.customerName}</strong>&apos;s account statement and automatically deducted from their next invoice.
+            </div>
+          )}
           <button
             type="submit"
             className="min-h-[40px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer"
@@ -8935,6 +9055,13 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
         customerName={inv.customerName}
         currency={currency}
         onClose={() => setWriteOffOpen(false)}
+      />
+      <RecoverWrittenOffDebtModal
+        open={recoverOpen}
+        invoice={inv}
+        moneyAccounts={moneyAccounts}
+        currency={currency}
+        onClose={() => setRecoverOpen(false)}
       />
     </div>
   );
@@ -9258,8 +9385,16 @@ export function PaymentsPage() {
                     <td className="px-4 py-3 font-mono text-xs text-muted-foreground max-w-[200px] truncate">
                       {p.reference || '—'}
                     </td>
-                    <td className="px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap">
-                      {formatMoney(p.amount, currency)}
+                    <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">
+                      <div className="font-semibold">{formatMoney(p.amount, currency)}</div>
+                      {Number(p.creditedAmount || 0) > 0.01 && (
+                        <div className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                          +{formatMoney(Number(p.creditedAmount || 0), currency)} credited
+                        </div>
+                      )}
+                      {p.isDebtRecovery && (
+                        <div className="text-[10px] font-medium text-primary">Debt recovery</div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
                       <button
@@ -9334,8 +9469,13 @@ export function DebtorsPage() {
     customerName: string;
     invoices: Invoice[];
   } | null>(null);
+  const [recoverTarget, setRecoverTarget] = useState<Invoice | null>(null);
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
+  const bizMoneyAccounts = useMemo(
+    () => (workspace?.moneyAccounts || []).filter((m) => m.businessId === bizId),
+    [workspace?.moneyAccounts, bizId]
+  );
   const bizCustomers = useMemo(
     () => (workspace?.customers || []).filter((c) => c.businessId === bizId),
     [workspace?.customers, bizId]
@@ -9409,15 +9549,9 @@ export function DebtorsPage() {
   const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
   const allUnpaid = useMemo(() => {
     return (workspace?.invoices || [])
-      .filter(
-        (i) =>
-          i.businessId === bizId &&
-          i.status !== 'draft' &&
-          i.status !== 'written_off' &&
-          i.total - i.paidAmount > 0.01
-      )
+      .filter((i) => i.businessId === bizId && getInvoiceCollectibleBalance(i) > 0.01)
       .map((inv) => {
-        const dueAmt = Math.round((inv.total - inv.paidAmount) * 100) / 100;
+        const dueAmt = getInvoiceCollectibleBalance(inv);
         const dueMs = new Date(`${inv.dueDate}T00:00:00`).getTime();
         const daysPastDue = Number.isNaN(dueMs) ? 0 : Math.floor((todayMs - dueMs) / 86400000);
         const ageBucket: 'current' | '31_60' | '61_90' | '90_plus' =
@@ -9429,7 +9563,12 @@ export function DebtorsPage() {
   const writtenOffInvoices = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (workspace?.invoices || [])
-      .filter((i) => i.businessId === bizId && i.status === 'written_off')
+      .filter(
+        (i) =>
+          i.businessId === bizId &&
+          (i.status === 'written_off' ||
+            (Number(i.writtenOffAmount || 0) > 0.01 && Number(i.recoveredAmount || 0) > 0.01))
+      )
       .filter((i) => {
         if (!q) return true;
         const cPhone =
@@ -9440,12 +9579,33 @@ export function DebtorsPage() {
           .toLowerCase()
           .includes(q);
       })
-      .sort((a, b) =>
-        String(b.writtenOffAt || b.issueDate || '').localeCompare(
+      .sort((a, b) => {
+        if (a.status === 'written_off' && b.status !== 'written_off') return -1;
+        if (b.status === 'written_off' && a.status !== 'written_off') return 1;
+        return String(b.writtenOffAt || b.issueDate || '').localeCompare(
           String(a.writtenOffAt || a.issueDate || '')
-        )
-      );
+        );
+      });
   }, [workspace?.invoices, bizId, bizCustomers, search]);
+
+  const writtenOffTotals = useMemo(() => {
+    const allBizWO = (workspace?.invoices || []).filter(
+      (i) =>
+        i.businessId === bizId &&
+        (i.status === 'written_off' ||
+          (Number(i.writtenOffAmount || 0) > 0.01 && Number(i.recoveredAmount || 0) > 0.01))
+    );
+    const original = allBizWO.reduce((s, i) => s + getInvoiceWrittenOffOriginalAmount(i), 0);
+    const recovered = allBizWO.reduce((s, i) => s + Math.max(0, Number(i.recoveredAmount || 0)), 0);
+    const remaining = allBizWO
+      .filter((i) => i.status === 'written_off')
+      .reduce((s, i) => s + getInvoiceWrittenOffAmount(i), 0);
+    return {
+      original: Math.round(original * 100) / 100,
+      recovered: Math.round(recovered * 100) / 100,
+      remaining: Math.round(remaining * 100) / 100,
+    };
+  }, [workspace?.invoices, bizId]);
 
   const totals = useMemo(() => {
     const sum = (k?: string) =>
@@ -9697,7 +9857,7 @@ export function DebtorsPage() {
       });
       await refreshWorkspace();
       setSingleOpen(false);
-      const owed = Math.max(0, result.invoice.total - result.invoice.paidAmount);
+      const owed = getInvoiceCollectibleBalance(result.invoice);
       toast(
         `Uploaded ${result.customer.name} (${result.invoice.invoiceNumber}) — ${formatMoney(owed, currency)} added to debtors.`
       );
@@ -10144,53 +10304,101 @@ export function DebtorsPage() {
           <EmptyState
             icon={CheckCircle2}
             title="No written-off debts"
-            description="When a bad debt is written off, it is recorded here and triggers a reminder if you create a future invoice for the same customer or phone number."
+            description="When a bad debt is written off, it is recorded here. If the customer later returns to pay off the debt, you can record the recovery payment right here."
           />
         ) : (
-          <div className="rounded-xl border border-border bg-card overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border bg-muted/40 text-left text-xs uppercase tracking-wider text-muted-foreground">
-                  <th className="px-4 py-3">Invoice</th>
-                  <th className="px-4 py-3">Customer &amp; Phone</th>
-                  <th className="px-4 py-3">Written Off</th>
-                  <th className="px-4 py-3">Reason</th>
-                  <th className="px-4 py-3 text-right">Written-Off Amount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {writtenOffInvoices.map((inv) => {
-                  const cust = bizCustomers.find((c) => c.id === inv.customerId);
-                  const phone = inv.writtenOffCustomerPhone || cust?.phone || '';
-                  const amt = getInvoiceWrittenOffAmount(inv);
-                  return (
-                    <tr
-                      key={inv.id}
-                      onClick={() => navigate(`/sales/invoices/${inv.id}`)}
-                      className="hover:bg-muted/20 cursor-pointer"
-                    >
-                      <td className="px-4 py-3 font-mono text-xs font-semibold text-primary whitespace-nowrap">
-                        {inv.invoiceNumber}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium">{inv.customerName}</div>
-                        {phone && <div className="text-[11px] font-mono text-muted-foreground">{phone}</div>}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
-                        <div>{inv.writtenOffAt ? formatDate(inv.writtenOffAt) : formatDate(inv.dueDate)}</div>
-                        {inv.writtenOffBy && <div className="text-[11px]">by {inv.writtenOffBy}</div>}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-muted-foreground max-w-xs">
-                        {inv.writeOffReason || 'Uncollectible debt written off'}
-                      </td>
-                      <td className="px-4 py-3 text-right font-semibold tabular-nums text-destructive whitespace-nowrap">
-                        {formatMoney(amt, currency)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-lg border border-border bg-card p-3.5">
+                <div className="text-xs text-muted-foreground">Total Written Off</div>
+                <div className="mt-1 text-lg font-bold tabular-nums">{formatMoney(writtenOffTotals.original, currency)}</div>
+              </div>
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3.5">
+                <div className="text-xs text-emerald-700 dark:text-emerald-400">Recovered Payments</div>
+                <div className="mt-1 text-lg font-bold tabular-nums text-emerald-600">{formatMoney(writtenOffTotals.recovered, currency)}</div>
+              </div>
+              <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3.5">
+                <div className="text-xs text-destructive">Remaining Unrecovered</div>
+                <div className="mt-1 text-lg font-bold tabular-nums text-destructive">{formatMoney(writtenOffTotals.remaining, currency)}</div>
+              </div>
+            </div>
+            <div className="rounded-xl border border-border bg-card overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-border bg-muted/40 text-left text-xs uppercase tracking-wider text-muted-foreground">
+                    <th className="px-4 py-3">Invoice</th>
+                    <th className="px-4 py-3">Customer &amp; Phone</th>
+                    <th className="px-4 py-3">Written Off</th>
+                    <th className="px-4 py-3">Reason</th>
+                    <th className="px-4 py-3 text-right">Recovered</th>
+                    <th className="px-4 py-3 text-right">Remaining Debt</th>
+                    <th className="px-4 py-3 text-right">Record Payment</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {writtenOffInvoices.map((inv) => {
+                    const cust = bizCustomers.find((c) => c.id === inv.customerId);
+                    const phone = inv.writtenOffCustomerPhone || cust?.phone || '';
+                    const origAmt = getInvoiceWrittenOffOriginalAmount(inv);
+                    const recoveredAmt = Math.max(0, Number(inv.recoveredAmount || 0));
+                    const remainingAmt = inv.status === 'written_off' ? getInvoiceWrittenOffAmount(inv) : 0;
+                    const isFullyRecovered = inv.status !== 'written_off' || remainingAmt <= 0.01;
+                    return (
+                      <tr key={inv.id} className="hover:bg-muted/20">
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/sales/invoices/${inv.id}`)}
+                            className="font-mono text-xs font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            {inv.invoiceNumber}
+                          </button>
+                          <div className="text-[11px] text-muted-foreground tabular-nums">
+                            Orig: {formatMoney(origAmt, currency)}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-medium">{inv.customerName}</div>
+                          {phone && <div className="text-[11px] font-mono text-muted-foreground">{phone}</div>}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
+                          <div>{inv.writtenOffAt ? formatDate(inv.writtenOffAt) : formatDate(inv.dueDate)}</div>
+                          {inv.writtenOffBy && <div className="text-[11px]">by {inv.writtenOffBy}</div>}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-muted-foreground max-w-xs">
+                          {inv.writeOffReason || 'Uncollectible debt written off'}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums text-emerald-600 font-medium whitespace-nowrap">
+                          {recoveredAmt > 0.01 ? formatMoney(recoveredAmt, currency) : '—'}
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap">
+                          <span className={isFullyRecovered ? 'text-emerald-600' : 'text-destructive'}>
+                            {formatMoney(remainingAmt, currency)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {isFullyRecovered ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                              <CheckCircle2 className="size-3.5" />
+                              Recovered
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setRecoverTarget(inv)}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                            >
+                              <Wallet className="size-3.5" />
+                              Record Payment
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )
       ) : groupedDebtors.length === 0 ? (
@@ -10535,7 +10743,7 @@ export function DebtorsPage() {
                     <option value="">Choose a customer...</option>
                     {bizCustomers.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name} {c.phone ? `· ${c.phone}` : ''} (Current bal: {formatMoney(c.balance, currency)})
+                        {c.name} {c.phone ? `· ${c.phone}` : ''} (Current bal: {formatMoney(c.balance, currency)}{Number(c.creditBalance || 0) > 0.01 ? ` · Credit: ${formatMoney(Number(c.creditBalance || 0), currency)}` : ''})
                       </option>
                     ))}
                   </select>
@@ -10958,6 +11166,13 @@ export function DebtorsPage() {
         currency={currency}
         onClose={() => setWriteOffTarget(null)}
       />
+      <RecoverWrittenOffDebtModal
+        open={Boolean(recoverTarget)}
+        invoice={recoverTarget}
+        moneyAccounts={bizMoneyAccounts}
+        currency={currency}
+        onClose={() => setRecoverTarget(null)}
+      />
     </div>
   );
 }
@@ -10985,31 +11200,77 @@ export function StatementsPage() {
   const custPayments = (workspace?.payments || []).filter((p) => p.customerId === selectedId);
 
   const ledgerRows = useMemo(() => {
-    const raw: { date: string; ref: string; kind: 'Invoice' | 'Payment' | 'Write-Off'; debit: number; credit: number; note: string }[] = [
-      ...custInvoices.map((inv) => ({
-        date: inv.issueDate,
-        ref: inv.invoiceNumber,
-        kind: 'Invoice' as const,
-        debit: inv.total,
-        credit: 0,
-        note: inv.subject || inv.lines[0]?.description || 'Invoiced charge',
-      })),
-      ...custPayments.map((pay) => ({
-        date: pay.paymentDate,
-        ref: pay.receiptNumber,
-        kind: 'Payment' as const,
-        debit: 0,
-        credit: pay.amount,
-        note: `${pay.method.replace('_', ' ')} (${pay.invoiceNumber})`,
-      })),
+    const raw: {
+      date: string;
+      ref: string;
+      kind: 'Invoice' | 'Payment' | 'Write-Off' | 'Debt Recovery' | 'Credit';
+      debit: number;
+      credit: number;
+      note: string;
+    }[] = [
+      ...custInvoices.map((inv) => {
+        const creditUsed = Number(inv.creditApplied || 0);
+        const baseDesc = inv.subject || inv.lines[0]?.description || 'Invoiced charge';
+        return {
+          date: inv.issueDate,
+          ref: inv.invoiceNumber,
+          kind: 'Invoice' as const,
+          debit: inv.total,
+          credit: 0,
+          note:
+            creditUsed > 0.01
+              ? `${baseDesc} (Credit deducted: ${formatMoney(creditUsed, currency)} · Bill payable: ${formatMoney(getInvoiceNetPayable(inv), currency)})`
+              : baseDesc,
+        };
+      }),
+      ...custPayments.flatMap((pay) => {
+        const entries: {
+          date: string;
+          ref: string;
+          kind: 'Invoice' | 'Payment' | 'Write-Off' | 'Debt Recovery' | 'Credit';
+          debit: number;
+          credit: number;
+          note: string;
+        }[] = [];
+        const applied = Number(pay.appliedAmount ?? pay.amount);
+        const credited = Number(pay.creditedAmount || 0);
+        if (pay.isDebtRecovery && applied > 0.01) {
+          entries.push({
+            date: pay.paymentDate,
+            ref: `REC-${pay.receiptNumber}`,
+            kind: 'Debt Recovery',
+            debit: applied,
+            credit: 0,
+            note: `Written-off debt reinstated for recovery payment (${pay.invoiceNumber})`,
+          });
+        }
+        entries.push({
+          date: pay.paymentDate,
+          ref: pay.receiptNumber,
+          kind: 'Payment',
+          debit: 0,
+          credit: pay.amount,
+          note:
+            credited > 0.01
+              ? `${pay.method.replace('_', ' ')} (${pay.invoiceNumber}) · ${formatMoney(applied, currency)} applied, ${formatMoney(credited, currency)} credited to account`
+              : pay.isDebtRecovery
+              ? `${pay.method.replace('_', ' ')} (${pay.invoiceNumber} — Written-off debt recovery)`
+              : `${pay.method.replace('_', ' ')} (${pay.invoiceNumber})`,
+        });
+        return entries;
+      }),
       ...custInvoices
-        .filter((inv) => inv.status === 'written_off' && getInvoiceWrittenOffAmount(inv) > 0)
+        .filter(
+          (inv) =>
+            (inv.status === 'written_off' || Number(inv.writtenOffAmount || 0) > 0.01) &&
+            getInvoiceWrittenOffOriginalAmount(inv) > 0
+        )
         .map((inv) => ({
           date: (inv.writtenOffAt || inv.issueDate).slice(0, 10),
           ref: `WO-${inv.invoiceNumber}`,
           kind: 'Write-Off' as const,
           debit: 0,
-          credit: getInvoiceWrittenOffAmount(inv),
+          credit: getInvoiceWrittenOffOriginalAmount(inv),
           note: `Debt written off (${inv.writeOffReason || 'Uncollectible'})`,
         })),
     ].sort((a, b) => a.date.localeCompare(b.date));
@@ -11019,31 +11280,41 @@ export function StatementsPage() {
       running = Math.round((running + r.debit - r.credit) * 100) / 100;
       return { ...r, balance: running };
     });
-  }, [custInvoices, custPayments]);
+  }, [custInvoices, custPayments, currency]);
 
   const totalBilled = custInvoices.reduce((s, i) => s + i.total, 0);
   const totalPaid = custPayments.reduce((s, p) => s + p.amount, 0);
-  const totalWrittenOff = custInvoices
-    .filter((i) => i.status === 'written_off')
-    .reduce((s, i) => s + getInvoiceWrittenOffAmount(i), 0);
-  const closingBalance = Math.round((totalBilled - totalPaid - totalWrittenOff) * 100) / 100;
+  const totalWrittenOffOriginal = custInvoices
+    .filter((i) => i.status === 'written_off' || Number(i.writtenOffAmount || 0) > 0.01)
+    .reduce((s, i) => s + getInvoiceWrittenOffOriginalAmount(i), 0);
+  const totalRecovered = custPayments
+    .filter((p) => p.isDebtRecovery)
+    .reduce((s, p) => s + Number(p.appliedAmount ?? p.amount), 0);
+  const netWrittenOff = Math.max(0, Math.round((totalWrittenOffOriginal - totalRecovered) * 100) / 100);
+  const closingBalance = Math.round((totalBilled - totalPaid - netWrittenOff) * 100) / 100;
+  const availableCredit = Math.max(
+    0,
+    Math.round((cust?.creditBalance ?? (closingBalance < 0 ? Math.abs(closingBalance) : 0)) * 100) / 100
+  );
 
   function handleDownloadPdf() {
     if (!cust) return;
     downloadFinancialReportPdf({
       business: activeBusiness || undefined,
       reportTitle: 'Customer Account Statement',
-      periodLabel: `${cust.name} · As at ${new Date().toISOString().slice(0, 10)}`,
+      periodLabel: `${cust.name} · As at ${new Date().toISOString().slice(0, 10)}${availableCredit > 0.01 ? ` · Available Credit: ${formatMoney(availableCredit, currency)}` : ''}`,
       headers: ['Date', 'Reference', 'Description', 'Debit', 'Credit', 'Balance'],
       rows: [
         ...ledgerRows.map((r) => ({
           cells: [
             r.date,
             r.ref,
-            r.note.slice(0, 32),
+            r.note.slice(0, 42),
             r.debit > 0 ? formatMoney(r.debit, currency) : '—',
             r.credit > 0 ? formatMoney(r.credit, currency) : '—',
-            formatMoney(r.balance, currency),
+            r.balance < -0.01
+              ? `Cr ${formatMoney(Math.abs(r.balance), currency)}`
+              : formatMoney(r.balance, currency),
           ],
         })),
         {
@@ -11052,10 +11323,12 @@ export function StatementsPage() {
           cells: [
             'TOTAL',
             `${ledgerRows.length} entries`,
-            'Closing Account Balance',
-            formatMoney(totalBilled, currency),
-            formatMoney(totalPaid, currency),
-            formatMoney(closingBalance, currency),
+            closingBalance < -0.01 ? 'Closing Credit Balance' : 'Closing Account Balance',
+            formatMoney(totalBilled + totalRecovered, currency),
+            formatMoney(totalPaid + totalWrittenOffOriginal, currency),
+            closingBalance < -0.01
+              ? `Cr ${formatMoney(Math.abs(closingBalance), currency)}`
+              : formatMoney(closingBalance, currency),
           ],
         },
       ],
@@ -11146,14 +11419,18 @@ export function StatementsPage() {
             </div>
             <div className="text-right">
               <div className="text-xs text-muted-foreground">Statement Date: {formatDate(new Date().toISOString().slice(0, 10))}</div>
-              <div className="text-xs text-muted-foreground mt-1">Closing Balance</div>
-              <div className={`text-2xl font-bold tabular-nums ${closingBalance > 0 ? 'text-destructive' : 'text-emerald-600'}`}>
-                {formatMoney(closingBalance, currency)}
+              <div className="text-xs text-muted-foreground mt-1">
+                {closingBalance < -0.01 ? 'Account Credit Balance' : 'Closing Balance'}
+              </div>
+              <div className={`text-2xl font-bold tabular-nums ${closingBalance > 0.01 ? 'text-destructive' : 'text-emerald-600'}`}>
+                {closingBalance < -0.01
+                  ? `Cr ${formatMoney(Math.abs(closingBalance), currency)}`
+                  : formatMoney(closingBalance, currency)}
               </div>
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-3 text-sm">
+          <div className="grid gap-3 sm:grid-cols-4 text-sm">
             <div className="rounded-lg border border-border bg-muted/30 p-3">
               <div className="text-xs text-muted-foreground">Total Invoiced (Dr)</div>
               <div className="font-semibold tabular-nums mt-0.5">{formatMoney(totalBilled, currency)}</div>
@@ -11162,11 +11439,23 @@ export function StatementsPage() {
               <div className="text-xs text-muted-foreground">Total Payments (Cr)</div>
               <div className="font-semibold tabular-nums text-emerald-600 mt-0.5">{formatMoney(totalPaid, currency)}</div>
             </div>
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+              <div className="text-xs text-emerald-700 dark:text-emerald-400">Available Account Credit</div>
+              <div className="font-semibold tabular-nums text-emerald-600 mt-0.5">{formatMoney(availableCredit, currency)}</div>
+            </div>
             <div className="rounded-lg border border-border bg-muted/30 p-3">
               <div className="text-xs text-muted-foreground">Net Balance Due</div>
-              <div className="font-semibold tabular-nums mt-0.5">{formatMoney(closingBalance, currency)}</div>
+              <div className="font-semibold tabular-nums mt-0.5">
+                {closingBalance > 0.01 ? formatMoney(closingBalance, currency) : formatMoney(0, currency)}
+              </div>
             </div>
           </div>
+
+          {availableCredit > 0.01 && (
+            <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-900 dark:text-emerald-200">
+              {cust.name} has an overpayment credit of <strong>{formatMoney(availableCredit, currency)}</strong>. This amount will be automatically deducted from their next invoice before stating the bill payable.
+            </div>
+          )}
 
           {ledgerRows.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">No invoices or payments recorded for {cust.name}.</p>
@@ -11195,8 +11484,10 @@ export function StatementsPage() {
                       <td className="px-3 py-2.5 text-right tabular-nums text-emerald-600">
                         {r.credit > 0 ? formatMoney(r.credit, currency) : '—'}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
-                        {formatMoney(r.balance, currency)}
+                      <td className={`px-3 py-2.5 text-right font-semibold tabular-nums ${r.balance < -0.01 ? 'text-emerald-600' : ''}`}>
+                        {r.balance < -0.01
+                          ? `Cr ${formatMoney(Math.abs(r.balance), currency)}`
+                          : formatMoney(r.balance, currency)}
                       </td>
                     </tr>
                   ))}

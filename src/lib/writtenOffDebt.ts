@@ -16,24 +16,67 @@ export interface WrittenOffDebtMatchSummary {
 }
 
 /**
- * Returns remaining collectible amount on an invoice.
+ * Returns remaining collectible amount (bill payable) on an invoice.
  * Draft and formally written-off invoices have 0 collectible balance.
+ * Any customer account credit applied to the invoice is deducted before bill payable.
  */
 export function getInvoiceCollectibleBalance(
-  inv: Pick<Invoice, 'status' | 'total' | 'paidAmount'>
+  inv: Pick<Invoice, 'status' | 'total' | 'paidAmount' | 'creditApplied'>
 ): number {
   if (!inv || inv.status === 'draft' || inv.status === 'written_off') return 0;
-  return Math.max(0, Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100);
+  return Math.max(
+    0,
+    Math.round(
+      (Number(inv.total || 0) - Number(inv.creditApplied || 0) - Number(inv.paidAmount || 0)) * 100
+    ) / 100
+  );
 }
 
-export function getInvoiceWrittenOffAmount(
-  inv: Pick<Invoice, 'status' | 'total' | 'paidAmount' | 'writtenOffAmount'>
+/**
+ * Returns net bill payable on an invoice after deducting applied customer credit
+ * (before deducting cash/MoMo/bank payments received).
+ */
+export function getInvoiceNetPayable(
+  inv: Pick<Invoice, 'total' | 'creditApplied'>
 ): number {
-  if (!inv || inv.status !== 'written_off') return 0;
+  if (!inv) return 0;
+  return Math.max(
+    0,
+    Math.round((Number(inv.total || 0) - Number(inv.creditApplied || 0)) * 100) / 100
+  );
+}
+
+/**
+ * Original written-off debt amount before any subsequent recovery payments.
+ */
+export function getInvoiceWrittenOffOriginalAmount(
+  inv: Pick<Invoice, 'total' | 'paidAmount' | 'creditApplied' | 'writtenOffAmount'>
+): number {
+  if (!inv) return 0;
   if (Number.isFinite(Number(inv.writtenOffAmount)) && Number(inv.writtenOffAmount) > 0) {
     return Math.round(Number(inv.writtenOffAmount) * 100) / 100;
   }
-  return Math.max(0, Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100);
+  return Math.max(
+    0,
+    Math.round(
+      (Number(inv.total || 0) - Number(inv.creditApplied || 0) - Number(inv.paidAmount || 0)) * 100
+    ) / 100
+  );
+}
+
+/**
+ * Remaining unrecovered amount on a written-off invoice.
+ */
+export function getInvoiceWrittenOffAmount(
+  inv: Pick<
+    Invoice,
+    'status' | 'total' | 'paidAmount' | 'creditApplied' | 'writtenOffAmount' | 'recoveredAmount'
+  >
+): number {
+  if (!inv || inv.status !== 'written_off') return 0;
+  const original = getInvoiceWrittenOffOriginalAmount(inv);
+  const recovered = Math.max(0, Number(inv.recoveredAmount || 0));
+  return Math.max(0, Math.round((original - recovered) * 100) / 100);
 }
 
 function phonesMatch(a?: string | null, b?: string | null): boolean {

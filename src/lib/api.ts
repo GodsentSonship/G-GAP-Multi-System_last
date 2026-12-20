@@ -18,6 +18,7 @@ import type {
   CatalogItem,
   CustomFormQuestion,
   Customer,
+  CustomerCreditEntry,
   DailyClosingRecord,
   DefaultStaffLoginInfo,
   Department,
@@ -105,6 +106,7 @@ export interface WorkspaceData {
   branches: Branch[];
   departments: Department[];
   customers: Customer[];
+  customerCreditEntries?: CustomerCreditEntry[];
   suppliers: Supplier[];
   supplierPayments?: SupplierPayment[];
   items: CatalogItem[];
@@ -778,6 +780,53 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  getNewYearSmsPreview: (id: string) =>
+    request<{
+      ok: boolean;
+      gatewayReady: boolean;
+      period: {
+        periodKey: string;
+        periodDisplayLabel: string;
+        nextPeriodDisplayLabel: string;
+        prevYearLabel: string;
+        newYearLabel: string;
+        isWithinGreetingWindow: boolean;
+        daysSincePeriodStart: number;
+        daysUntilNextPeriod: number;
+      };
+      staffCount: number;
+      customerCount: number;
+      totalCount: number;
+      sampleStaffMessage: string;
+      sampleCustomerMessage: string;
+    }>(`/api/workspace/businesses/${encodeURIComponent(id)}/new-year-sms/preview`),
+  sendNewYearGreetingSms: (
+    id: string,
+    body?: {
+      audience?: 'all' | 'staff' | 'customers';
+      force?: boolean;
+      staffTemplate?: string;
+      customerTemplate?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      periodKey: string;
+      prevYearLabel: string;
+      newYearLabel: string;
+      audience: 'all' | 'staff' | 'customers';
+      staffSent: number;
+      staffFailed: number;
+      customersSent: number;
+      customersFailed: number;
+      totalSent: number;
+      totalFailed: number;
+      skippedAlreadySent: boolean;
+      summary: string;
+    }>(`/api/workspace/businesses/${encodeURIComponent(id)}/send-new-year-sms`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
   testBusinessPayment: (
     id: string,
     body: {
@@ -1096,12 +1145,41 @@ export const api = {
     request<{
       payment: Payment;
       invoice: Invoice;
+      appliedAmount?: number;
+      creditedAmount?: number;
+      customerCreditBalance?: number;
       receiptUrl?: string;
       receiptDownloadUrl?: string;
       reviewUrl?: string;
       smsSent?: boolean;
       blacklistCleared?: boolean;
     }>('/api/workspace/payments', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  recordWrittenOffRecovery: (
+    invoiceId: string,
+    body: {
+      amount: number;
+      method: 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+      moneyAccountId?: string;
+      reference?: string;
+      paymentDate?: string;
+      notes?: string;
+    }
+  ) =>
+    request<{
+      payment: Payment;
+      invoice: Invoice;
+      appliedAmount: number;
+      creditedAmount: number;
+      remainingWrittenOff: number;
+      customerCreditBalance: number;
+      fullyRecovered: boolean;
+      receiptUrl?: string;
+      receiptDownloadUrl?: string;
+      smsSent?: boolean;
+    }>(`/api/workspace/invoices/${encodeURIComponent(invoiceId)}/recover`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
