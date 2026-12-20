@@ -132,7 +132,7 @@ const DARK_INPUT_WRAP =
 function PasswordResetFlow({
   initialEmail = '',
   submitLabel = 'Change password',
-  requestLabel = 'Send code by SMS',
+  requestLabel = 'Send reset code',
   darkGlass = true,
   onSuccess,
 }: {
@@ -156,10 +156,35 @@ function PasswordResetFlow({
   const [smsWarning, setSmsWarning] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [cooldown, setCooldown] = useState(0);
+  const [channels, setChannels] = useState<{
+    checked: boolean;
+    sms: boolean;
+    email: boolean;
+  }>({ checked: false, sms: false, email: false });
 
   useEffect(() => {
-    if (initialEmail && !email) setEmail(initialEmail);
+    if (initialEmail) setEmail(initialEmail);
   }, [initialEmail]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getAuthStatus()
+      .then((res) => {
+        if (!active) return;
+        setChannels({
+          checked: true,
+          sms: Boolean(res.smsResetConfigured),
+          email: Boolean(res.emailResetConfigured),
+        });
+      })
+      .catch(() => {
+        if (active) setChannels({ checked: true, sms: false, email: false });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -178,19 +203,13 @@ function PasswordResetFlow({
     try {
       const res = await api.requestReset(email.trim(), phone.trim());
       setCooldown(res.resendAfterSeconds || 60);
-      if (res.delivery === 'not_configured' || (!res.smsConfigured && !res.emailConfigured)) {
+      if (res.delivery === 'not_configured' || !res.smsConfigured) {
         setSmsWarning(res.message);
         return;
       }
       setStatusMessage(res.message);
       setStep('code');
-      toast(
-        res.delivery === 'sms_and_email'
-          ? 'Verification code sent via SMS and email.'
-          : res.delivery === 'email'
-            ? 'Verification code sent to your email.'
-            : 'Verification code sent via SMS.'
-      );
+      toast('6-digit reset code sent by SMS to your phone.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to request verification code.';
       setErrorMsg(msg);
@@ -206,7 +225,7 @@ function PasswordResetFlow({
     setErrorMsg('');
     const cleanCode = code.replace(/\D/g, '');
     if (cleanCode.length !== 6) {
-      setErrorMsg('Enter the 6-digit verification code from your SMS.');
+      setErrorMsg('Enter the 6-digit SMS code sent to your phone.');
       return;
     }
     if (newPassword.length < 8) {
@@ -263,9 +282,39 @@ function PasswordResetFlow({
     <div className="mt-3 space-y-3.5">
       <p className={`text-sm ${mutedCls}`}>
         {step === 'ask'
-          ? "Enter your account email and registered phone number. We'll send a one-time 6-digit verification code."
-          : `Enter the 6-digit code sent for ${email.trim()} and choose a new password.`}
+          ? 'Enter your account email and registered telephone number. We will send a 6-digit code by SMS to your phone only.'
+          : `Enter the 6-digit SMS code sent to your telephone number for ${email.trim()} and choose a new password.`}
       </p>
+
+      {step === 'ask' && channels.checked && (
+        <div
+          className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+            channels.sms
+              ? darkGlass
+                ? 'border-sky-400/30 bg-sky-500/10 text-sky-200'
+                : 'border-primary/25 bg-primary/5 text-primary'
+              : darkGlass
+                ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
+                : 'border-amber-500/35 bg-amber-500/10 text-amber-800'
+          }`}
+        >
+          {channels.sms ? (
+            <>
+              <ShieldCheck className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                Codes are delivered <strong>by SMS to your registered telephone number only</strong>.
+              </span>
+            </>
+          ) : (
+            <>
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                SMS reset is not active yet. Ask your CEO / Administrator to enable <strong>SMS Settings</strong> or reset your password in <strong>People &amp; Access</strong>.
+              </span>
+            </>
+          )}
+        </div>
+      )}
 
       {errorMsg && (
         <div
@@ -321,7 +370,7 @@ function PasswordResetFlow({
             />
           </label>
           <label className="block space-y-1.5 text-sm">
-            <span className={labelCls}>Registered Phone Number</span>
+            <span className={labelCls}>Registered Telephone Number</span>
             <input
               type="tel"
               required
@@ -333,7 +382,7 @@ function PasswordResetFlow({
             />
           </label>
           <button type="submit" disabled={busy || cooldown > 0} className={primaryBtnCls}>
-            {busy ? 'Sending code...' : cooldown > 0 ? `Try again in ${cooldown}s` : requestLabel}
+            {busy ? 'Sending SMS code...' : cooldown > 0 ? `Try again in ${cooldown}s` : requestLabel}
           </button>
         </form>
       ) : (
@@ -735,7 +784,7 @@ export function AuthPage() {
                     onClick={() => openBackFace('reset')}
                     className="hover:text-slate-200 underline underline-offset-2 cursor-pointer"
                   >
-                    Reset via SMS
+                    Reset password
                   </button>
                   <span aria-hidden="true">·</span>
                   <button
@@ -921,7 +970,7 @@ export function AuthPage() {
                         Reset <span className="text-sky-400">Password</span>
                       </h2>
                       <p className="mt-1 text-xs text-slate-400">
-                        SMS &amp; workspace verification recovery
+                        SMS verification to your registered phone number
                       </p>
                     </div>
                     <button
@@ -1088,7 +1137,7 @@ export function RecoverAccessPage() {
         </h1>
         <PasswordResetFlow
           submitLabel="Reset password"
-          requestLabel="Send recovery code by SMS"
+          requestLabel="Send recovery code"
           darkGlass
           onSuccess={() => {
             window.setTimeout(() => navigate('/auth', { replace: true }), 1200);

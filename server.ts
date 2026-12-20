@@ -260,6 +260,50 @@ function verifyResetOtpHash(emailLower: string, code: string, entry: ResetCodeEn
   return crypto.timingSafeEqual(expected, actual);
 }
 
+function getResetEntry(db: DatabaseState, emailLower: string): ResetCodeEntry | undefined {
+  const mem = resetCodes.get(emailLower);
+  if (mem) return mem;
+  const stored = db.passwordResetTokens?.[emailLower];
+  if (stored) {
+    resetCodes.set(emailLower, { ...stored });
+    return { ...stored };
+  }
+  return undefined;
+}
+
+function setResetEntry(db: DatabaseState, emailLower: string, entry: ResetCodeEntry): void {
+  resetCodes.set(emailLower, entry);
+  if (!db.passwordResetTokens) db.passwordResetTokens = {};
+  const now = Date.now();
+  // Prune stale expired entries older than one rate-limit window
+  for (const [k, v] of Object.entries(db.passwordResetTokens)) {
+    if (k !== emailLower && v.expiresAt < now && now - v.lastSentAt > RESET_WINDOW_MS) {
+      delete db.passwordResetTokens[k];
+      resetCodes.delete(k);
+    }
+  }
+  db.passwordResetTokens[emailLower] = { ...entry };
+}
+
+function deleteResetEntry(db: DatabaseState, emailLower: string): void {
+  resetCodes.delete(emailLower);
+  if (db.passwordResetTokens && emailLower in db.passwordResetTokens) {
+    delete db.passwordResetTokens[emailLower];
+  }
+}
+
+function findEnabledResetSmsBusiness(db: DatabaseState, user?: UserAccount): Business | undefined {
+  const hasEnabledSms = (b: Business) =>
+    Boolean(b.smsSettings?.enabled && b.smsSettings?.apiKey?.trim());
+  if (user) {
+    const matched = db.businesses.find(
+      (b) => (user.businessId === b.id || user.role === 'ceo') && hasEnabledSms(b)
+    );
+    if (matched) return matched;
+  }
+  return db.businesses.find(hasEnabledSms);
+}
+
 function generateReviewToken(): string {
   return `rev-${crypto.randomBytes(8).toString('hex')}`;
 }
@@ -4588,7 +4632,13 @@ async function startServer() {
 
   app.get('/api/auth/status', (_req, res) => {
     const db = getDb();
-    res.json({ signupLocked: db.users.length > 0 });
+    const smsResetConfigured = Boolean(findEnabledResetSmsBusiness(db));
+    res.json({
+      signupLocked: db.users.length > 0,
+      smsResetConfigured,
+      emailResetConfigured: false,
+      resetAvailable: smsResetConfigured,
+    });
   });
 
   app.get('/api/auth/me', (req, res) => {
@@ -4797,19 +4847,23 @@ async function startServer() {
   app.post('/api/auth/request-reset', authRateLimiter, async (req, res) => {
     const { email, phone } = req.body as { email?: string; phone?: string };
     const emailLower = String(email || '').trim().toLowerCase();
-    const phoneNorm = normalizeGhanaPhone(String(phone || ''));
+    const rawPhone = String(phone || '').trim();
+    const phoneNorm = rawPhone ? normalizeGhanaPhone(rawPhone) : '';
 
     if (!emailLower || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower)) {
       res.status(400).json({ error: 'Enter a valid email address.' });
       return;
     }
     if (!phoneNorm || phoneNorm.length < 9) {
-      res.status(400).json({ error: 'Enter a valid phone number (e.g. 055 000 0000).' });
+      res.status(400).json({
+        error: 'Enter your registered telephone number (e.g. 055 000 0000) to receive your 6-digit SMS code.',
+      });
       return;
     }
 
+    const db = getDb();
     const now = Date.now();
-    const existing = resetCodes.get(emailLower);
+    const existing = getResetEntry(db, emailLower);
     if (existing) {
       const elapsed = now - existing.lastSentAt;
       if (elapsed < RESET_COOLDOWN_MS) {
@@ -4830,94 +4884,47 @@ async function startServer() {
       }
     }
 
-    const db = getDb();
-    const user = db.users.find((u) => {
-      if (!u.active) return false;
-      if (u.email.trim().toLowerCase() !== emailLower) return false;
-      const candidatePhones: string[] = [];
-      if (u.phone) candidatePhones.push(normalizeGhanaPhone(u.phone));
-      const linkedEmp = db.employees.find(
-        (e) =>
-          (e.userId && e.userId === u.id) ||
-          (e.email && e.email.trim().toLowerCase() === emailLower)
-      );
-      if (linkedEmp?.phone) candidatePhones.push(normalizeGhanaPhone(linkedEmp.phone));
-      const validStored = candidatePhones.filter((p) => p.length >= 9);
-      return validStored.length > 0 && validStored.includes(phoneNorm);
-    });
+    const matchedAccount = db.users.find(
+      (u) => u.active && u.email.trim().toLowerCase() === emailLower
+    );
 
-    // Find a configured SMS gateway from the user's businesses (or any configured business)
-    const smsBiz =
-      (user
-        ? db.businesses.find(
-            (b) =>
-              (user.businessId === b.id || user.role === 'ceo') &&
-              Boolean(b.smsSettings?.apiKey?.trim())
-          )
-        : undefined) ||
-      db.businesses.find((b) => Boolean(b.smsSettings?.apiKey?.trim()));
+    const storedPhones = matchedAccount
+      ? (() => {
+          const candidates: string[] = [];
+          if (matchedAccount.phone) candidates.push(normalizeGhanaPhone(matchedAccount.phone));
+          if (matchedAccount.momoNumber) candidates.push(normalizeGhanaPhone(matchedAccount.momoNumber));
+          const linkedEmp = db.employees.find(
+            (e) =>
+              (e.userId && e.userId === matchedAccount.id) ||
+              (e.email && e.email.trim().toLowerCase() === emailLower)
+          );
+          if (linkedEmp?.phone) candidates.push(normalizeGhanaPhone(linkedEmp.phone));
+          if (linkedEmp?.momoNumber) candidates.push(normalizeGhanaPhone(linkedEmp.momoNumber));
+          return Array.from(new Set(candidates.filter((p) => p.length >= 9)));
+        })()
+      : [];
 
-    const smsConfigured = Boolean(smsBiz?.smsSettings?.apiKey?.trim());
-    const emailConfigured = getEmailProviderStatus().configured;
+    const user = matchedAccount && storedPhones.includes(phoneNorm) ? matchedAccount : undefined;
+    const smsBiz = findEnabledResetSmsBusiness(db, user);
+    const smsConfigured = Boolean(smsBiz?.smsSettings?.enabled && smsBiz?.smsSettings?.apiKey?.trim());
     const windowStart =
       existing && now - existing.windowStart < RESET_WINDOW_MS ? existing.windowStart : now;
     const requestCount =
       existing && now - existing.windowStart < RESET_WINDOW_MS ? existing.requestCount + 1 : 1;
 
-    if (user && (smsConfigured || emailConfigured)) {
+    if (user && smsConfigured && smsBiz) {
       const otp = String(crypto.randomInt(100000, 1000000));
       const salt = crypto.randomBytes(16).toString('hex');
       const codeHash = hashResetOtp(emailLower, otp, salt);
 
-      let smsDelivered = false;
-      let emailDelivered = false;
-      let lastError = '';
+      const smsRes = await sendSmsViaGateway(
+        smsBiz,
+        phoneNorm,
+        `Your G'GAP password reset code is ${otp}. It expires in 10 minutes. Do not share this code.`
+      );
 
-      if (smsConfigured && smsBiz) {
-        const smsRes = await sendSmsViaGateway(
-          smsBiz,
-          phoneNorm,
-          `Your G'GAP password reset code is ${otp}. It expires in 10 minutes. Do not share this code.`
-        );
-        smsDelivered = smsRes.ok;
-        if (!smsRes.ok) lastError = smsRes.detail;
-      }
-
-      if (emailConfigured) {
-        const orgName = db.settings.groupName || "G'GAP Group";
-        const resetParagraphs = [
-          `Hello ${user.fullName},`,
-          `We received a request to reset your ${orgName} password. Use the 6-digit verification code below to set a new password.`,
-          `This code expires in 10 minutes. If you did not request a password reset, you can safely ignore this email.`,
-        ];
-        const emailLog = await sendTransactionalEmail(db, {
-          businessId: user.businessId || db.businesses[0]?.id || '',
-          to: user.email,
-          recipientName: user.fullName,
-          scope: 'auth',
-          stage: 'password_reset_otp',
-          subject: `Your ${orgName} password reset code`,
-          text: `${resetParagraphs.join('\n\n')}\n\nVerification code: ${otp}`,
-          html: renderBrandedEmailHtml({
-            orgName,
-            heading: 'Password reset verification code',
-            paragraphs: resetParagraphs,
-            details: [
-              { label: 'Verification Code', value: otp },
-              { label: 'Expires In', value: '10 minutes' },
-            ],
-            footerNote: `For your security, never share this code with anyone.`,
-          }),
-          sensitive: true,
-          redactedPreview: 'Password reset verification code issued (code redacted).',
-        });
-        saveDb(db);
-        emailDelivered = emailLog?.status === 'sent';
-        if (!emailDelivered && emailLog?.detail) lastError = emailLog.detail;
-      }
-
-      if (smsDelivered || emailDelivered) {
-        resetCodes.set(emailLower, {
+      if (smsRes.ok) {
+        setResetEntry(db, emailLower, {
           codeHash,
           salt,
           expiresAt: now + RESET_OTP_TTL_MS,
@@ -4926,47 +4933,24 @@ async function startServer() {
           requestCount,
           windowStart,
         });
+        saveDb(db);
       } else {
         res.status(502).json({
-          error: `Unable to send verification code right now (${lastError || 'delivery error'}). Please try again or contact your administrator.`,
+          error: `Unable to send SMS verification code right now (${smsRes.detail || 'delivery error'}). Please try again or ask your Administrator / CEO to reset your password in People & Access.`,
         });
         return;
       }
-    } else if (user && !smsConfigured && !emailConfigured) {
-      // Record unconfigured attempt cleanly without exposing OTP
-      const orgName = db.settings.groupName || "G'GAP Group";
-      await sendTransactionalEmail(db, {
-        businessId: user.businessId || db.businesses[0]?.id || '',
-        to: user.email,
-        recipientName: user.fullName,
-        scope: 'auth',
-        stage: 'password_reset_otp',
-        subject: `Your ${orgName} password reset code`,
-        text: 'Password reset requested while Resend email provider was unconfigured.',
-        html: '',
-        sensitive: true,
-        redactedPreview: 'Password reset requested (no delivery provider configured).',
-      });
-      saveDb(db);
-      resetCodes.set(emailLower, {
-        codeHash: crypto.randomBytes(32).toString('hex'),
-        salt: crypto.randomBytes(16).toString('hex'),
-        expiresAt: 0,
-        attempts: RESET_MAX_VERIFY_ATTEMPTS,
-        lastSentAt: now,
-        requestCount,
-        windowStart,
-      });
     } else if (existing) {
       // Track rate-limit state without exposing whether the account matched
-      resetCodes.set(emailLower, {
+      setResetEntry(db, emailLower, {
         ...existing,
         lastSentAt: now,
         requestCount,
         windowStart,
       });
+      saveDb(db);
     } else {
-      resetCodes.set(emailLower, {
+      setResetEntry(db, emailLower, {
         codeHash: crypto.randomBytes(32).toString('hex'),
         salt: crypto.randomBytes(16).toString('hex'),
         expiresAt: 0,
@@ -4975,9 +4959,10 @@ async function startServer() {
         requestCount,
         windowStart,
       });
+      saveDb(db);
     }
 
-    if (!smsConfigured && !emailConfigured) {
+    if (!smsConfigured) {
       res.json({
         sent: false,
         smsConfigured: false,
@@ -4985,23 +4970,19 @@ async function startServer() {
         delivery: 'not_configured',
         resendAfterSeconds: Math.ceil(RESET_COOLDOWN_MS / 1000),
         message:
-          'Neither Resend email nor SMS gateway is configured yet. Please contact your Administrator / CEO to configure RESEND_API_KEY / SMS Settings or reset your password in People & Access.',
+          'SMS gateway is not turned on yet. Please ask your CEO / Administrator to activate SMS Settings or reset your password in People & Access.',
       });
       return;
     }
 
-    const delivery =
-      smsConfigured && emailConfigured ? 'sms_and_email' : emailConfigured ? 'email' : 'sms';
-    const channelLabel =
-      delivery === 'sms_and_email' ? 'SMS and email' : delivery === 'email' ? 'email' : 'SMS';
-
     res.json({
       sent: true,
-      smsConfigured,
-      emailConfigured,
-      delivery,
+      smsConfigured: true,
+      emailConfigured: false,
+      delivery: 'sms',
       resendAfterSeconds: Math.ceil(RESET_COOLDOWN_MS / 1000),
-      message: `If your email and phone number match an active account, a 6-digit verification code has been sent via ${channelLabel}. It expires in 10 minutes.`,
+      message:
+        'If your email and telephone number match an active account, a 6-digit verification code has been sent by SMS to your phone. It expires in 10 minutes.',
     });
   });
 
@@ -5016,7 +4997,7 @@ async function startServer() {
     const newPassword = String(password || '');
 
     if (!emailLower || !/^\d{6}$/.test(codeClean)) {
-      res.status(400).json({ error: 'Enter your email and the 6-digit SMS verification code.' });
+      res.status(400).json({ error: 'Enter your email and the 6-digit verification code.' });
       return;
     }
     if (newPassword.length < 8) {
@@ -5024,13 +5005,15 @@ async function startServer() {
       return;
     }
 
-    const entry = resetCodes.get(emailLower);
+    const db = getDb();
+    const entry = getResetEntry(db, emailLower);
     if (!entry || entry.expiresAt <= Date.now()) {
-      res.status(400).json({ error: 'Invalid or expired SMS verification code. Request a new code.' });
+      res.status(400).json({ error: 'Invalid or expired verification code. Request a new code.' });
       return;
     }
     if (entry.attempts >= RESET_MAX_VERIFY_ATTEMPTS) {
-      resetCodes.delete(emailLower);
+      deleteResetEntry(db, emailLower);
+      saveDb(db);
       res.status(429).json({
         error: 'Too many incorrect code attempts. Please request a new verification code.',
       });
@@ -5041,35 +5024,37 @@ async function startServer() {
       entry.attempts += 1;
       const remaining = Math.max(0, RESET_MAX_VERIFY_ATTEMPTS - entry.attempts);
       if (remaining === 0) {
-        resetCodes.delete(emailLower);
+        deleteResetEntry(db, emailLower);
+        saveDb(db);
         res.status(429).json({
           error: 'Too many incorrect code attempts. Please request a new verification code.',
         });
         return;
       }
-      resetCodes.set(emailLower, entry);
+      setResetEntry(db, emailLower, entry);
+      saveDb(db);
       res.status(400).json({
         error: `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
       });
       return;
     }
 
-    const db = getDb();
     const user = db.users.find(
       (u) => u.active && u.email.trim().toLowerCase() === emailLower
     );
     if (!user) {
-      resetCodes.delete(emailLower);
-      res.status(400).json({ error: 'Invalid or expired SMS verification code.' });
+      deleteResetEntry(db, emailLower);
+      saveDb(db);
+      res.status(400).json({ error: 'Invalid or expired verification code.' });
       return;
     }
 
     user.passwordHash = hashPassword(newPassword);
     user.tokenVersion = Number(user.tokenVersion || 1) + 1;
     clearAccountLoginFailures(emailLower);
-    appendAudit(db, user, 'reset password via SMS', user.email, 'Self-service recovery');
+    appendAudit(db, user, 'reset password', user.email, 'Self-service verification recovery');
+    deleteResetEntry(db, emailLower);
     saveDb(db);
-    resetCodes.delete(emailLower);
     res.json({ ok: true, message: 'Password changed successfully. You can now sign in.' });
   });
 

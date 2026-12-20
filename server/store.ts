@@ -139,6 +139,19 @@ export interface DatabaseState {
   emailNotifications?: EmailNotificationLog[];
   rolePermissions: RolePermissionConfig;
   announcements?: WorkspaceAnnouncementsConfig;
+  /** Server-only salted SHA-256 OTP hashes for self-service password reset (never sent to clients). */
+  passwordResetTokens?: Record<
+    string,
+    {
+      codeHash: string;
+      salt: string;
+      expiresAt: number;
+      attempts: number;
+      lastSentAt: number;
+      requestCount: number;
+      windowStart: number;
+    }
+  >;
 }
 
 export function getDefaultAnnouncements(): WorkspaceAnnouncementsConfig {

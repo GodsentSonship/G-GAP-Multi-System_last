@@ -464,7 +464,13 @@ export const api = {
       `/api/public/price-samples/${encodeURIComponent(id)}`
     ),
 
-  getAuthStatus: () => request<{ signupLocked: boolean }>('/api/auth/status'),
+  getAuthStatus: () =>
+    request<{
+      signupLocked: boolean;
+      smsResetConfigured?: boolean;
+      emailResetConfigured?: boolean;
+      resetAvailable?: boolean;
+    }>('/api/auth/status'),
   getMe: async () => {
     const data = await request<{ user: SafeUser | null; token?: string | null }>('/api/auth/me');
     if (data.token) setStoredToken(data.token);

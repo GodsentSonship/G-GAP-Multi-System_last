@@ -400,6 +400,7 @@ export function DailyClosingPage() {
   const [receivingMomoAccountId, setReceivingMomoAccountId] = useState('');
   const [receivingBankAccountId, setReceivingBankAccountId] = useState('');
   const [showSystemDetails, setShowSystemDetails] = useState(false);
+  const [showSummaryDrawer, setShowSummaryDrawer] = useState(false);
 
   // Inline dynamic lists
   const [cashDeposits, setCashDeposits] = useState<DepositRow[]>([]);
@@ -409,8 +410,8 @@ export function DailyClosingPage() {
   const [personalExpenses, setPersonalExpenses] = useState<ExpenseRow[]>([]);
   const [susuRows, setSusuRows] = useState<SusuRow[]>([]);
 
-  // Card 2: Expandable channel ledger breakdown
-  const [showChannelBridge, setShowChannelBridge] = useState(true);
+  // Card 2: Expandable channel ledger breakdown (default collapsed for a cleaner page)
+  const [showChannelBridge, setShowChannelBridge] = useState(false);
 
   // Card 3: Counted cash, MoMo & per-bank reconciliation
   const [actualCashInput, setActualCashInput] = useState<string>('');
@@ -1973,20 +1974,19 @@ export function DailyClosingPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 pb-10">
-      {/* Page Header — clean & direct like reference screenshot */}
-      <div className="space-y-3">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
-            Daily Closing
-          </h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Write down today&apos;s money. The system preloads recorded income and expenses so everything balances at day end.
-          </p>
-        </div>
-
+      {/* Page Header — simple, calm & easy to follow */}
+      <div className="space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
+              Daily Closing
+            </h1>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              3 quick steps to balance today&apos;s money. Recorded sales and expenses are loaded for you automatically.
+            </p>
+          </div>
           <label className="block space-y-1">
-            <span className="text-xs font-semibold text-foreground">Day</span>
+            <span className="text-xs font-semibold text-foreground">Business day</span>
             <input
               type="date"
               value={closingDate}
@@ -1994,26 +1994,89 @@ export function DailyClosingPage() {
               onChange={(e) => {
                 setClosingDate(e.target.value);
               }}
-              className="block h-10 w-48 rounded-lg border border-input bg-card px-3 text-sm font-medium text-foreground shadow-2xs disabled:opacity-60"
+              className="block h-10 w-44 rounded-lg border border-input bg-card px-3 text-sm font-medium text-foreground shadow-2xs disabled:opacity-60"
             />
           </label>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="rounded-md border border-border bg-card px-2.5 py-1.5 text-muted-foreground">
-              System income:{' '}
-              <strong className="text-emerald-700 dark:text-emerald-400 tabular-nums">
+        </div>
+
+        {/* Simple 3-Step Guide */}
+        <div className="grid grid-cols-3 gap-2 rounded-xl border border-border bg-card p-2 text-xs">
+          <button
+            type="button"
+            onClick={() => document.getElementById('dc-closing-balances')?.scrollIntoView({ behavior: 'smooth' })}
+            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-muted/50 cursor-pointer"
+          >
+            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-[11px] font-bold text-primary-foreground">
+              1
+            </span>
+            <span className="font-medium text-foreground truncate">Count today&apos;s money</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => document.getElementById('dc-deposits-expenses')?.scrollIntoView({ behavior: 'smooth' })}
+            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-muted/50 cursor-pointer"
+          >
+            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-bold text-foreground">
+              2
+            </span>
+            <span className="font-medium text-foreground truncate">Deposits &amp; expenses</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => document.getElementById('dc-review-submit')?.scrollIntoView({ behavior: 'smooth' })}
+            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-muted/50 cursor-pointer"
+          >
+            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-bold text-foreground">
+              3
+            </span>
+            <span className="font-medium text-foreground truncate">Check &amp; close day</span>
+          </button>
+        </div>
+
+        {/* Compact One-Line System Overview Strip + Expandable Summary Drawer */}
+        <div className="rounded-xl border border-border bg-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+            <span>
+              <span className="text-muted-foreground">System payments: </span>
+              <strong className="text-emerald-700 dark:text-emerald-400">
                 {formatMoney(systemReceiptsBreakdown.total, currency)}
               </strong>
             </span>
-            <span className="rounded-md border border-border bg-card px-2.5 py-1.5 text-muted-foreground">
-              System expenses:{' '}
-              <strong className="text-rose-700 dark:text-rose-400 tabular-nums">
-                {formatMoney(systemExpensesBreakdown.total, currency)}
+            <span>
+              <span className="text-muted-foreground">Expenses: </span>
+              <strong className="text-rose-700 dark:text-rose-400">
+                {formatMoney(totalDailyExpensesAll, currency)}
+              </strong>
+            </span>
+            <span>
+              <span className="text-muted-foreground">Invoices today: </span>
+              <strong className="text-foreground">{invoicesOnDate.length}</strong>
+            </span>
+            <span>
+              <span className="text-muted-foreground">{isCeo ? 'Company closing: ' : 'Cash closing: '}</span>
+              <strong className="text-foreground">
+                {formatMoney(
+                  isCeo
+                    ? round2(actualCashAfterOpeningDeduction + actualMomoNum + actualBankNum)
+                    : actualCashAfterOpeningDeduction,
+                  currency
+                )}
               </strong>
             </span>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowSummaryDrawer((v) => !v)}
+            className="inline-flex items-center gap-1 font-semibold text-primary hover:underline cursor-pointer"
+          >
+            {showSummaryDrawer ? 'Hide details' : 'View full summary'}
+            {showSummaryDrawer ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+          </button>
         </div>
 
-        {/* Daily Financial Closing Dashboard — expandable KPI drill-downs */}
+        {/* Collapsible Daily Financial Closing Dashboard & Preloaded System Table */}
+        {showSummaryDrawer && (
+        <div className="space-y-3">
         <div className="space-y-2.5">
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6 text-xs tabular-nums">
             <button
@@ -2524,6 +2587,8 @@ export function DailyClosingPage() {
             </div>
           )}
         </div>
+        </div>
+        )}
       </div>
 
       {/* CEO Edit Mode Banner */}
@@ -2607,13 +2672,13 @@ export function DailyClosingPage() {
               <div>
                 <h2 className="text-lg font-bold text-foreground">
                   {isCeo
-                    ? '1. Record closing balances for the day'
-                    : '1. Record closing balance & money received for the day'}
+                    ? 'Step 1 · Enter closing balances'
+                    : 'Step 1 · Count today’s money'}
                 </h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {isCeo
-                    ? 'Start here by entering your actual end-of-day Cash, MoMo, and Bank closing balances. Physical cash, MoMo, and Bank transfer (not in system) are calculated automatically below and cannot be edited.'
-                    : 'Start here by entering physical cash left at the end of the day, plus ALL MoMo and Bank transfer money received today (including payments for invoices that went through the system). Not-in-system amounts are calculated automatically below. Overall MoMo & Bank account balances remain CEO-only.'}
+                    ? 'Enter your real end-of-day Cash, MoMo, and Bank balances. Anything not recorded in the system is calculated automatically below.'
+                    : 'Enter cash left at day end, plus all MoMo and Bank transfers received today (including invoice payments). Extra amounts are calculated automatically below.'}
                 </p>
               </div>
               {isCeo && (
@@ -3378,11 +3443,11 @@ export function DailyClosingPage() {
           {/* ================================================================
               CARD 2: 2. Deposits, withdrawals & expenses
               ================================================================ */}
-          <section className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-6">
+          <section id="dc-deposits-expenses" className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-6 scroll-mt-20">
             <div>
-              <h2 className="text-lg font-bold text-foreground">2. Deposits, withdrawals &amp; expenses</h2>
+              <h2 className="text-lg font-bold text-foreground">Step 2 · Deposits, withdrawals &amp; expenses</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Next, record cash deposit to the bank, MoMo deposit to the bank, bank and MoMo withdrawals, business expenses, and personal expenses.
+                Add any money moved today (bank deposits or withdrawals) and any expenses paid outside the system. Skip sections with nothing to add.
               </p>
             </div>
 
@@ -4054,9 +4119,9 @@ export function DailyClosingPage() {
           <section className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-lg font-bold text-foreground">3. Weekly susu contributions</h2>
+                <h2 className="text-lg font-bold text-foreground">Weekly susu contributions <span className="text-xs font-normal text-muted-foreground">(optional)</span></h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Lastly, record any weekly susu / savings contributions paid today from Cash or MoMo.
+                  Add any susu / savings paid today from Cash or MoMo.
                 </p>
               </div>
               {totals.susuTotal > 0 && (
@@ -4194,9 +4259,9 @@ export function DailyClosingPage() {
           {/* ================================================================
               CARD 4: 4. The system's calculation
               ================================================================ */}
-          <section className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-4">
+          <section id="dc-review-submit" className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-4 scroll-mt-20">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-bold text-foreground">4. The system&apos;s calculation</h2>
+              <h2 className="text-lg font-bold text-foreground">Step 3 · Review your balance</h2>
               <button
                 type="button"
                 onClick={() => setShowChannelBridge((v) => !v)}
