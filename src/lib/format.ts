@@ -184,3 +184,79 @@ export function computeGraLevies(
   };
 }
 
+const ABBR_STOP_WORDS = new Set([
+  'AND',
+  'OF',
+  'THE',
+  'FOR',
+  'IN',
+  'AT',
+  'BY',
+  'LTD',
+  'LIMITED',
+  'INC',
+  'LLC',
+  'PLC',
+  'CO',
+]);
+
+function deriveRawAbbreviation(name: string): string {
+  const cleaned = String(name || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]+/g, ' ')
+    .trim();
+  if (!cleaned) return 'BIZ';
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  const meaningful = tokens.filter((t) => !ABBR_STOP_WORDS.has(t));
+  const source = meaningful.length > 0 ? meaningful : tokens;
+  if (source.length === 1) {
+    return source[0].slice(0, 4).padEnd(2, 'X');
+  }
+  const initials = source
+    .map((w) => w[0])
+    .join('')
+    .slice(0, 4);
+  return initials.length >= 2 ? initials : cleaned.replace(/\s+/g, '').slice(0, 3);
+}
+
+/**
+ * Generates a unique uppercase abbreviation (2–5 chars) for a business based on its name,
+ * deterministically disambiguating collisions across all businesses in the workspace.
+ */
+export function getBusinessAbbreviation(
+  businessId: string,
+  businesses: ReadonlyArray<{ id: string; name?: string; tradingName?: string }>
+): string {
+  const ordered = businesses.slice().sort((a, b) => a.id.localeCompare(b.id));
+  const assigned = new Map<string, string>();
+  const used = new Set<string>();
+  for (const b of ordered) {
+    const base = deriveRawAbbreviation(b.name || b.tradingName || b.id);
+    let candidate = base;
+    let suffix = 2;
+    while (used.has(candidate)) {
+      candidate = `${base.slice(0, 3)}${suffix}`;
+      suffix += 1;
+    }
+    used.add(candidate);
+    assigned.set(b.id, candidate);
+  }
+  const hit = assigned.get(businessId);
+  if (hit) return hit;
+  const fallback = businesses.find((b) => b.id === businessId);
+  return deriveRawAbbreviation(fallback?.name || fallback?.tradingName || 'BIZ');
+}
+
+/**
+ * Builds a unique per-business document prefix such as "SWPD-INV-2026-" or "GGPP-QT-2026-".
+ */
+export function buildBusinessDocPrefix(
+  kind: 'INV' | 'QT',
+  businessId: string,
+  businesses: ReadonlyArray<{ id: string; name?: string; tradingName?: string }>,
+  year: number = new Date().getFullYear()
+): string {
+  const abbr = getBusinessAbbreviation(businessId, businesses);
+  return `${abbr}-${kind}-${year}-`;
+}
+

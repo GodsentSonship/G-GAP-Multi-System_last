@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
-import { formatDate, formatMoney } from '../lib/format';
+import { buildBusinessDocPrefix, formatDate, formatMoney } from '../lib/format';
 import {
   WATER_SALES_CHANNELS,
   canSetWaterSellingPrice,
@@ -576,9 +576,16 @@ export function WaterQuotationFormPage({ quoteId }: { quoteId?: string }) {
           <ArrowLeft className="h-4 w-4" />
         </button>
         <div>
-          <h1 className="text-xl font-bold text-foreground">
-            {existing ? `Edit Quotation ${existing.quoteNumber}` : 'New Water Supply Quotation'}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-bold text-foreground">
+              {existing ? `Edit Quotation ${existing.quoteNumber}` : 'New Water Supply Quotation'}
+            </h1>
+            {!existing && activeBusiness && (
+              <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-sky-700 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300">
+                ID format: {buildBusinessDocPrefix('QT', bizId, workspace?.businesses || [])}0001
+              </span>
+            )}
+          </div>
           <p className="text-xs text-muted-foreground">
             Quote sachet water supply by bags, sales channel, and delivery destination.
           </p>
@@ -624,7 +631,7 @@ export function WaterQuotationFormPage({ quoteId }: { quoteId?: string }) {
             </label>
           )}
           <label className="block space-y-1">
-            <span className="font-medium">Sales Channel</span>
+            <span className="font-medium">Sales Channel <span className="font-normal text-muted-foreground">(How sold)</span></span>
             <select
               value={channel}
               onChange={(e) => setChannel(e.target.value)}
@@ -636,19 +643,30 @@ export function WaterQuotationFormPage({ quoteId }: { quoteId?: string }) {
                 </option>
               ))}
             </select>
+            <span className="block text-[11px] text-muted-foreground">
+              Tracks where the order comes from (pickup, route, shop, institution). Does not change price.
+            </span>
           </label>
           <label className="block space-y-1">
-            <span className="font-medium">Pricing Tier</span>
+            <span className="font-medium">Price Tier <span className="font-normal text-muted-foreground">(Rate per bag)</span></span>
             <select
               value={priceTier}
               onChange={(e) => handleTierChange(e.target.value as 'standard' | 'wholesale' | 'distributor')}
               className="w-full rounded-lg border border-border bg-background px-3 py-2"
             >
-              <option value="standard">Factory-Gate (Standard)</option>
-              <option value="wholesale">Wholesale</option>
-              <option value="distributor">Distributor</option>
+              <option value="standard">Standard Rate (Retail / Factory-Gate)</option>
+              <option value="wholesale">Wholesale Rate</option>
+              <option value="distributor">Distributor Rate</option>
             </select>
+            <span className="block text-[11px] text-muted-foreground">
+              Sets the CEO/Manager-approved unit price charged per bag on each water line.
+            </span>
           </label>
+        </div>
+
+        <div className="rounded-lg border border-sky-200/80 bg-sky-50/50 px-3.5 py-2.5 text-[11px] text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/25 dark:text-sky-200">
+          <span className="font-semibold">Sales Channel vs Price Tier:</span>{' '}
+          These are independent. <strong>Sales Channel</strong> records <em>how/where</em> the water is supplied (for reporting), while <strong>Price Tier</strong> picks <em>which bag price</em> is billed. Example: a distributor collecting at the plant uses <em>Factory-Gate Sales</em> + <em>Distributor Rate</em>.
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
@@ -1552,9 +1570,16 @@ export function WaterInvoiceFormPage({ invoiceId }: { invoiceId?: string }) {
           <ArrowLeft className="h-4 w-4" />
         </button>
         <div>
-          <h1 className="text-xl font-bold text-foreground">
-            {existing ? `Edit Water Invoice ${existing.invoiceNumber}` : 'New Sachet Water Invoice'}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-bold text-foreground">
+              {existing ? `Edit Water Invoice ${existing.invoiceNumber}` : 'New Sachet Water Invoice'}
+            </h1>
+            {!existing && activeBusiness && (
+              <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-sky-700 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300">
+                ID format: {buildBusinessDocPrefix('INV', bizId, workspace?.businesses || [])}0001
+              </span>
+            )}
+          </div>
           <p className="text-xs text-muted-foreground">
             Record bag sales across factory-gate, wholesale, distributor, retailer, or institutional channels. Split payments can be added right after issuing.
           </p>
@@ -1600,7 +1625,7 @@ export function WaterInvoiceFormPage({ invoiceId }: { invoiceId?: string }) {
             </label>
           )}
           <label className="block space-y-1">
-            <span className="font-medium">Sales Channel</span>
+            <span className="font-medium">Sales Channel <span className="font-normal text-muted-foreground">(How sold)</span></span>
             <select
               value={channel}
               onChange={(e) => setChannel(e.target.value)}
@@ -1612,19 +1637,30 @@ export function WaterInvoiceFormPage({ invoiceId }: { invoiceId?: string }) {
                 </option>
               ))}
             </select>
+            <span className="block text-[11px] text-muted-foreground">
+              Tracks where the order comes from (pickup, route, shop, institution). Does not change price.
+            </span>
           </label>
           <label className="block space-y-1">
-            <span className="font-medium">Price Tier</span>
+            <span className="font-medium">Price Tier <span className="font-normal text-muted-foreground">(Rate per bag)</span></span>
             <select
               value={priceTier}
               onChange={(e) => handleTierChange(e.target.value as 'standard' | 'wholesale' | 'distributor')}
               className="w-full rounded-lg border border-border bg-background px-3 py-2"
             >
-              <option value="standard">Factory-Gate (Standard)</option>
-              <option value="wholesale">Wholesale</option>
-              <option value="distributor">Distributor</option>
+              <option value="standard">Standard Rate (Retail / Factory-Gate)</option>
+              <option value="wholesale">Wholesale Rate</option>
+              <option value="distributor">Distributor Rate</option>
             </select>
+            <span className="block text-[11px] text-muted-foreground">
+              Sets the CEO/Manager-approved unit price charged per bag on each water line.
+            </span>
           </label>
+        </div>
+
+        <div className="rounded-lg border border-sky-200/80 bg-sky-50/50 px-3.5 py-2.5 text-[11px] text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/25 dark:text-sky-200">
+          <span className="font-semibold">Sales Channel vs Price Tier:</span>{' '}
+          These are independent. <strong>Sales Channel</strong> records <em>how/where</em> the water is sold (for channel &amp; delivery tracking), while <strong>Price Tier</strong> picks <em>which bag price</em> is billed. Example: a distributor collecting at the plant uses <em>Factory-Gate Sales</em> + <em>Distributor Rate</em>.
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">

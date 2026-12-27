@@ -99,6 +99,7 @@ import type {
   WorkspaceAnnouncementTone,
 } from './src/types/ggap.ts';
 import { buildDefaultWaterSettings, canSetWaterSellingPrice } from './src/lib/sachetWaterConfig.ts';
+import { buildBusinessDocPrefix } from './src/lib/format.ts';
 import { computeEmployeeAttendanceForPeriod } from './src/lib/attendance.ts';
 import {
   BLACKLIST_REASON_LABELS,
@@ -10592,9 +10593,9 @@ async function startServer() {
       deliveryDate: String(req.body.deliveryDate || '').trim() || undefined,
       artworkStatus: String(req.body.artworkStatus || '').trim() || undefined,
       quoteNumber: nextUniquePrefixedCode(
-        db.quotations.filter((q) => q.businessId === req.body.businessId).map((q) => q.quoteNumber),
-        'QT-2026-',
-        db.quotations.length + 1
+        db.quotations.map((q) => q.quoteNumber),
+        buildBusinessDocPrefix('QT', req.body.businessId, db.businesses),
+        db.quotations.filter((q) => q.businessId === req.body.businessId).length + 1
       ),
       quoteDate: req.body.quoteDate || new Date().toISOString().slice(0, 10),
       expiryDate: req.body.expiryDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
@@ -11167,9 +11168,9 @@ async function startServer() {
     }
     qt.status = 'converted';
     const invNum = nextUniquePrefixedCode(
-      db.invoices.filter((i) => i.businessId === qt.businessId).map((i) => i.invoiceNumber),
-      'INV-2026-',
-      db.invoices.length + 30
+      db.invoices.map((i) => i.invoiceNumber),
+      buildBusinessDocPrefix('INV', qt.businessId, db.businesses),
+      db.invoices.filter((i) => i.businessId === qt.businessId).length + 1
     );
     const subtotal = qt.subtotal ?? qt.total;
     const discountTotal = qt.discountTotal ?? 0;
@@ -11213,6 +11214,7 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.invoices.unshift(inv);
+    syncWaterFinishedGoodsForInvoice(db, inv, 'deduct', req.authUser!.fullName);
     const cust = db.customers.find((c) => c.id === qt.customerId);
     if (cust) cust.balance = Math.round((cust.balance + inv.total) * 100) / 100;
     const revAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '4000');
@@ -11399,9 +11401,9 @@ async function startServer() {
       ? db.branches.find((b) => b.id === req.body.branchId && b.businessId === req.body.businessId)
       : undefined;
     const invNum = nextUniquePrefixedCode(
-      db.invoices.filter((i) => i.businessId === req.body.businessId).map((i) => i.invoiceNumber),
-      'INV-2026-',
-      db.invoices.length + 30
+      db.invoices.map((i) => i.invoiceNumber),
+      buildBusinessDocPrefix('INV', req.body.businessId, db.businesses),
+      db.invoices.filter((i) => i.businessId === req.body.businessId).length + 1
     );
     const issueDate = req.body.issueDate || new Date().toISOString().slice(0, 10);
     const defaultDue = new Date(new Date(issueDate).getTime() + 5 * 86400000).toISOString().slice(0, 10);
@@ -12407,9 +12409,9 @@ async function startServer() {
       db.customers.unshift(cust);
     }
     const invNum = nextUniquePrefixedCode(
-      db.invoices.filter((i) => i.businessId === ir.businessId).map((i) => i.invoiceNumber),
-      'INV-2026-',
-      db.invoices.length + 30
+      db.invoices.map((i) => i.invoiceNumber),
+      buildBusinessDocPrefix('INV', ir.businessId, db.businesses),
+      db.invoices.filter((i) => i.businessId === ir.businessId).length + 1
     );
     const inv = {
       id: `inv-${Date.now()}`,
