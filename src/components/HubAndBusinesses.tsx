@@ -25,6 +25,7 @@ import {
   ShieldCheck,
   Shirt,
   Smartphone,
+  Snowflake,
   Sparkles,
   Star,
   Trash2,
@@ -34,12 +35,15 @@ import {
   UserCheck,
   Users,
   Wallet,
+  Warehouse,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { INDUSTRY_LABELS, formatDateTime, formatMoney, safeExternalUrl } from '../lib/format';
 import { LAUNDRY_OPERATING_COST_PRESET } from '../lib/laundryConfig';
+import { COLD_STORE_OPERATING_COST_PRESET } from '../lib/coldStoreConfig';
+import { WAREHOUSE_OPERATING_COST_PRESET } from '../lib/warehouseConfig';
 import type {
   Business,
   BusinessPaymentSettings,
@@ -1435,6 +1439,10 @@ export function BusinessDetailPage({
       ? Printer
       : biz.industry === 'laundry'
       ? Shirt
+      : biz.industry === 'cold_store'
+      ? Snowflake
+      : biz.industry === 'construction_warehouse'
+      ? Warehouse
       : biz.industry === 'mobile_money_services'
       ? Smartphone
       : Building2;
@@ -1560,6 +1568,42 @@ export function BusinessDetailPage({
                 >
                   Order Board
                 </button>
+              )}
+              {biz.industry === 'cold_store' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/cold-store/dispatch')}
+                    className="min-h-[38px] rounded-md border border-border bg-card px-3.5 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Dispatch Board
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/cold-store/rooms')}
+                    className="min-h-[38px] rounded-md border border-border bg-card px-3.5 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Cold Rooms
+                  </button>
+                </>
+              )}
+              {biz.industry === 'construction_warehouse' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/warehouse/dispatch')}
+                    className="min-h-[38px] rounded-md border border-border bg-card px-3.5 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Gate Pass Board
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/warehouse/yard')}
+                    className="min-h-[38px] rounded-md border border-border bg-card px-3.5 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Yard Stock
+                  </button>
+                </>
               )}
               {biz.industry === 'printing_press' && (
                 <button
@@ -2227,11 +2271,21 @@ function ProductionCostTab({ business, readOnly }: { business: Business; readOnl
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
         <div>
           <h2 className="text-lg font-semibold">
-            {business.industry === 'laundry' ? 'Laundry operating cost breakdown' : 'Production cost breakdown'}
+            {business.industry === 'laundry'
+              ? 'Laundry operating cost breakdown'
+              : business.industry === 'cold_store'
+              ? 'Cold Store operating cost breakdown'
+              : business.industry === 'construction_warehouse'
+              ? 'Warehouse operating cost breakdown'
+              : 'Production cost breakdown'}
           </h2>
           <p className="text-xs text-muted-foreground">
             {business.industry === 'laundry'
               ? 'Cost allocation across detergents, water, electricity, labour, hangers/packaging, machine upkeep, and delivery fuel.'
+              : business.industry === 'cold_store'
+              ? 'Cost allocation across stock purchases, ECG power, generator diesel, offloading wages, cooling maintenance, transport, and spoilage.'
+              : business.industry === 'construction_warehouse'
+              ? 'Cost allocation across bulk material purchases, haulage fuel, loader wages, yard rent, forklift upkeep, security, and breakage.'
               : 'Cost-of-sales allocation across materials, labour, utilities, equipment, and overheads (used in P&L reports).'}
           </p>
         </div>
@@ -2243,6 +2297,24 @@ function ProductionCostTab({ business, readOnly }: { business: Business; readOnl
               className="rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer"
             >
               Load Laundry Preset
+            </button>
+          )}
+          {business.industry === 'cold_store' && !readOnly && (
+            <button
+              type="button"
+              onClick={() => setSlices(COLD_STORE_OPERATING_COST_PRESET.map((s) => ({ ...s })))}
+              className="rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer"
+            >
+              Load Cold Store Preset
+            </button>
+          )}
+          {business.industry === 'construction_warehouse' && !readOnly && (
+            <button
+              type="button"
+              onClick={() => setSlices(WAREHOUSE_OPERATING_COST_PRESET.map((s) => ({ ...s })))}
+              className="rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer"
+            >
+              Load Warehouse Preset
             </button>
           )}
           <span className="text-xl font-bold text-primary tabular-nums">{totalPercent}% total cost</span>

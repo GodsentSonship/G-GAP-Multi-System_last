@@ -22,6 +22,8 @@ export type IndustryKey =
   | 'real_estate'
   | 'restaurant'
   | 'construction'
+  | 'cold_store'
+  | 'construction_warehouse'
   | 'transport'
   | 'professional_services'
   | 'other';

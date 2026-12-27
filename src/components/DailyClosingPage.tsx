@@ -1484,6 +1484,7 @@ export function DailyClosingPage() {
               onRemoveEntry={(id) => setDaybookEntries((prev) => prev.filter((e) => e.id !== id))}
               onError={(msg) => toast(msg, 'error')}
               isLaundry={activeBusiness?.industry === 'laundry'}
+              industry={activeBusiness?.industry}
             />
           </section>
 

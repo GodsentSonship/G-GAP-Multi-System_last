@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { formatMoney } from '../lib/format';
 import { LAUNDRY_EXPENSE_CATEGORIES } from '../lib/laundryConfig';
+import { COLD_STORE_EXPENSE_CATEGORIES } from '../lib/coldStoreConfig';
+import { WAREHOUSE_EXPENSE_CATEGORIES } from '../lib/warehouseConfig';
 import type { DailyClosingChannel, DailyClosingEntry, MoneyAccount } from '../types/ggap';
 
 export const OFFICE_EXPENSE_CATEGORIES = [
@@ -183,6 +185,7 @@ interface DailyClosingDaybookProps {
   onRemoveEntry: (id: string) => void;
   onError: (msg: string) => void;
   isLaundry?: boolean;
+  industry?: string;
 }
 
 export function DailyClosingDaybook({
@@ -194,8 +197,17 @@ export function DailyClosingDaybook({
   onRemoveEntry,
   onError,
   isLaundry = false,
+  industry,
 }: DailyClosingDaybookProps) {
-  const expenseCategories = isLaundry ? LAUNDRY_EXPENSE_CATEGORIES : OFFICE_EXPENSE_CATEGORIES;
+  const isColdStore = industry === 'cold_store';
+  const isWarehouse = industry === 'construction_warehouse';
+  const expenseCategories = isLaundry
+    ? LAUNDRY_EXPENSE_CATEGORIES
+    : isColdStore
+    ? ([...COLD_STORE_EXPENSE_CATEGORIES] as string[])
+    : isWarehouse
+    ? ([...WAREHOUSE_EXPENSE_CATEGORIES] as string[])
+    : OFFICE_EXPENSE_CATEGORIES;
   const [mode, setMode] = useState<QuickEntryMode>(null);
 
   // Shared draft state for the single clean inline form
@@ -211,7 +223,7 @@ export function DailyClosingDaybook({
 
   React.useEffect(() => {
     setCategory((prev) => (expenseCategories.includes(prev) ? prev : expenseCategories[0]));
-  }, [isLaundry]);
+  }, [isLaundry, isColdStore, isWarehouse]);
 
   const accountNameById = new Map<string, string>();
   for (const a of [...bankAccounts, ...momoAccounts]) accountNameById.set(a.id, a.name);
@@ -723,6 +735,10 @@ export function DailyClosingDaybook({
                   mode === 'business_expense'
                     ? isLaundry
                       ? 'e.g. Detergent, hangers, water, fuel'
+                      : isColdStore
+                      ? 'e.g. ECG prepaid, diesel, offloading, ice'
+                      : isWarehouse
+                      ? 'e.g. Loader wages, truck diesel, weighbridge'
                       : 'e.g. Fuel, paper, lunch'
                     : mode === 'bank_deposit'
                       ? 'e.g. Deposit slip #123'

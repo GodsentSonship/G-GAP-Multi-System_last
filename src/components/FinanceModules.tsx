@@ -44,6 +44,8 @@ import {
 } from '../lib/format';
 import { downloadFinancialReportPdf, type ReportPdfRow } from '../lib/receiptPdf';
 import { LAUNDRY_EXPENSE_CATEGORIES, isLaundryBusiness } from '../lib/laundryConfig';
+import { COLD_STORE_EXPENSE_CATEGORIES, isColdStoreBusiness } from '../lib/coldStoreConfig';
+import { WAREHOUSE_EXPENSE_CATEGORIES, isWarehouseBusiness } from '../lib/warehouseConfig';
 import type {
   AccountAuditReport,
   PayrollRun,
@@ -79,7 +81,15 @@ export function ExpensesPage() {
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const isLaundry = isLaundryBusiness(activeBusiness);
-  const expenseCategories = isLaundry ? LAUNDRY_EXPENSE_CATEGORIES : EXPENSE_CATEGORIES;
+  const isColdStore = isColdStoreBusiness(activeBusiness);
+  const isWarehouse = isWarehouseBusiness(activeBusiness);
+  const expenseCategories = isLaundry
+    ? LAUNDRY_EXPENSE_CATEGORIES
+    : isColdStore
+    ? ([...COLD_STORE_EXPENSE_CATEGORIES] as string[])
+    : isWarehouse
+    ? ([...WAREHOUSE_EXPENSE_CATEGORIES] as string[])
+    : EXPENSE_CATEGORIES;
   const accounts = (workspace?.moneyAccounts || []).filter((a) => a.businessId === bizId);
   const allExpenses = useMemo(
     () =>
@@ -98,7 +108,7 @@ export function ExpensesPage() {
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({
     date: new Date().toISOString().slice(0, 10),
-    category: isLaundry ? LAUNDRY_EXPENSE_CATEGORIES[0] : 'Production Materials',
+    category: expenseCategories[0] || 'Production Materials',
     vendor: '',
     description: '',
     amount: '',
@@ -111,7 +121,7 @@ export function ExpensesPage() {
       ...prev,
       category: expenseCategories.includes(prev.category) ? prev.category : expenseCategories[0],
     }));
-  }, [bizId, isLaundry]);
+  }, [bizId, isLaundry, isColdStore, isWarehouse]);
 
   const thisMonthPrefix = new Date().toISOString().slice(0, 7);
   const totalAll = allExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
@@ -625,6 +635,8 @@ export function ChartOfAccountsPage() {
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const isLaundry = isLaundryBusiness(activeBusiness);
+  const isColdStore = isColdStoreBusiness(activeBusiness);
+  const isWarehouse = isWarehouseBusiness(activeBusiness);
   const accounts = useMemo(
     () =>
       (workspace?.ledgerAccounts || [])
@@ -788,6 +800,14 @@ export function ChartOfAccountsPage() {
                       ? 'Sales of wash & fold, wash & iron, dry cleaning, bedding, and express laundry services. Increasing income is a CREDIT.'
                       : isLaundry && type === 'expense'
                       ? 'Detergents, bleach, softeners, hangers, polybags, water, electricity, salaries, rent, fuel, and machine upkeep. Increasing an expense is a DEBIT.'
+                      : isColdStore && type === 'income'
+                      ? 'Wholesale and retail sales of frozen poultry, fish, beef, pork, fries, ice blocks, and cold-room storage fees. Increasing income is a CREDIT.'
+                      : isColdStore && type === 'expense'
+                      ? 'ECG prepaid power, generator diesel, compressor/gas repairs, offloading wages, van fuel, packaging, rent, and spoilage. Increasing an expense is a DEBIT.'
+                      : isWarehouse && type === 'income'
+                      ? 'Sales of cement, iron rods, timber, roofing sheets, tiles, pipes, blocks, and contractor BOQ supply contracts. Increasing income is a CREDIT.'
+                      : isWarehouse && type === 'expense'
+                      ? 'Loader/gang wages, truck diesel, weighbridge tolls, forklift upkeep, yard rent, security, breakage, and office waybills. Increasing an expense is a DEBIT.'
                       : meta.explanation}
                   </p>
                 </div>

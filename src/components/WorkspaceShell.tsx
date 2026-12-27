@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ClipboardCheck,
   CloudOff,
   Coins,
   Contact,
@@ -25,6 +26,7 @@ import {
   Globe,
   HandCoins,
   HardDrive,
+  HardHat,
   Landmark,
   LayoutGrid,
   LogOut,
@@ -46,13 +48,17 @@ import {
   Shirt,
   ShoppingCart,
   Smartphone,
+  Snowflake,
   Sun,
+  Thermometer,
   Truck,
   User,
   UserCheck,
   Users,
   Wallet,
+  Warehouse,
   Wifi,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -235,6 +241,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const isMomo = activeBusiness?.industry === 'mobile_money_services';
   const isPrinting = activeBusiness?.industry === 'printing_press';
   const isLaundry = activeBusiness?.industry === 'laundry';
+  const isColdStore = activeBusiness?.industry === 'cold_store';
+  const isWarehouse = activeBusiness?.industry === 'construction_warehouse';
 
   const isCeo = user?.role === 'ceo';
   const topItems: NavItem[] = [
@@ -298,24 +306,24 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           label: 'Sales',
           icon: ShoppingCart,
           items: [
-            { to: '/sales/customers', label: isLaundry ? 'Clients' : 'Customers', icon: Contact },
-            { to: '/sales/suppliers', label: isLaundry ? 'Laundry Suppliers' : 'Suppliers', icon: Truck },
-            { to: '/sales/items', label: isLaundry ? 'Services & Rates' : 'Products & Services', icon: Package },
-            { to: '/sales/sample-prices', label: isLaundry ? 'Send Rate Cards' : 'Send Sample Prices', icon: Send },
-            { to: '/sales/quotations', label: isLaundry ? 'Laundry Quotes' : 'Quotations', icon: FilePenLine },
-            { to: '/sales/invoices', label: isLaundry ? 'Order Tickets' : 'Invoices', icon: FileSpreadsheet },
+            { to: '/sales/customers', label: isLaundry ? 'Clients' : isColdStore ? 'Buyers' : isWarehouse ? 'Contractors' : 'Customers', icon: Contact },
+            { to: '/sales/suppliers', label: isLaundry ? 'Laundry Suppliers' : isColdStore ? 'Cold-Chain Suppliers' : isWarehouse ? 'Mills & Suppliers' : 'Suppliers', icon: Truck },
+            { to: '/sales/items', label: isLaundry ? 'Services & Rates' : isColdStore ? 'Frozen Goods & Prices' : isWarehouse ? 'Materials Catalog' : 'Products & Services', icon: Package },
+            { to: '/sales/sample-prices', label: isLaundry ? 'Send Rate Cards' : isColdStore ? 'Send Price Sheet' : isWarehouse ? 'Send Material Rates' : 'Send Sample Prices', icon: Send },
+            { to: '/sales/quotations', label: isLaundry ? 'Laundry Quotes' : isColdStore ? 'Bulk Quotes' : isWarehouse ? 'BOQ Quotations' : 'Quotations', icon: FilePenLine },
+            { to: '/sales/invoices', label: isLaundry ? 'Order Tickets' : isColdStore ? 'Order Invoices' : isWarehouse ? 'Dispatch Invoices' : 'Invoices', icon: FileSpreadsheet },
             { to: '/sales/payments', label: 'Payments', icon: Receipt },
-            { to: '/sales/debtors', label: isLaundry ? 'Debtors & Recovery' : 'Debtors', icon: HandCoins },
-            { to: '/sales/statements', label: isLaundry ? 'Client Statements' : 'Statements', icon: NotebookPen },
+            { to: '/sales/debtors', label: isLaundry ? 'Debtors & Recovery' : isColdStore ? 'Credit Buyers' : isWarehouse ? 'Credit Recovery' : 'Debtors', icon: HandCoins },
+            { to: '/sales/statements', label: isLaundry ? 'Client Statements' : isColdStore ? 'Buyer Statements' : isWarehouse ? 'Project Statements' : 'Statements', icon: NotebookPen },
             { to: '/sales/messages', label: 'Message Center', icon: MessageSquare },
           ],
         },
         {
-          label: isLaundry ? 'Supplies & Stock' : 'Inventory',
+          label: isLaundry ? 'Supplies & Stock' : isColdStore ? 'Cold Stock' : isWarehouse ? 'Yard & Stock' : 'Inventory',
           icon: Boxes,
           items: [
-            { to: '/inventory/stock', label: isLaundry ? 'Consumables Stock' : 'Stock Levels', icon: Boxes },
-            { to: '/inventory/purchases', label: isLaundry ? 'Supply Orders' : 'Purchase Orders', icon: ShoppingCart },
+            { to: '/inventory/stock', label: isLaundry ? 'Consumables Stock' : isColdStore ? 'Frozen Cartons Stock' : isWarehouse ? 'Yard & Bin Locator' : 'Stock Levels', icon: Boxes },
+            { to: '/inventory/purchases', label: isLaundry ? 'Supply Orders' : isColdStore ? 'Shipments & Restock' : isWarehouse ? 'Mill / Quarry POs' : 'Purchase Orders', icon: ShoppingCart },
           ],
         },
         ...(isLaundry
@@ -330,6 +338,37 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                   { to: '/laundry/contracts', label: 'Corporate & Hotel', icon: Building2 },
                   { to: '/laundry/claims', label: 'Claims & Re-Wash', icon: ShieldAlert },
                   { to: '/laundry/cashout', label: 'Cashout & Petty Cash', icon: Banknote },
+                ],
+              },
+            ]
+          : []),
+        ...(isColdStore
+          ? [
+              {
+                label: 'Cold Store Operations',
+                icon: Snowflake,
+                items: [
+                  { to: '/cold-store/dispatch', label: 'Order & Dispatch Board', icon: Snowflake },
+                  { to: '/cold-store/rooms', label: 'Cold Rooms & Temp Log', icon: Thermometer },
+                  { to: '/cold-store/wholesale', label: 'Wholesale Buyers', icon: Building2 },
+                  { to: '/cold-store/claims', label: 'Spoilage & Claims', icon: ShieldAlert },
+                  { to: '/cold-store/cashout', label: 'Cashout & Petty Cash', icon: Banknote },
+                ],
+              },
+            ]
+          : []),
+        ...(isWarehouse
+          ? [
+              {
+                label: 'Warehouse Operations',
+                icon: Warehouse,
+                items: [
+                  { to: '/warehouse/dispatch', label: 'Dispatch & Gate Pass', icon: ClipboardCheck },
+                  { to: '/warehouse/yard', label: 'Yard & Bin Stock', icon: Warehouse },
+                  { to: '/warehouse/contractors', label: 'Contractors & Projects', icon: HardHat },
+                  { to: '/warehouse/equipment', label: 'Trucks & Equipment', icon: Wrench },
+                  { to: '/warehouse/claims', label: 'Returns & Breakage', icon: ShieldAlert },
+                  { to: '/warehouse/cashout', label: 'Cashout & Petty Cash', icon: Banknote },
                 ],
               },
             ]

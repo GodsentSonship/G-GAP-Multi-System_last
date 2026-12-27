@@ -12,6 +12,8 @@ export const INDUSTRY_LABELS: Record<IndustryKey, string> = {
   real_estate: 'Real Estate',
   restaurant: 'Restaurant',
   construction: 'Construction',
+  cold_store: 'Cold Store',
+  construction_warehouse: 'Building Construction Warehouse',
   transport: 'Transport',
   professional_services: 'Professional Services',
   other: 'Other',

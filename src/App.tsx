@@ -150,6 +150,24 @@ import {
   LaundryDeliveriesPage,
   LaundryReadyRackPage,
 } from './components/LaundryExtraPages';
+import { isColdStoreBusiness } from './lib/coldStoreConfig';
+import { isWarehouseBusiness } from './lib/warehouseConfig';
+import {
+  ColdStoreAccountsPage,
+  ColdStoreBoardPage,
+  ColdStoreCashoutPage,
+  ColdStoreClaimsPage,
+  ColdStoreRoomsPage,
+  ColdStoreStockPage,
+} from './components/ColdStorePages';
+import {
+  WarehouseCashoutPage,
+  WarehouseClaimsPage,
+  WarehouseContractorsPage,
+  WarehouseDispatchPage,
+  WarehouseFleetPage,
+  WarehouseStockPage,
+} from './components/WarehousePages';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authLoading, workspaceLoading, workspace, activeBusiness, path, navigate } = useApp();
@@ -239,6 +257,8 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 function AppRouter() {
   const { path, activeBusiness } = useApp();
   const isLaundry = isLaundryBusiness(activeBusiness);
+  const isColdStore = isColdStoreBusiness(activeBusiness);
+  const isWarehouse = isWarehouseBusiness(activeBusiness);
 
   // Public Corporate Website & Customer Self-Service Routes
   if (path === '/') return <HomePage />;
@@ -390,8 +410,24 @@ function AppRouter() {
     if (path === '/laundry/deliveries') return <LaundryDeliveriesPage />;
     if (path === '/laundry/contracts') return <LaundryContractsPage />;
     if (path === '/laundry/claims') return <LaundryClaimsPage />;
+    if (path === '/cold-store/dispatch') return <ColdStoreBoardPage />;
+    if (path === '/cold-store/rooms') return <ColdStoreRoomsPage />;
+    if (path === '/cold-store/wholesale') return <ColdStoreAccountsPage />;
+    if (path === '/cold-store/claims') return <ColdStoreClaimsPage />;
+    if (path === '/cold-store/cashout') return <ColdStoreCashoutPage />;
+    if (path === '/warehouse/dispatch') return <WarehouseDispatchPage />;
+    if (path === '/warehouse/yard') return <WarehouseStockPage />;
+    if (path === '/warehouse/contractors') return <WarehouseContractorsPage />;
+    if (path === '/warehouse/equipment') return <WarehouseFleetPage />;
+    if (path === '/warehouse/claims') return <WarehouseClaimsPage />;
+    if (path === '/warehouse/cashout') return <WarehouseCashoutPage />;
     if (path === '/industry/print-jobs') return <PrintJobsPage />;
-    if (path === '/inventory/stock') return isLaundry ? <LaundryStockPage /> : <StockLevelsPage />;
+    if (path === '/inventory/stock') {
+      if (isLaundry) return <LaundryStockPage />;
+      if (isColdStore) return <ColdStoreStockPage />;
+      if (isWarehouse) return <WarehouseStockPage />;
+      return <StockLevelsPage />;
+    }
     if (path === '/inventory/purchases' || path === '/inventory/purchases/new') {
       return isLaundry ? <LaundryPurchaseOrdersPage /> : <PurchaseOrdersPage />;
     }

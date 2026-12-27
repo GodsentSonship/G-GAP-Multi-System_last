@@ -440,6 +440,22 @@ export function getRequiredPermissionForPath(rawPath: string): RequiredAccess {
     return 'operations';
   }
 
+  // Cold Store Cashout (finance) & Operations
+  if (path === '/cold-store/cashout' || path.startsWith('/cold-store/cashout/')) {
+    return 'finance';
+  }
+  if (path.startsWith('/cold-store/')) {
+    return 'operations';
+  }
+
+  // Construction Warehouse Cashout (finance) & Operations
+  if (path === '/warehouse/cashout' || path.startsWith('/warehouse/cashout/')) {
+    return 'finance';
+  }
+  if (path.startsWith('/warehouse/')) {
+    return 'operations';
+  }
+
   // Operations / Print Jobs
   if (path.startsWith('/industry/')) {
     return 'operations';
