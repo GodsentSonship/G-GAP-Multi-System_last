@@ -1820,6 +1820,72 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ businessId, ...body }),
     }),
+  createWaterBatch: (body: Record<string, unknown>) =>
+    request<WaterProductionBatch>('/api/workspace/water/batches', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateWaterBatch: (id: string, body: Record<string, unknown>) =>
+    request<WaterProductionBatch>(`/api/workspace/water/batches/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  createWaterMaterialTx: (body: Record<string, unknown>) =>
+    request<{ transaction: WaterInventoryTransaction; stockItem: StockItem }>(
+      '/api/workspace/water/materials/transactions',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  adjustWaterFinishedGoods: (body: Record<string, unknown>) =>
+    request<{ balance: WaterFinishedGoodsBalance; transaction: WaterInventoryTransaction }>(
+      '/api/workspace/water/finished-goods/adjust',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  createWaterQualityRecord: (body: Record<string, unknown>) =>
+    request<{ record: WaterQualityRecord; limitWarnings: string[] }>('/api/workspace/water/quality', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateWaterQualityRecord: (id: string, body: Record<string, unknown>) =>
+    request<WaterQualityRecord>(`/api/workspace/water/quality/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  createWaterDistributor: (body: Record<string, unknown>) =>
+    request<WaterDistributor>('/api/workspace/water/distributors', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateWaterDistributor: (id: string, body: Record<string, unknown>) =>
+    request<WaterDistributor>(`/api/workspace/water/distributors/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  createWaterDelivery: (body: Record<string, unknown>) =>
+    request<WaterDeliveryOrder>('/api/workspace/water/deliveries', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateWaterDelivery: (id: string, body: Record<string, unknown>) =>
+    request<WaterDeliveryOrder>(`/api/workspace/water/deliveries/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  createWaterReturn: (body: Record<string, unknown>) =>
+    request<WaterReturnRecord>('/api/workspace/water/returns', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateWaterReturn: (id: string, body: Record<string, unknown>) =>
+    request<WaterReturnRecord>(`/api/workspace/water/returns/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   downloadBackup: () =>
     request<{ exportedAt: string; version: number; state: Record<string, unknown> }>('/api/workspace/backup'),
   restoreBackup: (payload: Record<string, unknown>, password?: string) =>

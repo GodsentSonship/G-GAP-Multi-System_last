@@ -78,15 +78,20 @@ import type {
   StockCountItemLine,
   UserAccount,
   UserRoleCode,
+  WaterBatchStatus,
   WaterDeliveryOrder,
+  WaterDeliveryStatus,
   WaterDistributor,
   WaterFinishedGoodsBalance,
   WaterInventoryTransaction,
+  WaterInventoryTxType,
   WaterMaintenanceLog,
   WaterProductConfig,
   WaterProductionBatch,
+  WaterProductionConsumptionLine,
   WaterQualityRecord,
   WaterReturnRecord,
+  WaterReturnStatus,
   WaterSettings,
   WebsiteContentConfig,
   WorkspaceAnnouncementItem,
@@ -21044,6 +21049,1389 @@ async function startServer() {
     saveDb(db);
     broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterSettings' });
     res.json(settings);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Sachet Water Phase 2: Production, Raw Materials Ledger, Finished Goods & QC
+  // ---------------------------------------------------------------------------
+  function canApproveWaterBatch(role?: UserRoleCode | string): boolean {
+    return role === 'ceo' || role === 'business_manager' || role === 'supervisor';
+  }
+
+  function nextWaterBatchNumber(db: DatabaseState, businessId: string, productionDate: string): string {
+    const ymd = String(productionDate || new Date().toISOString().slice(0, 10)).slice(0, 10).replace(/-/g, '');
+    const prefix = `SWB-${ymd}-`;
+    const existing = db.waterProductionBatches!.filter(
+      (b) => b.businessId === businessId && b.batchNumber.startsWith(prefix)
+    );
+    let maxSeq = 0;
+    for (const b of existing) {
+      const n = Number(b.batchNumber.slice(prefix.length));
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+    return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
+  }
+
+  function recalcWaterFinishedBalance(fg: WaterFinishedGoodsBalance): number {
+    fg.closingBags =
+      Number(fg.openingBags || 0) +
+      Number(fg.approvedProductionBags || 0) +
+      Number(fg.saleableReturnsBags || 0) -
+      Number(fg.bagsSold || 0) -
+      Number(fg.damagedBags || 0) +
+      Number(fg.adjustmentBags || 0);
+    return fg.closingBags;
+  }
+
+  function getOrCreateFinishedGoodsRow(
+    db: DatabaseState,
+    businessId: string,
+    product: WaterProductConfig
+  ): WaterFinishedGoodsBalance {
+    let fg = db.waterFinishedGoods!.find(
+      (f) => f.businessId === businessId && f.productId === product.id
+    );
+    if (!fg) {
+      fg = {
+        id: `wfg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        businessId,
+        productId: product.id,
+        productName: product.name,
+        sachetSizeMl: product.sachetSizeMl,
+        sachetsPerBag: product.sachetsPerBag,
+        openingBags: 0,
+        approvedProductionBags: 0,
+        saleableReturnsBags: 0,
+        bagsSold: 0,
+        bagsDispatched: 0,
+        damagedBags: 0,
+        adjustmentBags: 0,
+        closingBags: 0,
+        avgUnitCost: Number(product.avgUnitCost || 0),
+        updatedAt: new Date().toISOString(),
+      };
+      db.waterFinishedGoods!.push(fg);
+    }
+    return fg;
+  }
+
+  function recomputeWaterBatchMetrics(batch: WaterProductionBatch) {
+    const spb = Math.max(1, Number(batch.sachetsPerBag || 30));
+    batch.plannedSachets = Math.max(0, Math.round(Number(batch.plannedBags || 0) * spb));
+    batch.actualSachets = Math.max(0, Math.round(Number(batch.actualBags || 0) * spb));
+    batch.approvedBags = Math.max(0, Number(batch.actualBags || 0) - Number(batch.damagedBags || 0));
+    batch.approvedSachets = Math.max(0, Math.round(batch.approvedBags * spb));
+    const linesCost = (batch.consumptionLines || []).reduce(
+      (s, l) => s + Number(l.totalCost || 0),
+      0
+    );
+    batch.materialsCost = Math.round(linesCost * 100) / 100;
+    const total =
+      batch.materialsCost +
+      Number(batch.directLabourCost || 0) +
+      Number(batch.electricityCost || 0) +
+      Number(batch.fuelCost || 0) +
+      Number(batch.maintenanceCost || 0) +
+      Number(batch.otherOverheadCost || 0);
+    batch.totalBatchCost = Math.round(total * 100) / 100;
+    const denom = batch.approvedBags > 0 ? batch.approvedBags : Number(batch.actualBags || 0);
+    batch.costPerBag = denom > 0 ? Math.round((batch.totalBatchCost / denom) * 10000) / 10000 : 0;
+    batch.costPerSachet = spb > 0 ? Math.round((batch.costPerBag / spb) * 10000) / 10000 : 0;
+  }
+
+  function normalizeConsumptionLines(
+    db: DatabaseState,
+    businessId: string,
+    rawLines: unknown
+  ): WaterProductionConsumptionLine[] {
+    if (!Array.isArray(rawLines)) return [];
+    const lines: WaterProductionConsumptionLine[] = [];
+    for (const r of rawLines) {
+      const obj = (r || {}) as Record<string, unknown>;
+      const stockItemId = String(obj.stockItemId || '').trim();
+      if (!stockItemId) continue;
+      const item = (db.stockItems || []).find(
+        (i) => i.id === stockItemId && i.businessId === businessId
+      );
+      if (!item) continue;
+      const plannedQty =
+        obj.plannedQty !== undefined && obj.plannedQty !== '' && obj.plannedQty !== null
+          ? Math.max(0, Number(obj.plannedQty))
+          : undefined;
+      const actualQty = Math.max(0, Number(obj.actualQty ?? plannedQty ?? 0));
+      const unitCost =
+        obj.unitCost !== undefined && obj.unitCost !== '' && Number(obj.unitCost) >= 0
+          ? Number(obj.unitCost)
+          : Number(item.unitCost || 0);
+      lines.push({
+        stockItemId: item.id,
+        itemName: item.name,
+        unit: item.unit || 'units',
+        ...(plannedQty !== undefined ? { plannedQty } : {}),
+        actualQty,
+        unitCost: Math.round(unitCost * 100) / 100,
+        totalCost: Math.round(actualQty * unitCost * 100) / 100,
+      });
+    }
+    return lines;
+  }
+
+  function evaluateWaterQcWarnings(
+    db: DatabaseState,
+    businessId: string,
+    record: { phReading?: number; turbidityNtu?: number; tdsMgL?: number }
+  ): string[] {
+    const settings = db.waterSettings!.find((s) => s.businessId === businessId);
+    const limits = settings?.qcLimits;
+    if (!limits) return [];
+    const warnings: string[] = [];
+    if (record.phReading !== undefined) {
+      if (limits.phMin !== undefined && record.phReading < limits.phMin) {
+        warnings.push(`pH ${record.phReading} is below configured minimum (${limits.phMin}).`);
+      }
+      if (limits.phMax !== undefined && record.phReading > limits.phMax) {
+        warnings.push(`pH ${record.phReading} exceeds configured maximum (${limits.phMax}).`);
+      }
+    }
+    if (
+      record.turbidityNtu !== undefined &&
+      limits.turbidityMaxNtu !== undefined &&
+      record.turbidityNtu > limits.turbidityMaxNtu
+    ) {
+      warnings.push(`Turbidity ${record.turbidityNtu} NTU exceeds max (${limits.turbidityMaxNtu} NTU).`);
+    }
+    if (
+      record.tdsMgL !== undefined &&
+      limits.tdsMaxMgL !== undefined &&
+      record.tdsMgL > limits.tdsMaxMgL
+    ) {
+      warnings.push(`TDS ${record.tdsMgL} mg/L exceeds max (${limits.tdsMaxMgL} mg/L).`);
+    }
+    return warnings;
+  }
+
+  app.get('/api/workspace/water/batches', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+    const statusFilter = String(req.query.status || '').trim();
+    const list = db.waterProductionBatches!
+      .filter((b) => b.businessId === businessId && (!statusFilter || b.status === statusFilter))
+      .sort((a, b) => (b.productionDate || b.createdAt).localeCompare(a.productionDate || a.createdAt));
+    res.json(list);
+  });
+
+  app.post('/api/workspace/water/batches', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+
+    const productId = String(b.productId || '').trim();
+    const product = db.waterProducts!.find((p) => p.businessId === businessId && p.id === productId);
+    const settings = db.waterSettings!.find((s) => s.businessId === businessId) || buildDefaultWaterSettings(businessId);
+
+    const productionDate = String(b.productionDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const plannedBags = Math.max(0, Math.round(Number(b.plannedBags || 0)));
+    if (plannedBags <= 0) {
+      res.status(400).json({ error: 'Planned bags must be greater than zero.' });
+      return;
+    }
+
+    const sachetSizeMl = Math.max(
+      1,
+      Math.round(Number(b.sachetSizeMl || product?.sachetSizeMl || settings.defaultSachetSizeMl || 500))
+    );
+    const sachetsPerBag = Math.max(
+      1,
+      Math.round(Number(b.sachetsPerBag || product?.sachetsPerBag || settings.defaultSachetsPerBag || 30))
+    );
+    const productName = String(b.productName || product?.name || settings.defaultProductName).trim();
+
+    const now = new Date().toISOString();
+    const batch: WaterProductionBatch = {
+      id: `wb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId,
+      batchNumber: nextWaterBatchNumber(db, businessId, productionDate),
+      productionDate,
+      productId: product?.id || '',
+      productName,
+      sachetSizeMl,
+      sachetsPerBag,
+      plannedBags,
+      plannedSachets: plannedBags * sachetsPerBag,
+      actualBags: 0,
+      actualSachets: 0,
+      damagedBags: 0,
+      rejectedSachets: 0,
+      approvedBags: 0,
+      approvedSachets: 0,
+      machineId: b.machineId ? String(b.machineId).trim() : undefined,
+      machineName: b.machineName ? String(b.machineName).trim() : undefined,
+      operatorName: b.operatorName ? String(b.operatorName).trim() : undefined,
+      supervisorName: b.supervisorName ? String(b.supervisorName).trim() : undefined,
+      shift: String(b.shift || settings.shifts[0] || 'Morning Shift').trim(),
+      expectedDurationMins:
+        b.expectedDurationMins !== undefined && b.expectedDurationMins !== ''
+          ? Math.max(0, Math.round(Number(b.expectedDurationMins)))
+          : undefined,
+      downtimeMins: 0,
+      filmBatchCode: b.filmBatchCode ? String(b.filmBatchCode).trim() : undefined,
+      consumptionLines: normalizeConsumptionLines(db, businessId, b.consumptionLines),
+      consumptionDeducted: false,
+      transferredToFinishedGoods: false,
+      totalBatchCost: 0,
+      costPerBag: 0,
+      costPerSachet: 0,
+      status: 'planned',
+      notes: b.notes ? String(b.notes).trim() : undefined,
+      createdBy: req.authUser!.fullName,
+      createdAt: now,
+    };
+    recomputeWaterBatchMetrics(batch);
+    db.waterProductionBatches!.unshift(batch);
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'planned water batch',
+      batch.batchNumber,
+      `${batch.productName} · Planned ${batch.plannedBags} bags (${batch.plannedSachets} sachets)`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterProductionBatches' });
+    res.status(201).json(batch);
+  });
+
+  app.patch('/api/workspace/water/batches/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    ensureWaterArrays(db);
+    const batch = db.waterProductionBatches!.find((x) => x.id === req.params.id);
+    if (!batch) {
+      res.status(404).json({ error: 'Production batch not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, batch.businessId, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+
+    const VALID_STATUSES: WaterBatchStatus[] = [
+      'planned',
+      'in_progress',
+      'paused',
+      'completed',
+      'quality_inspection',
+      'approved',
+      'rejected',
+    ];
+    const nextStatus: WaterBatchStatus =
+      typeof b.status === 'string' && VALID_STATUSES.includes(b.status as WaterBatchStatus)
+        ? (b.status as WaterBatchStatus)
+        : batch.status;
+
+    if (
+      (batch.status === 'approved' || batch.status === 'rejected') &&
+      nextStatus !== batch.status
+    ) {
+      res.status(409).json({
+        error: `Batch ${batch.batchNumber} is already ${batch.status} and cannot change status.`,
+      });
+      return;
+    }
+
+    if (
+      (nextStatus === 'approved' || nextStatus === 'rejected') &&
+      nextStatus !== batch.status &&
+      !canApproveWaterBatch(req.authUser!.role)
+    ) {
+      res.status(403).json({
+        error: 'Only the CEO, Business Manager, or Supervisor can approve or reject production batches.',
+      });
+      return;
+    }
+
+    const isLocked = batch.status === 'approved' || batch.status === 'rejected';
+    if (!isLocked) {
+      if (b.productionDate !== undefined) batch.productionDate = String(b.productionDate).slice(0, 10);
+      if (b.plannedBags !== undefined) batch.plannedBags = Math.max(0, Math.round(Number(b.plannedBags)));
+      if (b.actualBags !== undefined) batch.actualBags = Math.max(0, Math.round(Number(b.actualBags)));
+      if (b.damagedBags !== undefined) {
+        batch.damagedBags = Math.max(0, Math.min(batch.actualBags, Math.round(Number(b.damagedBags))));
+      }
+      if (b.rejectedSachets !== undefined) {
+        batch.rejectedSachets = Math.max(0, Math.round(Number(b.rejectedSachets)));
+      }
+      if (b.machineId !== undefined) batch.machineId = String(b.machineId || '').trim() || undefined;
+      if (b.machineName !== undefined) batch.machineName = String(b.machineName || '').trim() || undefined;
+      if (b.operatorName !== undefined) batch.operatorName = String(b.operatorName || '').trim() || undefined;
+      if (b.supervisorName !== undefined) batch.supervisorName = String(b.supervisorName || '').trim() || undefined;
+      if (b.shift !== undefined && String(b.shift).trim()) batch.shift = String(b.shift).trim();
+      if (b.startTime !== undefined) batch.startTime = String(b.startTime || '').trim() || undefined;
+      if (b.endTime !== undefined) batch.endTime = String(b.endTime || '').trim() || undefined;
+      if (b.downtimeMins !== undefined) batch.downtimeMins = Math.max(0, Math.round(Number(b.downtimeMins)));
+      if (b.downtimeReason !== undefined) batch.downtimeReason = String(b.downtimeReason || '').trim() || undefined;
+      if (b.filmBatchCode !== undefined) batch.filmBatchCode = String(b.filmBatchCode || '').trim() || undefined;
+      if (b.filmConsumed !== undefined) {
+        batch.filmConsumed = b.filmConsumed === '' || b.filmConsumed === null ? undefined : Math.max(0, Number(b.filmConsumed));
+      }
+      if (b.waterConsumedLitres !== undefined) {
+        batch.waterConsumedLitres =
+          b.waterConsumedLitres === '' || b.waterConsumedLitres === null ? undefined : Math.max(0, Number(b.waterConsumedLitres));
+      }
+      if (b.electricityKwh !== undefined) {
+        batch.electricityKwh =
+          b.electricityKwh === '' || b.electricityKwh === null ? undefined : Math.max(0, Number(b.electricityKwh));
+      }
+      if (b.directLabourCost !== undefined) batch.directLabourCost = Math.max(0, Number(b.directLabourCost || 0));
+      if (b.electricityCost !== undefined) batch.electricityCost = Math.max(0, Number(b.electricityCost || 0));
+      if (b.fuelCost !== undefined) batch.fuelCost = Math.max(0, Number(b.fuelCost || 0));
+      if (b.maintenanceCost !== undefined) batch.maintenanceCost = Math.max(0, Number(b.maintenanceCost || 0));
+      if (b.otherOverheadCost !== undefined) batch.otherOverheadCost = Math.max(0, Number(b.otherOverheadCost || 0));
+      if (b.notes !== undefined) batch.notes = String(b.notes || '').trim() || undefined;
+      if (b.operatorComments !== undefined) batch.operatorComments = String(b.operatorComments || '').trim() || undefined;
+      if (b.consumptionLines !== undefined && !batch.consumptionDeducted) {
+        batch.consumptionLines = normalizeConsumptionLines(db, batch.businessId, b.consumptionLines);
+      }
+      recomputeWaterBatchMetrics(batch);
+    }
+
+    const shouldDeductConsumption =
+      !batch.consumptionDeducted &&
+      (nextStatus === 'completed' || nextStatus === 'quality_inspection' || nextStatus === 'approved') &&
+      Array.isArray(batch.consumptionLines) &&
+      batch.consumptionLines.length > 0;
+
+    if (shouldDeductConsumption) {
+      // Atomic pre-check: prevent negative stock across all lines
+      const shortages: string[] = [];
+      for (const line of batch.consumptionLines!) {
+        const qty = line.actualQty > 0 ? line.actualQty : Number(line.plannedQty || 0);
+        if (qty <= 0) continue;
+        const item = (db.stockItems || []).find(
+          (i) => i.id === line.stockItemId && i.businessId === batch.businessId
+        );
+        if (!item) {
+          shortages.push(`${line.itemName} (stock item not found)`);
+        } else if (Number(item.quantityOnHand || 0) < qty) {
+          shortages.push(`${item.name} (on hand: ${item.quantityOnHand}, needed: ${qty})`);
+        }
+      }
+      if (shortages.length > 0) {
+        res.status(409).json({
+          error: `Insufficient raw material stock to complete batch: ${shortages.join('; ')}.`,
+        });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      for (const line of batch.consumptionLines!) {
+        const qty = line.actualQty > 0 ? line.actualQty : Number(line.plannedQty || 0);
+        if (qty <= 0) continue;
+        const item = (db.stockItems || []).find(
+          (i) => i.id === line.stockItemId && i.businessId === batch.businessId
+        );
+        if (!item) continue;
+        item.quantityOnHand = Math.round((Number(item.quantityOnHand || 0) - qty) * 1000) / 1000;
+        db.waterInventoryTransactions!.unshift({
+          id: `wit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          businessId: batch.businessId,
+          itemKind: 'raw_material',
+          itemId: item.id,
+          itemName: item.name,
+          txType: 'production_consumption',
+          quantityDelta: -qty,
+          balanceAfter: item.quantityOnHand,
+          unitCost: line.unitCost,
+          totalValue: Math.round(qty * line.unitCost * 100) / 100,
+          referenceType: 'water_batch',
+          referenceId: batch.id,
+          referenceLabel: batch.batchNumber,
+          reason: `Auto-consumed by production batch ${batch.batchNumber}`,
+          recordedBy: req.authUser!.fullName,
+          recordedAt: now,
+        });
+      }
+      batch.consumptionDeducted = true;
+    }
+
+    if (nextStatus === 'approved' && !batch.transferredToFinishedGoods) {
+      if (batch.actualBags <= 0) {
+        res.status(400).json({ error: 'Record actual bags produced before approving this batch.' });
+        return;
+      }
+      const product = db.waterProducts!.find(
+        (p) => p.businessId === batch.businessId && p.id === batch.productId
+      );
+      if (!product) {
+        res.status(400).json({
+          error: 'Link this batch to a configured Water Product before approving into finished goods.',
+        });
+        return;
+      }
+      const now = new Date().toISOString();
+      const fg = getOrCreateFinishedGoodsRow(db, batch.businessId, product);
+      const prevStock = Math.max(0, Number(fg.closingBags || 0));
+      const prevCost = Number(fg.avgUnitCost || 0);
+      const approved = Math.max(0, Number(batch.approvedBags || 0));
+      fg.approvedProductionBags = Number(fg.approvedProductionBags || 0) + approved;
+      recalcWaterFinishedBalance(fg);
+      if (approved > 0 && batch.totalBatchCost > 0) {
+        const nextAvg = (prevStock * prevCost + batch.totalBatchCost) / (prevStock + approved);
+        fg.avgUnitCost = Math.round(nextAvg * 10000) / 10000;
+        product.avgUnitCost = fg.avgUnitCost;
+      }
+      fg.updatedAt = now;
+
+      db.waterInventoryTransactions!.unshift({
+        id: `wit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        businessId: batch.businessId,
+        itemKind: 'finished_goods',
+        itemId: product.id,
+        itemName: product.name,
+        txType: 'production_approved',
+        quantityDelta: approved,
+        balanceAfter: fg.closingBags,
+        unitCost: batch.costPerBag,
+        totalValue: batch.totalBatchCost,
+        referenceType: 'water_batch',
+        referenceId: batch.id,
+        referenceLabel: batch.batchNumber,
+        reason: `Approved batch (${approved} saleable bags; ${batch.damagedBags} damaged excluded)`,
+        recordedBy: req.authUser!.fullName,
+        recordedAt: now,
+      });
+      batch.transferredToFinishedGoods = true;
+      batch.approvedBy = req.authUser!.fullName;
+      batch.approvedAt = now;
+    }
+
+    batch.status = nextStatus;
+    batch.updatedAt = new Date().toISOString();
+    appendAudit(
+      db,
+      req.authUser!,
+      nextStatus === 'approved'
+        ? 'approved water batch'
+        : nextStatus === 'rejected'
+          ? 'rejected water batch'
+          : 'updated water batch',
+      batch.batchNumber,
+      `Status ${batch.status} · Actual ${batch.actualBags} · Damaged ${batch.damagedBags} · Approved ${batch.approvedBags}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, batch.businessId, 'workspace:updated', { entity: 'waterProductionBatches' });
+    res.json(batch);
+  });
+
+  app.get('/api/workspace/water/materials/transactions', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+    const itemKind = String(req.query.itemKind || '').trim();
+    const list = db.waterInventoryTransactions!
+      .filter((t) => t.businessId === businessId && (!itemKind || t.itemKind === itemKind))
+      .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
+    res.json(list);
+  });
+
+  app.post('/api/workspace/water/materials/transactions', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    const stockItemId = String(b.stockItemId || '').trim();
+    const txType = String(b.txType || '').trim() as WaterInventoryTxType;
+    if (!businessId || !stockItemId) {
+      res.status(400).json({ error: 'businessId and stockItemId are required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+
+    const ALLOWED_TX: WaterInventoryTxType[] = [
+      'opening',
+      'purchase',
+      'receipt',
+      'production_consumption',
+      'damaged',
+      'expired',
+      'supplier_return',
+      'adjustment',
+      'stock_count',
+    ];
+    if (!ALLOWED_TX.includes(txType)) {
+      res.status(400).json({ error: 'Invalid inventory transaction type.' });
+      return;
+    }
+    if (
+      (txType === 'adjustment' || txType === 'stock_count' || txType === 'opening') &&
+      !canSetWaterSellingPrice(req.authUser!.role)
+    ) {
+      res.status(403).json({
+        error: 'Only the CEO or Business Manager can perform stock counts, opening balances, or adjustments.',
+      });
+      return;
+    }
+
+    const item = (db.stockItems || []).find(
+      (i) => i.id === stockItemId && i.businessId === businessId
+    );
+    if (!item) {
+      res.status(404).json({ error: 'Raw material stock item not found.' });
+      return;
+    }
+
+    const currentQty = Number(item.quantityOnHand || 0);
+    const rawQty = Number(b.quantity || 0);
+    let delta = 0;
+    if (txType === 'stock_count') {
+      const counted = Number(b.countedQuantity ?? rawQty);
+      if (!Number.isFinite(counted) || counted < 0) {
+        res.status(400).json({ error: 'Counted quantity must be zero or positive.' });
+        return;
+      }
+      delta = counted - currentQty;
+    } else if (txType === 'adjustment') {
+      delta = rawQty;
+    } else if (txType === 'opening' || txType === 'purchase' || txType === 'receipt') {
+      if (!Number.isFinite(rawQty) || rawQty <= 0) {
+        res.status(400).json({ error: 'Quantity must be greater than zero.' });
+        return;
+      }
+      delta = rawQty;
+    } else {
+      if (!Number.isFinite(rawQty) || rawQty <= 0) {
+        res.status(400).json({ error: 'Quantity must be greater than zero.' });
+        return;
+      }
+      delta = -rawQty;
+    }
+
+    const nextQty = Math.round((currentQty + delta) * 1000) / 1000;
+    if (nextQty < 0) {
+      res.status(409).json({
+        error: `Operation blocked: ${item.name} only has ${currentQty} ${item.unit} in stock and cannot go negative.`,
+      });
+      return;
+    }
+
+    const incomingUnitCost =
+      b.unitCost !== undefined && b.unitCost !== '' && b.unitCost !== null && Number(b.unitCost) >= 0
+        ? Number(b.unitCost)
+        : Number(item.unitCost || 0);
+
+    if ((txType === 'purchase' || txType === 'receipt') && delta > 0 && incomingUnitCost > 0) {
+      const totalVal = currentQty * Number(item.unitCost || 0) + delta * incomingUnitCost;
+      item.unitCost = Math.round((totalVal / nextQty) * 100) / 100;
+    } else if (txType === 'opening' && incomingUnitCost > 0) {
+      item.unitCost = Math.round(incomingUnitCost * 100) / 100;
+    }
+
+    item.quantityOnHand = nextQty;
+    const now = new Date().toISOString();
+    const tx: WaterInventoryTransaction = {
+      id: `wit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId,
+      itemKind: 'raw_material',
+      itemId: item.id,
+      itemName: item.name,
+      txType,
+      quantityDelta: Math.round(delta * 1000) / 1000,
+      balanceAfter: nextQty,
+      unitCost: Math.round(incomingUnitCost * 100) / 100,
+      totalValue: Math.round(Math.abs(delta) * incomingUnitCost * 100) / 100,
+      referenceLabel: b.referenceLabel ? String(b.referenceLabel).trim() : undefined,
+      reason: b.reason ? String(b.reason).trim() : undefined,
+      recordedBy: req.authUser!.fullName,
+      recordedAt: now,
+    };
+    db.waterInventoryTransactions!.unshift(tx);
+
+    appendAudit(
+      db,
+      req.authUser!,
+      `water material ${txType}`,
+      item.name,
+      `${delta >= 0 ? '+' : ''}${tx.quantityDelta} ${item.unit} -> Balance ${nextQty} ${item.unit}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterInventoryTransactions' });
+    res.status(201).json({ transaction: tx, stockItem: item });
+  });
+
+  app.get('/api/workspace/water/finished-goods', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+    res.json(db.waterFinishedGoods!.filter((f) => f.businessId === businessId));
+  });
+
+  app.post('/api/workspace/water/finished-goods/adjust', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    const productId = String(b.productId || '').trim();
+    const txType = String(b.txType || 'adjustment').trim() as 'opening' | 'damaged' | 'adjustment';
+    if (!businessId || !productId) {
+      res.status(400).json({ error: 'businessId and productId are required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    if (!canSetWaterSellingPrice(req.authUser!.role)) {
+      res.status(403).json({
+        error: 'Only the CEO or Business Manager can adjust finished goods inventory.',
+      });
+      return;
+    }
+    ensureWaterArrays(db);
+
+    const product = db.waterProducts!.find((p) => p.businessId === businessId && p.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Water product not found.' });
+      return;
+    }
+    const fg = getOrCreateFinishedGoodsRow(db, businessId, product);
+    const qty = Math.round(Number(b.quantity || 0));
+    if (!Number.isFinite(qty) || qty === 0) {
+      res.status(400).json({ error: 'Quantity must be a non-zero number of bags.' });
+      return;
+    }
+
+    const prevClosing = recalcWaterFinishedBalance(fg);
+    let delta = 0;
+    if (txType === 'opening') {
+      if (qty < 0) {
+        res.status(400).json({ error: 'Opening stock cannot be negative.' });
+        return;
+      }
+      delta = qty - Number(fg.openingBags || 0);
+      fg.openingBags = qty;
+    } else if (txType === 'damaged') {
+      const dmg = Math.abs(qty);
+      delta = -dmg;
+      fg.damagedBags = Number(fg.damagedBags || 0) + dmg;
+    } else {
+      delta = qty;
+      fg.adjustmentBags = Number(fg.adjustmentBags || 0) + qty;
+    }
+
+    const nextClosing = recalcWaterFinishedBalance(fg);
+    if (nextClosing < 0) {
+      // revert
+      fg.openingBags = txType === 'opening' ? fg.openingBags - delta : fg.openingBags;
+      fg.damagedBags = txType === 'damaged' ? fg.damagedBags + delta : fg.damagedBags;
+      fg.adjustmentBags = txType === 'adjustment' ? fg.adjustmentBags - delta : fg.adjustmentBags;
+      recalcWaterFinishedBalance(fg);
+      res.status(409).json({
+        error: `Adjustment rejected: closing stock (${prevClosing} bags) cannot become negative.`,
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    fg.updatedAt = now;
+    const tx: WaterInventoryTransaction = {
+      id: `wit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId,
+      itemKind: 'finished_goods',
+      itemId: product.id,
+      itemName: product.name,
+      txType,
+      quantityDelta: delta,
+      balanceAfter: nextClosing,
+      unitCost: fg.avgUnitCost,
+      totalValue: Math.round(Math.abs(delta) * Number(fg.avgUnitCost || 0) * 100) / 100,
+      reason: b.reason ? String(b.reason).trim() : undefined,
+      recordedBy: req.authUser!.fullName,
+      recordedAt: now,
+    };
+    db.waterInventoryTransactions!.unshift(tx);
+
+    appendAudit(
+      db,
+      req.authUser!,
+      `adjusted water finished goods (${txType})`,
+      product.name,
+      `${delta >= 0 ? '+' : ''}${delta} bags -> Closing ${nextClosing} bags`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterFinishedGoods' });
+    res.status(201).json({ balance: fg, transaction: tx });
+  });
+
+  app.get('/api/workspace/water/quality', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+    const list = db.waterQualityRecords!
+      .filter((r) => r.businessId === businessId)
+      .sort((a, b) => (b.testDate || b.createdAt).localeCompare(a.testDate || a.createdAt));
+    res.json(list);
+  });
+
+  app.post('/api/workspace/water/quality', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+
+    const optNum = (v: unknown) =>
+      v === '' || v === null || v === undefined ? undefined : Number.isFinite(Number(v)) ? Number(v) : undefined;
+    const batchId = b.batchId ? String(b.batchId).trim() : undefined;
+    const batch = batchId
+      ? db.waterProductionBatches!.find((x) => x.id === batchId && x.businessId === businessId)
+      : undefined;
+
+    const rawOutcome = String(b.outcome || 'pending');
+    const outcome: 'pending' | 'passed' | 'failed' =
+      rawOutcome === 'passed' || rawOutcome === 'failed' ? rawOutcome : 'pending';
+    if (outcome !== 'pending' && !canApproveWaterBatch(req.authUser!.role)) {
+      res.status(403).json({
+        error: 'Only the CEO, Business Manager, or Supervisor can mark quality inspections as passed or failed.',
+      });
+      return;
+    }
+
+    const validStages = ['raw_water', 'treated_water', 'finished_batch', 'uv_filter_check', 'sanitation'] as const;
+    const sampleStage = validStages.includes(b.sampleStage as (typeof validStages)[number])
+      ? (b.sampleStage as (typeof validStages)[number])
+      : 'treated_water';
+
+    const now = new Date().toISOString();
+    const record: WaterQualityRecord = {
+      id: `wqc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId,
+      batchId: batch?.id,
+      batchNumber: batch?.batchNumber,
+      testDate: String(b.testDate || now.slice(0, 10)).slice(0, 10),
+      sampleStage,
+      phReading: optNum(b.phReading),
+      turbidityNtu: optNum(b.turbidityNtu),
+      tdsMgL: optNum(b.tdsMgL),
+      microbialResult: b.microbialResult ? String(b.microbialResult).trim() : undefined,
+      uvCheckPassed: typeof b.uvCheckPassed === 'boolean' ? b.uvCheckPassed : undefined,
+      filterReplaced: Boolean(b.filterReplaced),
+      filterDetails: b.filterDetails ? String(b.filterDetails).trim() : undefined,
+      sanitationCompleted: Boolean(b.sanitationCompleted),
+      labReportUrl: b.labReportUrl ? String(b.labReportUrl).trim() : undefined,
+      labReportName: b.labReportName ? String(b.labReportName).trim() : undefined,
+      outcome,
+      rejectionReason: b.rejectionReason ? String(b.rejectionReason).trim() : undefined,
+      inspectedBy: req.authUser!.fullName,
+      ...(outcome !== 'pending' ? { approvedBy: req.authUser!.fullName, approvedAt: now } : {}),
+      notes: b.notes ? String(b.notes).trim() : undefined,
+      createdAt: now,
+    };
+
+    const limitWarnings = evaluateWaterQcWarnings(db, businessId, record);
+    db.waterQualityRecords!.unshift(record);
+    if (batch) {
+      batch.qualityRecordId = record.id;
+      batch.updatedAt = now;
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'recorded water QC check',
+      batch ? `Batch ${batch.batchNumber}` : sampleStage,
+      `Outcome: ${outcome}${limitWarnings.length ? ` · Warnings: ${limitWarnings.length}` : ''}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterQualityRecords' });
+    res.status(201).json({ record, limitWarnings });
+  });
+
+  app.patch('/api/workspace/water/quality/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    ensureWaterArrays(db);
+    const record = db.waterQualityRecords!.find((r) => r.id === req.params.id);
+    if (!record) {
+      res.status(404).json({ error: 'Quality record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, record.businessId, res)) return;
+    if (!canApproveWaterBatch(req.authUser!.role)) {
+      res.status(403).json({
+        error: 'Only the CEO, Business Manager, or Supervisor can update quality control outcomes.',
+      });
+      return;
+    }
+    const b = (req.body || {}) as Record<string, unknown>;
+    if (b.outcome === 'pending' || b.outcome === 'passed' || b.outcome === 'failed') {
+      record.outcome = b.outcome;
+      if (b.outcome !== 'pending') {
+        record.approvedBy = req.authUser!.fullName;
+        record.approvedAt = new Date().toISOString();
+      }
+    }
+    if (b.rejectionReason !== undefined) {
+      record.rejectionReason = String(b.rejectionReason || '').trim() || undefined;
+    }
+    if (b.notes !== undefined) {
+      record.notes = String(b.notes || '').trim() || undefined;
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated water QC outcome',
+      record.batchNumber || record.sampleStage,
+      `Outcome: ${record.outcome}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, record.businessId, 'workspace:updated', { entity: 'waterQualityRecords' });
+    res.json(record);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Sachet Water Phase 3: Distributors, Deliveries & Returns
+  // ---------------------------------------------------------------------------
+  function nextWaterDeliveryNumber(db: DatabaseState, businessId: string, dispatchDate: string): string {
+    const ymd = String(dispatchDate || new Date().toISOString().slice(0, 10)).slice(0, 10).replace(/-/g, '');
+    const prefix = `SWD-${ymd}-`;
+    const existing = db.waterDeliveries!.filter(
+      (d) => d.businessId === businessId && d.deliveryNumber.startsWith(prefix)
+    );
+    let maxSeq = 0;
+    for (const d of existing) {
+      const n = Number(d.deliveryNumber.slice(prefix.length));
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+    return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
+  }
+
+  app.get('/api/workspace/water/distributors', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+    res.json(db.waterDistributors!.filter((d) => d.businessId === businessId));
+  });
+
+  app.post('/api/workspace/water/distributors', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    const customerId = String(b.customerId || '').trim();
+    if (!businessId || !customerId) {
+      res.status(400).json({ error: 'businessId and customerId are required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+
+    const customer = (db.customers || []).find(
+      (c) => c.id === customerId && c.businessId === businessId
+    );
+    if (!customer) {
+      res.status(404).json({ error: 'Customer not found in this business unit.' });
+      return;
+    }
+    if (db.waterDistributors!.some((d) => d.businessId === businessId && d.customerId === customerId)) {
+      res.status(409).json({ error: `${customer.name} is already registered as a distributor.` });
+      return;
+    }
+
+    const creditLimit = Math.max(0, Number(b.creditLimit || 0));
+    const discountPercent = Math.max(0, Math.min(100, Number(b.discountPercent || 0)));
+    const commissionPercent = Math.max(0, Math.min(100, Number(b.commissionPercent || 0)));
+    if (
+      (creditLimit > 0 || discountPercent > 0 || commissionPercent > 0) &&
+      !canSetWaterSellingPrice(req.authUser!.role)
+    ) {
+      res.status(403).json({
+        error: 'Only the CEO or Business Manager can set distributor credit limits, discounts, or commissions.',
+      });
+      return;
+    }
+
+    const dist: WaterDistributor = {
+      id: `wdst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId,
+      customerId: customer.id,
+      customerName: customer.name,
+      territory: String(b.territory || '').trim(),
+      community: b.community ? String(b.community).trim() : undefined,
+      district: b.district ? String(b.district).trim() : undefined,
+      creditLimit: Math.round(creditLimit * 100) / 100,
+      discountPercent: Math.round(discountPercent * 100) / 100,
+      commissionPercent: Math.round(commissionPercent * 100) / 100,
+      status: b.status === 'inactive' ? 'inactive' : 'active',
+      notes: b.notes ? String(b.notes).trim() : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    db.waterDistributors!.unshift(dist);
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'added water distributor',
+      dist.customerName,
+      `Territory: ${dist.territory || 'General'} · Credit GHS ${dist.creditLimit.toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterDistributors' });
+    res.status(201).json(dist);
+  });
+
+  app.patch('/api/workspace/water/distributors/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    ensureWaterArrays(db);
+    const dist = db.waterDistributors!.find((d) => d.id === req.params.id);
+    if (!dist) {
+      res.status(404).json({ error: 'Distributor not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, dist.businessId, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+
+    const termsChanged =
+      (b.creditLimit !== undefined && Number(b.creditLimit) !== dist.creditLimit) ||
+      (b.discountPercent !== undefined && Number(b.discountPercent) !== dist.discountPercent) ||
+      (b.commissionPercent !== undefined && Number(b.commissionPercent) !== dist.commissionPercent);
+    if (termsChanged && !canSetWaterSellingPrice(req.authUser!.role)) {
+      res.status(403).json({
+        error: 'Only the CEO or Business Manager can modify distributor credit limits, discounts, or commissions.',
+      });
+      return;
+    }
+
+    if (b.territory !== undefined) dist.territory = String(b.territory).trim();
+    if (b.community !== undefined) dist.community = String(b.community || '').trim() || undefined;
+    if (b.district !== undefined) dist.district = String(b.district || '').trim() || undefined;
+    if (b.creditLimit !== undefined) dist.creditLimit = Math.max(0, Math.round(Number(b.creditLimit) * 100) / 100);
+    if (b.discountPercent !== undefined) {
+      dist.discountPercent = Math.max(0, Math.min(100, Math.round(Number(b.discountPercent) * 100) / 100));
+    }
+    if (b.commissionPercent !== undefined) {
+      dist.commissionPercent = Math.max(0, Math.min(100, Math.round(Number(b.commissionPercent) * 100) / 100));
+    }
+    if (b.status === 'active' || b.status === 'inactive') dist.status = b.status;
+    if (b.notes !== undefined) dist.notes = String(b.notes || '').trim() || undefined;
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated water distributor',
+      dist.customerName,
+      `Territory: ${dist.territory || 'General'} · Credit GHS ${dist.creditLimit.toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, dist.businessId, 'workspace:updated', { entity: 'waterDistributors' });
+    res.json(dist);
+  });
+
+  app.get('/api/workspace/water/deliveries', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+    const statusFilter = String(req.query.status || '').trim();
+    const list = db.waterDeliveries!
+      .filter((d) => d.businessId === businessId && (!statusFilter || d.status === statusFilter))
+      .sort((a, b) => (b.dispatchDate || b.createdAt).localeCompare(a.dispatchDate || a.createdAt));
+    res.json(list);
+  });
+
+  app.post('/api/workspace/water/deliveries', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+
+    const invoiceId = b.invoiceId ? String(b.invoiceId).trim() : undefined;
+    const invoice = invoiceId
+      ? (db.invoices || []).find((i) => i.id === invoiceId && i.businessId === businessId)
+      : undefined;
+    const customerId = b.customerId ? String(b.customerId).trim() : invoice?.customerId;
+    const customer = customerId
+      ? (db.customers || []).find((c) => c.id === customerId && c.businessId === businessId)
+      : undefined;
+    const customerName = String(b.customerName || customer?.name || invoice?.customerName || '').trim();
+    if (!customerName) {
+      res.status(400).json({ error: 'Customer name is required.' });
+      return;
+    }
+
+    const quantityDispatchedBags = Math.max(0, Math.round(Number(b.quantityDispatchedBags || 0)));
+    if (quantityDispatchedBags <= 0) {
+      res.status(400).json({ error: 'Dispatched quantity (bags) must be greater than zero.' });
+      return;
+    }
+
+    const productId = b.productId ? String(b.productId).trim() : undefined;
+    const product = productId
+      ? db.waterProducts!.find((p) => p.id === productId && p.businessId === businessId)
+      : undefined;
+
+    const dispatchDate = String(b.dispatchDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const validStatuses: WaterDeliveryStatus[] = [
+      'pending',
+      'ready_for_dispatch',
+      'dispatched',
+      'in_transit',
+      'delivered',
+      'partially_delivered',
+      'returned',
+      'cancelled',
+    ];
+    const status: WaterDeliveryStatus =
+      typeof b.status === 'string' && validStatuses.includes(b.status as WaterDeliveryStatus)
+        ? (b.status as WaterDeliveryStatus)
+        : 'pending';
+
+    const now = new Date().toISOString();
+    const delivery: WaterDeliveryOrder = {
+      id: `wdl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId,
+      deliveryNumber: nextWaterDeliveryNumber(db, businessId, dispatchDate),
+      invoiceId: invoice?.id,
+      invoiceNumber: invoice?.invoiceNumber,
+      customerId: customer?.id,
+      customerName,
+      deliveryLocation: String(b.deliveryLocation || customer?.address || '').trim(),
+      productId: product?.id,
+      productName: String(b.productName || product?.name || '').trim() || undefined,
+      quantityDispatchedBags,
+      quantityDeliveredBags:
+        status === 'delivered' ? quantityDispatchedBags : Math.max(0, Math.round(Number(b.quantityDeliveredBags || 0))),
+      returnedBags: Math.max(0, Math.round(Number(b.returnedBags || 0))),
+      vehicleLabel: b.vehicleLabel ? String(b.vehicleLabel).trim() : undefined,
+      driverName: b.driverName ? String(b.driverName).trim() : undefined,
+      dispatchDate,
+      expectedDeliveryDate: b.expectedDeliveryDate ? String(b.expectedDeliveryDate).slice(0, 10) : undefined,
+      deliveryCharges: Math.max(0, Math.round(Number(b.deliveryCharges || 0) * 100) / 100),
+      status,
+      notes: b.notes ? String(b.notes).trim() : undefined,
+      createdBy: req.authUser!.fullName,
+      createdAt: now,
+    };
+    db.waterDeliveries!.unshift(delivery);
+
+    // Track bagsDispatched on finished goods WITHOUT double-deducting closingBags
+    // (closingBags is reduced by sales, not duplicated when converting invoice -> delivery)
+    if (product && status !== 'cancelled') {
+      const fg = getOrCreateFinishedGoodsRow(db, businessId, product);
+      fg.bagsDispatched = Number(fg.bagsDispatched || 0) + quantityDispatchedBags;
+      fg.updatedAt = now;
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'created water delivery order',
+      delivery.deliveryNumber,
+      `${delivery.customerName} · ${delivery.quantityDispatchedBags} bags${delivery.invoiceNumber ? ` · Inv ${delivery.invoiceNumber}` : ''}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterDeliveries' });
+    res.status(201).json(delivery);
+  });
+
+  app.patch('/api/workspace/water/deliveries/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    ensureWaterArrays(db);
+    const delivery = db.waterDeliveries!.find((d) => d.id === req.params.id);
+    if (!delivery) {
+      res.status(404).json({ error: 'Delivery order not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, delivery.businessId, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+
+    const validStatuses: WaterDeliveryStatus[] = [
+      'pending',
+      'ready_for_dispatch',
+      'dispatched',
+      'in_transit',
+      'delivered',
+      'partially_delivered',
+      'returned',
+      'cancelled',
+    ];
+    if (typeof b.status === 'string' && validStatuses.includes(b.status as WaterDeliveryStatus)) {
+      delivery.status = b.status as WaterDeliveryStatus;
+    }
+    if (b.quantityDeliveredBags !== undefined) {
+      delivery.quantityDeliveredBags = Math.max(
+        0,
+        Math.min(delivery.quantityDispatchedBags, Math.round(Number(b.quantityDeliveredBags)))
+      );
+    } else if (delivery.status === 'delivered' && delivery.quantityDeliveredBags === 0) {
+      delivery.quantityDeliveredBags = delivery.quantityDispatchedBags;
+    }
+    if (b.returnedBags !== undefined) {
+      delivery.returnedBags = Math.max(
+        0,
+        Math.min(delivery.quantityDispatchedBags, Math.round(Number(b.returnedBags)))
+      );
+    }
+    if (b.deliveryLocation !== undefined) delivery.deliveryLocation = String(b.deliveryLocation).trim();
+    if (b.vehicleLabel !== undefined) delivery.vehicleLabel = String(b.vehicleLabel || '').trim() || undefined;
+    if (b.driverName !== undefined) delivery.driverName = String(b.driverName || '').trim() || undefined;
+    if (b.actualDeliveryDate !== undefined) {
+      delivery.actualDeliveryDate = String(b.actualDeliveryDate || '').slice(0, 10) || undefined;
+    } else if (
+      (delivery.status === 'delivered' || delivery.status === 'partially_delivered') &&
+      !delivery.actualDeliveryDate
+    ) {
+      delivery.actualDeliveryDate = new Date().toISOString().slice(0, 10);
+    }
+    if (b.deliveryCharges !== undefined) {
+      delivery.deliveryCharges = Math.max(0, Math.round(Number(b.deliveryCharges) * 100) / 100);
+    }
+    if (b.customerSignatureNote !== undefined) {
+      delivery.customerSignatureNote = String(b.customerSignatureNote || '').trim() || undefined;
+    }
+    if (b.notes !== undefined) delivery.notes = String(b.notes || '').trim() || undefined;
+    if (delivery.status === 'delivered' || delivery.status === 'partially_delivered') {
+      delivery.confirmedBy = req.authUser!.fullName;
+      delivery.confirmedAt = new Date().toISOString();
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated water delivery order',
+      delivery.deliveryNumber,
+      `Status ${delivery.status} · Delivered ${delivery.quantityDeliveredBags}/${delivery.quantityDispatchedBags} bags`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, delivery.businessId, 'workspace:updated', { entity: 'waterDeliveries' });
+    res.json(delivery);
+  });
+
+  app.get('/api/workspace/water/returns', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+    const list = db.waterReturns!
+      .filter((r) => r.businessId === businessId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    res.json(list);
+  });
+
+  app.post('/api/workspace/water/returns', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    const productId = String(b.productId || '').trim();
+    if (!businessId || !productId) {
+      res.status(400).json({ error: 'businessId and productId are required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+
+    const product = db.waterProducts!.find((p) => p.id === productId && p.businessId === businessId);
+    if (!product) {
+      res.status(404).json({ error: 'Water product not found.' });
+      return;
+    }
+    const returnedBags = Math.max(0, Math.round(Number(b.returnedBags || 0)));
+    if (returnedBags <= 0) {
+      res.status(400).json({ error: 'Returned bags must be greater than zero.' });
+      return;
+    }
+    const saleableBags = Math.max(0, Math.round(Number(b.saleableBags || 0)));
+    const damagedBags = Math.max(0, Math.round(Number(b.damagedBags || 0)));
+    if (saleableBags + damagedBags > returnedBags) {
+      res.status(400).json({
+        error: 'Saleable + damaged bags cannot exceed total returned bags.',
+      });
+      return;
+    }
+
+    const ret: WaterReturnRecord = {
+      id: `wrt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId,
+      deliveryId: b.deliveryId ? String(b.deliveryId).trim() : undefined,
+      invoiceId: b.invoiceId ? String(b.invoiceId).trim() : undefined,
+      customerName: String(b.customerName || '').trim() || 'Direct Return',
+      productId: product.id,
+      productName: product.name,
+      returnedBags,
+      saleableBags,
+      damagedBags,
+      reason: String(b.reason || '').trim() || 'Returned by customer',
+      status: 'pending_inspection',
+      restockedToFinishedGoods: false,
+      notes: b.notes ? String(b.notes).trim() : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    db.waterReturns!.unshift(ret);
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'logged water return',
+      ret.customerName,
+      `${ret.productName} · ${ret.returnedBags} bags returned (pending inspection)`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterReturns' });
+    res.status(201).json(ret);
+  });
+
+  app.patch('/api/workspace/water/returns/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    ensureWaterArrays(db);
+    const ret = db.waterReturns!.find((r) => r.id === req.params.id);
+    if (!ret) {
+      res.status(404).json({ error: 'Return record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, ret.businessId, res)) return;
+    if (!canApproveWaterBatch(req.authUser!.role)) {
+      res.status(403).json({
+        error: 'Only the CEO, Business Manager, or Supervisor can inspect and restock returned water bags.',
+      });
+      return;
+    }
+    const b = (req.body || {}) as Record<string, unknown>;
+    const validStatuses: WaterReturnStatus[] = [
+      'pending_inspection',
+      'approved_saleable',
+      'damaged',
+      'rejected',
+    ];
+    const nextStatus: WaterReturnStatus =
+      typeof b.status === 'string' && validStatuses.includes(b.status as WaterReturnStatus)
+        ? (b.status as WaterReturnStatus)
+        : ret.status;
+
+    if (!ret.restockedToFinishedGoods) {
+      if (b.saleableBags !== undefined) ret.saleableBags = Math.max(0, Math.round(Number(b.saleableBags)));
+      if (b.damagedBags !== undefined) ret.damagedBags = Math.max(0, Math.round(Number(b.damagedBags)));
+      if (ret.saleableBags + ret.damagedBags > ret.returnedBags) {
+        res.status(400).json({ error: 'Saleable + damaged bags cannot exceed total returned bags.' });
+        return;
+      }
+    }
+    if (b.notes !== undefined) ret.notes = String(b.notes || '').trim() || undefined;
+
+    if (
+      !ret.restockedToFinishedGoods &&
+      (nextStatus === 'approved_saleable' || nextStatus === 'damaged')
+    ) {
+      const product = db.waterProducts!.find(
+        (p) => p.id === ret.productId && p.businessId === ret.businessId
+      );
+      if (product) {
+        const fg = getOrCreateFinishedGoodsRow(db, ret.businessId, product);
+        const now = new Date().toISOString();
+        const restockQty = nextStatus === 'approved_saleable' ? ret.saleableBags : 0;
+        const dmgQty = nextStatus === 'damaged' ? (ret.damagedBags || ret.returnedBags) : ret.damagedBags;
+
+        if (restockQty > 0) {
+          fg.saleableReturnsBags = Number(fg.saleableReturnsBags || 0) + restockQty;
+          recalcWaterFinishedBalance(fg);
+          db.waterInventoryTransactions!.unshift({
+            id: `wit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            businessId: ret.businessId,
+            itemKind: 'finished_goods',
+            itemId: product.id,
+            itemName: product.name,
+            txType: 'return_restock',
+            quantityDelta: restockQty,
+            balanceAfter: fg.closingBags,
+            unitCost: fg.avgUnitCost,
+            totalValue: Math.round(restockQty * Number(fg.avgUnitCost || 0) * 100) / 100,
+            referenceType: 'water_return',
+            referenceId: ret.id,
+            referenceLabel: ret.customerName,
+            reason: `Approved saleable return (${ret.reason})`,
+            recordedBy: req.authUser!.fullName,
+            recordedAt: now,
+          });
+        }
+        if (dmgQty > 0) {
+          // Customer-returned damaged bags already left stock on sale; record for loss tracking without double-deducting warehouse closing stock
+          db.waterInventoryTransactions!.unshift({
+            id: `wit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            businessId: ret.businessId,
+            itemKind: 'finished_goods',
+            itemId: product.id,
+            itemName: product.name,
+            txType: 'damaged',
+            quantityDelta: 0,
+            balanceAfter: fg.closingBags,
+            unitCost: fg.avgUnitCost,
+            totalValue: Math.round(dmgQty * Number(fg.avgUnitCost || 0) * 100) / 100,
+            referenceType: 'water_return',
+            referenceId: ret.id,
+            referenceLabel: ret.customerName,
+            reason: `Damaged customer return: ${dmgQty} bags (${ret.reason}) — not restocked`,
+            recordedBy: req.authUser!.fullName,
+            recordedAt: now,
+          });
+        }
+        fg.updatedAt = now;
+        ret.restockedToFinishedGoods = true;
+      }
+    }
+
+    ret.status = nextStatus;
+    ret.inspectedBy = req.authUser!.fullName;
+    ret.inspectedAt = new Date().toISOString();
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'inspected water return',
+      ret.customerName,
+      `Status ${ret.status} · Saleable ${ret.saleableBags} · Damaged ${ret.damagedBags}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, ret.businessId, 'workspace:updated', { entity: 'waterReturns' });
+    res.json(ret);
   });
 
   const VALID_ASSET_CATEGORIES: readonly FixedAssetCategory[] = [

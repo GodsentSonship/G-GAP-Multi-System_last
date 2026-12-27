@@ -171,15 +171,21 @@ import {
 } from './components/WarehousePages';
 import {
   SachetWaterSettingsPage,
-  WaterDeliveriesPage,
-  WaterDistributorsPage,
-  WaterFinishedGoodsPage,
   WaterMaintenancePage,
+} from './components/SachetWaterPages';
+import {
   WaterMaterialsPage,
   WaterProductionPage,
+} from './components/SachetWaterOpsPages';
+import {
+  WaterFinishedGoodsPage,
   WaterQualityPage,
+} from './components/SachetWaterQualityStockPages';
+import {
+  WaterDeliveriesPage,
+  WaterDistributorsPage,
   WaterReturnsPage,
-} from './components/SachetWaterPages';
+} from './components/SachetWaterDistributionPages';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authLoading, workspaceLoading, workspace, activeBusiness, path, navigate } = useApp();
