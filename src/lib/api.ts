@@ -1886,6 +1886,107 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  createWaterMaintenance: (body: Record<string, unknown>) =>
+    request<WaterMaintenanceLog>('/api/workspace/water/maintenance', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateWaterMaintenance: (id: string, body: Record<string, unknown>) =>
+    request<WaterMaintenanceLog>(`/api/workspace/water/maintenance/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getWaterReports: (businessId: string, from: string, to: string) =>
+    request<{
+      businessId: string;
+      fromDate: string;
+      toDate: string;
+      production: {
+        batchCount: number;
+        plannedBags: number;
+        actualBags: number;
+        approvedBags: number;
+        damagedBags: number;
+        rejectedSachets: number;
+        efficiencyPct: number;
+        downtimeMins: number;
+        productionCost: number;
+        avgCostPerBag: number;
+        rows: Array<{
+          id: string;
+          batchNumber: string;
+          productionDate: string;
+          productName: string;
+          shift: string;
+          plannedBags: number;
+          actualBags: number;
+          approvedBags: number;
+          damagedBags: number;
+          totalBatchCost: number;
+          costPerBag: number;
+          status: string;
+        }>;
+      };
+      financial: {
+        totalRevenue: number;
+        cashReceived: number;
+        momoReceived: number;
+        bankReceived: number;
+        creditSales: number;
+        totalReceivables: number;
+        productionCost: number;
+        operatingExpenses: number;
+        grossProfit: number;
+        netOperatingProfit: number;
+        expensesByCategory: Array<{ category: string; amount: number }>;
+      };
+      inventory: {
+        rawMaterialCount: number;
+        rawMaterialsValue: number;
+        finishedGoodsBags: number;
+        finishedGoodsValue: number;
+        ledgerMovements: number;
+        rawItems: Array<{
+          id: string;
+          sku: string;
+          name: string;
+          unit: string;
+          quantityOnHand: number;
+          reorderLevel: number;
+          unitCost: number;
+          totalValue: number;
+        }>;
+        finishedItems: WaterFinishedGoodsBalance[];
+      };
+      distribution: {
+        totalDeliveries: number;
+        dispatchedBags: number;
+        deliveredBags: number;
+        returnedBags: number;
+        deliveryExpenses: number;
+        drivers: Array<{
+          driverName: string;
+          trips: number;
+          dispatchedBags: number;
+          deliveredBags: number;
+          returnedBags: number;
+          expenses: number;
+        }>;
+      };
+      qualityAndMaintenance: {
+        qcTotal: number;
+        qcPassed: number;
+        qcFailed: number;
+        qcPending: number;
+        maintenanceCount: number;
+        maintenanceOpen: number;
+        maintenanceCost: number;
+        maintenanceDowntimeMins: number;
+        maintenanceRows: WaterMaintenanceLog[];
+      };
+    }>(
+      `/api/workspace/water/reports?businessId=${encodeURIComponent(businessId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+    ),
   downloadBackup: () =>
     request<{ exportedAt: string; version: number; state: Record<string, unknown> }>('/api/workspace/backup'),
   restoreBackup: (payload: Record<string, unknown>, password?: string) =>

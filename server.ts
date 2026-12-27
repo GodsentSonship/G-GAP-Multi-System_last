@@ -11459,6 +11459,7 @@ async function startServer() {
     db.invoices.unshift(inv);
 
     if (!isDraft) {
+      syncWaterFinishedGoodsForInvoice(db, inv, 'deduct', req.authUser!.fullName);
       if (cust) cust.balance = roundMoney2(cust.balance + billPayableAfterCredit);
       const revAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '4000');
       if (revAcc) revAcc.balance = roundMoney2(revAcc.balance + netRevenue);
@@ -11979,6 +11980,10 @@ async function startServer() {
 
     inv.updatedAt = new Date().toISOString();
     inv.updatedBy = req.authUser!.fullName;
+    syncWaterFinishedGoodsForInvoice(db, inv, 'reverse', req.authUser!.fullName);
+    if (!willBeDraft && inv.status !== 'written_off') {
+      syncWaterFinishedGoodsForInvoice(db, inv, 'deduct', req.authUser!.fullName);
+    }
     appendAudit(
       db,
       req.authUser!,
@@ -12010,6 +12015,7 @@ async function startServer() {
       return;
     }
     db.invoices.splice(idx, 1);
+    syncWaterFinishedGoodsForInvoice(db, inv, 'reverse', req.authUser!.fullName);
     if (inv.status !== 'draft') {
       const cust = db.customers.find((c) => c.id === inv.customerId);
       const creditApplied = Math.max(0, roundMoney2(inv.creditApplied || 0));
@@ -21115,6 +21121,124 @@ async function startServer() {
     return fg;
   }
 
+  function syncWaterFinishedGoodsForInvoice(
+    db: DatabaseState,
+    inv: {
+      id: string;
+      businessId: string;
+      invoiceNumber: string;
+      status: string;
+      lines?: Array<{ itemId?: string; description?: string; name?: string; quantity?: number; qty?: number }>;
+    },
+    action: 'deduct' | 'reverse',
+    actorName: string
+  ) {
+    const biz = (db.businesses || []).find((b) => b.id === inv.businessId);
+    if (!biz || biz.industry !== 'sachet_water') return;
+    ensureWaterArrays(db);
+    const now = new Date().toISOString();
+    const products = (db.waterProducts || []).filter((p) => p.businessId === inv.businessId);
+    if (products.length === 0) return;
+
+    const existingInvTx = db.waterInventoryTransactions!.filter(
+      (t) =>
+        t.businessId === inv.businessId &&
+        t.itemKind === 'finished_goods' &&
+        t.referenceType === 'invoice' &&
+        t.referenceId === inv.id
+    );
+
+    if (action === 'reverse') {
+      const netDeltaByProduct = new Map<string, number>();
+      for (const tx of existingInvTx) {
+        netDeltaByProduct.set(
+          tx.itemId,
+          (netDeltaByProduct.get(tx.itemId) || 0) + Number(tx.quantityDelta || 0)
+        );
+      }
+      for (const [productId, netDelta] of netDeltaByProduct.entries()) {
+        if (netDelta >= 0) continue; // Nothing currently deducted
+        const restoreQty = Math.abs(netDelta);
+        const product = products.find((p) => p.id === productId);
+        if (!product) continue;
+        const fg = getOrCreateFinishedGoodsRow(db, inv.businessId, product);
+        fg.bagsSold = Math.max(0, Number(fg.bagsSold || 0) - restoreQty);
+        recalcWaterFinishedBalance(fg);
+        fg.updatedAt = now;
+        db.waterInventoryTransactions!.unshift({
+          id: `wit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          businessId: inv.businessId,
+          itemKind: 'finished_goods',
+          itemId: product.id,
+          itemName: product.name,
+          txType: 'adjustment',
+          quantityDelta: restoreQty,
+          balanceAfter: fg.closingBags,
+          unitCost: fg.avgUnitCost,
+          totalValue: Math.round(restoreQty * Number(fg.avgUnitCost || 0) * 100) / 100,
+          referenceType: 'invoice',
+          referenceId: inv.id,
+          referenceLabel: inv.invoiceNumber,
+          reason: `Invoice edit/void reversal for ${inv.invoiceNumber}`,
+          recordedBy: actorName,
+          recordedAt: now,
+        });
+      }
+      return;
+    }
+
+    if (inv.status === 'draft' || inv.status === 'written_off') return;
+    // Strict idempotency: skip if net deduction already exists for this invoice
+    const alreadyNetDeducted = existingInvTx.reduce((s, t) => s + Number(t.quantityDelta || 0), 0) < 0;
+    if (alreadyNetDeducted) return;
+
+    const qtyByProduct = new Map<string, { product: WaterProductConfig; qty: number }>();
+    for (const line of inv.lines || []) {
+      const qty = Math.max(0, Number(line.quantity ?? line.qty ?? 0));
+      if (!qty) continue;
+      const label = String(line.description || line.name || '').trim().toLowerCase();
+      const matched =
+        (line.itemId ? products.find((p) => p.id === line.itemId) : undefined) ||
+        products.find((p) => label && label === p.name.trim().toLowerCase()) ||
+        products.find(
+          (p) =>
+            label &&
+            p.sachetSizeMl > 0 &&
+            label.includes(`${p.sachetSizeMl}ml`) &&
+            (label.includes('sachet') || label.includes('water') || label.includes('bag'))
+        );
+      if (!matched) continue;
+      const prev = qtyByProduct.get(matched.id);
+      if (prev) prev.qty += qty;
+      else qtyByProduct.set(matched.id, { product: matched, qty });
+    }
+
+    for (const { product, qty } of qtyByProduct.values()) {
+      const fg = getOrCreateFinishedGoodsRow(db, inv.businessId, product);
+      fg.bagsSold = Number(fg.bagsSold || 0) + qty;
+      recalcWaterFinishedBalance(fg);
+      fg.updatedAt = now;
+      db.waterInventoryTransactions!.unshift({
+        id: `wit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        businessId: inv.businessId,
+        itemKind: 'finished_goods',
+        itemId: product.id,
+        itemName: product.name,
+        txType: 'sale_deduction',
+        quantityDelta: -qty,
+        balanceAfter: fg.closingBags,
+        unitCost: fg.avgUnitCost,
+        totalValue: Math.round(qty * Number(fg.avgUnitCost || 0) * 100) / 100,
+        referenceType: 'invoice',
+        referenceId: inv.id,
+        referenceLabel: inv.invoiceNumber,
+        reason: `Sale deduction for invoice ${inv.invoiceNumber} (${qty} bag${qty === 1 ? '' : 's'})`,
+        recordedBy: actorName,
+        recordedAt: now,
+      });
+    }
+  }
+
   function recomputeWaterBatchMetrics(batch: WaterProductionBatch) {
     const spb = Math.max(1, Number(batch.sachetsPerBag || 30));
     batch.plannedSachets = Math.max(0, Math.round(Number(batch.plannedBags || 0) * spb));
@@ -22432,6 +22556,348 @@ async function startServer() {
     saveDb(db);
     broadcastWorkspaceEvent(db, ret.businessId, 'workspace:updated', { entity: 'waterReturns' });
     res.json(ret);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Sachet Water Phase 4 & 5: Machine Maintenance & Reports Analytics
+  // ---------------------------------------------------------------------------
+  app.get('/api/workspace/water/maintenance', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+    const statusFilter = String(req.query.status || '').trim();
+    const list = db.waterMaintenanceLogs!
+      .filter((m) => m.businessId === businessId && (!statusFilter || m.status === statusFilter))
+      .sort((a, b) => (b.serviceDate || b.createdAt).localeCompare(a.serviceDate || a.createdAt));
+    res.json(list);
+  });
+
+  app.post('/api/workspace/water/maintenance', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+
+    const assetId = b.assetId ? String(b.assetId).trim() : undefined;
+    const asset = assetId
+      ? (db.assets || []).find((a) => a.id === assetId && a.businessId === businessId)
+      : undefined;
+    const equipmentName = String(b.equipmentName || asset?.name || '').trim();
+    const issueSummary = String(b.issueSummary || '').trim();
+    if (!equipmentName || !issueSummary) {
+      res.status(400).json({ error: 'Equipment name and issue/service summary are required.' });
+      return;
+    }
+
+    const validTypes = ['scheduled_service', 'fault_report', 'repair'] as const;
+    const entryType = validTypes.includes(b.entryType as (typeof validTypes)[number])
+      ? (b.entryType as (typeof validTypes)[number])
+      : 'fault_report';
+    const validStatuses = ['open', 'in_progress', 'resolved'] as const;
+    const status = validStatuses.includes(b.status as (typeof validStatuses)[number])
+      ? (b.status as (typeof validStatuses)[number])
+      : 'open';
+
+    const now = new Date().toISOString();
+    const serviceDate = String(b.serviceDate || now.slice(0, 10)).slice(0, 10);
+    const maintenanceCost = Math.max(0, Math.round(Number(b.maintenanceCost || 0) * 100) / 100);
+    const downtimeMins = Math.max(0, Math.round(Number(b.downtimeMins || 0)));
+
+    const log: WaterMaintenanceLog = {
+      id: `wmt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId,
+      assetId: asset?.id,
+      equipmentName,
+      entryType,
+      issueSummary,
+      sparePartsUsed: b.sparePartsUsed ? String(b.sparePartsUsed).trim() : undefined,
+      maintenanceCost,
+      downtimeMins,
+      serviceDate,
+      nextServiceDate: b.nextServiceDate ? String(b.nextServiceDate).slice(0, 10) : undefined,
+      status,
+      reportedBy: req.authUser!.fullName,
+      ...(status === 'resolved' ? { resolvedBy: req.authUser!.fullName } : {}),
+      createdAt: now,
+    };
+    db.waterMaintenanceLogs!.unshift(log);
+
+    // Sync entry to Fixed Asset maintenance history if linked
+    if (asset) {
+      if (!Array.isArray(asset.maintenanceLogs)) asset.maintenanceLogs = [];
+      asset.maintenanceLogs.unshift({
+        id: `aml-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        date: serviceDate,
+        type: entryType === 'scheduled_service' ? 'routine_service' : 'repair',
+        summary: issueSummary,
+        cost: maintenanceCost,
+        nextServiceDate: log.nextServiceDate,
+        recordedBy: req.authUser!.fullName,
+        createdAt: now,
+      });
+      if (log.nextServiceDate) asset.nextServiceDate = log.nextServiceDate;
+      asset.updatedAt = now;
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      `logged water maintenance (${entryType})`,
+      equipmentName,
+      `${issueSummary} · Cost GHS ${maintenanceCost.toFixed(2)} · Downtime ${downtimeMins}m`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterMaintenanceLogs' });
+    res.status(201).json(log);
+  });
+
+  app.patch('/api/workspace/water/maintenance/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    ensureWaterArrays(db);
+    const log = db.waterMaintenanceLogs!.find((m) => m.id === req.params.id);
+    if (!log) {
+      res.status(404).json({ error: 'Maintenance log not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, log.businessId, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+
+    if (b.equipmentName !== undefined && String(b.equipmentName).trim()) {
+      log.equipmentName = String(b.equipmentName).trim();
+    }
+    if (b.issueSummary !== undefined && String(b.issueSummary).trim()) {
+      log.issueSummary = String(b.issueSummary).trim();
+    }
+    if (b.sparePartsUsed !== undefined) {
+      log.sparePartsUsed = String(b.sparePartsUsed || '').trim() || undefined;
+    }
+    if (b.maintenanceCost !== undefined) {
+      log.maintenanceCost = Math.max(0, Math.round(Number(b.maintenanceCost) * 100) / 100);
+    }
+    if (b.downtimeMins !== undefined) {
+      log.downtimeMins = Math.max(0, Math.round(Number(b.downtimeMins)));
+    }
+    if (b.nextServiceDate !== undefined) {
+      log.nextServiceDate = String(b.nextServiceDate || '').slice(0, 10) || undefined;
+    }
+    if (b.status === 'open' || b.status === 'in_progress' || b.status === 'resolved') {
+      log.status = b.status;
+      if (b.status === 'resolved') {
+        log.resolvedBy = req.authUser!.fullName;
+      }
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated water maintenance log',
+      log.equipmentName,
+      `Status ${log.status} · Cost GHS ${log.maintenanceCost.toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, log.businessId, 'workspace:updated', { entity: 'waterMaintenanceLogs' });
+    res.json(log);
+  });
+
+  app.get('/api/workspace/water/reports', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+
+    const now = new Date();
+    const defaultFrom = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    const defaultTo = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const fromDate = String(req.query.from || defaultFrom).slice(0, 10);
+    const toDate = String(req.query.to || defaultTo).slice(0, 10);
+    const inRange = (d?: string) => {
+      if (!d) return false;
+      const ymd = String(d).slice(0, 10);
+      return ymd >= fromDate && ymd <= toDate;
+    };
+
+    const batches = db.waterProductionBatches!
+      .filter((b) => b.businessId === businessId && inRange(b.productionDate))
+      .sort((a, b) => b.productionDate.localeCompare(a.productionDate));
+    const plannedBags = batches.reduce((s, b) => s + Number(b.plannedBags || 0), 0);
+    const actualBags = batches.reduce((s, b) => s + Number(b.actualBags || 0), 0);
+    const approvedBags = batches.reduce((s, b) => s + Number(b.approvedBags || 0), 0);
+    const damagedBags = batches.reduce((s, b) => s + Number(b.damagedBags || 0), 0);
+    const rejectedSachets = batches.reduce((s, b) => s + Number(b.rejectedSachets || 0), 0);
+    const productionDowntimeMins = batches.reduce((s, b) => s + Number(b.downtimeMins || 0), 0);
+    const productionCost = Math.round(batches.reduce((s, b) => s + Number(b.totalBatchCost || 0), 0) * 100) / 100;
+    const efficiencyPct = plannedBags > 0 ? Math.round((actualBags / plannedBags) * 1000) / 10 : 0;
+    const avgCostPerBag = approvedBags > 0 ? Math.round((productionCost / approvedBags) * 100) / 100 : 0;
+
+    const invoices = (db.invoices || []).filter(
+      (i) => i.businessId === businessId && i.status !== 'draft' && i.status !== 'written_off'
+    );
+    const periodInvoices = invoices.filter((i) => inRange(i.issueDate));
+    const totalRevenue = Math.round(periodInvoices.reduce((s, i) => s + Number(i.total || 0), 0) * 100) / 100;
+    const creditSales = Math.round(
+      periodInvoices.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0) * 100
+    ) / 100;
+    const totalReceivables = Math.round(
+      invoices.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0) * 100
+    ) / 100;
+
+    const payments = (db.payments || []).filter((p) => p.businessId === businessId && inRange(p.paymentDate));
+    let cashReceived = 0;
+    let momoReceived = 0;
+    let bankReceived = 0;
+    for (const p of payments) {
+      const m = String(p.method || '').toLowerCase();
+      const amt = Number(p.amount || 0);
+      if (m.includes('momo') || m.includes('mobile')) momoReceived += amt;
+      else if (m.includes('bank') || m.includes('transfer') || m.includes('card') || m.includes('cheque')) bankReceived += amt;
+      else cashReceived += amt;
+    }
+
+    const expenses = (db.expenses || []).filter((e) => e.businessId === businessId && inRange(e.date));
+    const operatingExpenses = Math.round(expenses.reduce((s, e) => s + Number(e.amount || 0), 0) * 100) / 100;
+    const expCatMap = new Map<string, number>();
+    for (const e of expenses) {
+      const cat = String(e.category || 'Other Expenses').trim() || 'Other Expenses';
+      expCatMap.set(cat, (expCatMap.get(cat) || 0) + Number(e.amount || 0));
+    }
+    const expensesByCategory = Array.from(expCatMap.entries())
+      .map(([category, amount]) => ({ category, amount: Math.round(amount * 100) / 100 }))
+      .sort((a, b) => b.amount - a.amount);
+
+    const grossProfit = Math.round((totalRevenue - productionCost) * 100) / 100;
+    const netOperatingProfit = Math.round((grossProfit - operatingExpenses) * 100) / 100;
+
+    const stockItems = (db.stockItems || []).filter((s) => s.businessId === businessId);
+    const rawMaterialsValue = Math.round(
+      stockItems.reduce((s, i) => s + Number(i.quantityOnHand || 0) * Number(i.unitCost || 0), 0) * 100
+    ) / 100;
+    const finishedGoods = db.waterFinishedGoods!.filter((f) => f.businessId === businessId);
+    const finishedGoodsBags = finishedGoods.reduce((s, f) => s + Number(f.closingBags || 0), 0);
+    const finishedGoodsValue = Math.round(
+      finishedGoods.reduce((s, f) => s + Number(f.closingBags || 0) * Number(f.avgUnitCost || 0), 0) * 100
+    ) / 100;
+    const ledgerCount = db.waterInventoryTransactions!.filter(
+      (t) => t.businessId === businessId && inRange(t.recordedAt)
+    ).length;
+
+    const deliveries = db.waterDeliveries!.filter((d) => d.businessId === businessId && inRange(d.dispatchDate));
+    const driverMap = new Map<string, { driverName: string; trips: number; dispatchedBags: number; deliveredBags: number; returnedBags: number; expenses: number }>();
+    for (const d of deliveries) {
+      const name = String(d.driverName || 'Unassigned').trim() || 'Unassigned';
+      const entry = driverMap.get(name) || {
+        driverName: name,
+        trips: 0,
+        dispatchedBags: 0,
+        deliveredBags: 0,
+        returnedBags: 0,
+        expenses: 0,
+      };
+      entry.trips += 1;
+      entry.dispatchedBags += Number(d.quantityDispatchedBags || 0);
+      entry.deliveredBags += Number(d.quantityDeliveredBags || 0);
+      entry.returnedBags += Number(d.returnedBags || 0);
+      entry.expenses = Math.round((entry.expenses + Number(d.deliveryCharges || 0)) * 100) / 100;
+      driverMap.set(name, entry);
+    }
+
+    const qc = db.waterQualityRecords!.filter((q) => q.businessId === businessId && inRange(q.testDate));
+    const maint = db.waterMaintenanceLogs!.filter((m) => m.businessId === businessId && inRange(m.serviceDate));
+
+    res.json({
+      businessId,
+      fromDate,
+      toDate,
+      production: {
+        batchCount: batches.length,
+        plannedBags,
+        actualBags,
+        approvedBags,
+        damagedBags,
+        rejectedSachets,
+        efficiencyPct,
+        downtimeMins: productionDowntimeMins,
+        productionCost,
+        avgCostPerBag,
+        rows: batches.map((b) => ({
+          id: b.id,
+          batchNumber: b.batchNumber,
+          productionDate: b.productionDate,
+          productName: b.productName,
+          shift: b.shift,
+          plannedBags: b.plannedBags,
+          actualBags: b.actualBags,
+          approvedBags: b.approvedBags,
+          damagedBags: b.damagedBags,
+          totalBatchCost: b.totalBatchCost,
+          costPerBag: b.costPerBag,
+          status: b.status,
+        })),
+      },
+      financial: {
+        totalRevenue,
+        cashReceived: Math.round(cashReceived * 100) / 100,
+        momoReceived: Math.round(momoReceived * 100) / 100,
+        bankReceived: Math.round(bankReceived * 100) / 100,
+        creditSales,
+        totalReceivables,
+        productionCost,
+        operatingExpenses,
+        grossProfit,
+        netOperatingProfit,
+        expensesByCategory,
+      },
+      inventory: {
+        rawMaterialCount: stockItems.length,
+        rawMaterialsValue,
+        finishedGoodsBags,
+        finishedGoodsValue,
+        ledgerMovements: ledgerCount,
+        rawItems: stockItems.map((i) => ({
+          id: i.id,
+          sku: i.sku,
+          name: i.name,
+          unit: i.unit,
+          quantityOnHand: i.quantityOnHand,
+          reorderLevel: i.reorderLevel,
+          unitCost: i.unitCost,
+          totalValue: Math.round(Number(i.quantityOnHand || 0) * Number(i.unitCost || 0) * 100) / 100,
+        })),
+        finishedItems: finishedGoods,
+      },
+      distribution: {
+        totalDeliveries: deliveries.length,
+        dispatchedBags: deliveries.reduce((s, d) => s + Number(d.quantityDispatchedBags || 0), 0),
+        deliveredBags: deliveries.reduce((s, d) => s + Number(d.quantityDeliveredBags || 0), 0),
+        returnedBags: deliveries.reduce((s, d) => s + Number(d.returnedBags || 0), 0),
+        deliveryExpenses: Math.round(deliveries.reduce((s, d) => s + Number(d.deliveryCharges || 0), 0) * 100) / 100,
+        drivers: Array.from(driverMap.values()).sort((a, b) => b.deliveredBags - a.deliveredBags),
+      },
+      qualityAndMaintenance: {
+        qcTotal: qc.length,
+        qcPassed: qc.filter((q) => q.outcome === 'passed').length,
+        qcFailed: qc.filter((q) => q.outcome === 'failed').length,
+        qcPending: qc.filter((q) => q.outcome === 'pending').length,
+        maintenanceCount: maint.length,
+        maintenanceOpen: maint.filter((m) => m.status === 'open' || m.status === 'in_progress').length,
+        maintenanceCost: Math.round(maint.reduce((s, m) => s + Number(m.maintenanceCost || 0), 0) * 100) / 100,
+        maintenanceDowntimeMins: maint.reduce((s, m) => s + Number(m.downtimeMins || 0), 0),
+        maintenanceRows: maint,
+      },
+    });
   });
 
   const VALID_ASSET_CATEGORIES: readonly FixedAssetCategory[] = [

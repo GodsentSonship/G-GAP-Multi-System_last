@@ -101,6 +101,42 @@ export function SachetWaterDashboard({
     return waterProducts.every((p) => Number(p.sellingPrice || 0) <= 0);
   }, [waterProducts]);
 
+  const plantHealth = useMemo(() => {
+    const qc = (workspace?.waterQualityRecords || []).filter((q) => q.businessId === biz.id);
+    const qcPassed = qc.filter((q) => q.outcome === 'passed').length;
+    const qcFailed = qc.filter((q) => q.outcome === 'failed').length;
+    const qcPending = qc.filter((q) => q.outcome === 'pending').length;
+
+    const maint = (workspace?.waterMaintenanceLogs || []).filter((m) => m.businessId === biz.id);
+    const openFaults = maint.filter((m) => m.status === 'open').length;
+    const inProgress = maint.filter((m) => m.status === 'in_progress').length;
+    const maintCost = maint.reduce((s, m) => s + Number(m.maintenanceCost || 0), 0);
+
+    const todayMs = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00`).getTime();
+    const overdueServices = maint.filter((m) => {
+      if (!m.nextServiceDate) return false;
+      const d = new Date(`${m.nextServiceDate.slice(0, 10)}T00:00:00`).getTime();
+      return !Number.isNaN(d) && d < todayMs;
+    }).length;
+
+    const pendingReturns = (workspace?.waterReturns || []).filter(
+      (r) => r.businessId === biz.id && r.status === 'pending_inspection'
+    ).length;
+
+    return {
+      qcTotal: qc.length,
+      qcPassed,
+      qcFailed,
+      qcPending,
+      maintTotal: maint.length,
+      openFaults,
+      inProgress,
+      overdueServices,
+      maintCost,
+      pendingReturns,
+    };
+  }, [workspace?.waterQualityRecords, workspace?.waterMaintenanceLogs, workspace?.waterReturns, biz.id]);
+
   const loadSummary = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -524,6 +560,89 @@ export function SachetWaterDashboard({
               </table>
             </div>
           )}
+        </div>
+      </section>
+
+      {/* 6. Quality Control, Maintenance & Quick Actions */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-sky-800 dark:text-sky-300">
+            <FlaskConical className="h-4 w-4" />
+            Quality Control &amp; Plant Health
+          </h3>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate('/water/quality')}
+              className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-400 cursor-pointer"
+            >
+              Open QC
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/water/maintenance')}
+              className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-400 cursor-pointer"
+            >
+              Open Maintenance
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          <MetricCard
+            label="QC Checks Logged"
+            value={plantHealth.qcTotal}
+            sub={`${plantHealth.qcPassed} passed · ${plantHealth.qcPending} pending`}
+            tone={plantHealth.qcTotal > 0 && plantHealth.qcFailed === 0 ? 'emerald' : 'default'}
+          />
+          <MetricCard
+            label="QC Failed Batches"
+            value={plantHealth.qcFailed}
+            sub="Require review / hold"
+            tone={plantHealth.qcFailed > 0 ? 'rose' : 'emerald'}
+          />
+          <MetricCard
+            label="Open Machine Faults"
+            value={plantHealth.openFaults}
+            sub={`${plantHealth.inProgress} in progress`}
+            tone={plantHealth.openFaults > 0 ? 'rose' : 'emerald'}
+          />
+          <MetricCard
+            label="Overdue Services"
+            value={plantHealth.overdueServices}
+            sub={`Maint. cost: ${formatMoney(plantHealth.maintCost)}`}
+            tone={plantHealth.overdueServices > 0 ? 'amber' : 'default'}
+          />
+          <MetricCard
+            label="Returns Pending QC"
+            value={plantHealth.pendingReturns}
+            sub="Awaiting inspection"
+            tone={plantHealth.pendingReturns > 0 ? 'amber' : 'default'}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {[
+            { label: 'Water Reports & Analytics', to: '/water/reports', icon: CheckCircle2 },
+            { label: 'Returns & Damaged', to: '/water/returns', icon: RotateCcw },
+            { label: 'Distributors', to: '/water/distributors', icon: Users },
+            { label: 'Plant Settings & Pricing', to: '/water/settings', icon: Wrench },
+          ].map((action) => {
+            const Icon = action.icon;
+            return (
+              <button
+                key={action.to}
+                type="button"
+                onClick={() => navigate(action.to)}
+                className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-left text-xs font-medium text-foreground hover:border-sky-400 hover:bg-sky-50/60 dark:hover:bg-sky-950/30 transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Icon className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                  <span className="truncate">{action.label}</span>
+                </span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              </button>
+            );
+          })}
         </div>
       </section>
     </div>

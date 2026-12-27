@@ -68,6 +68,24 @@ export const PERMISSION_SECTIONS: PermissionSectionDef[] = [
     ],
   },
   {
+    id: 'sachet_water',
+    label: 'Sachet Water Production & Distribution',
+    parentKey: 'operations',
+    description: 'Production batches, raw materials, finished goods, QC, deliveries, maintenance, reports, and plant settings.',
+    items: [
+      { key: '/water/production', label: 'Production Management', description: 'Plan, record, and approve sachet water batches', parentKey: 'operations' },
+      { key: '/water/materials', label: 'Raw Materials Ledger', description: 'Track packaging film, chemicals, filters, and movements', parentKey: 'inventory' },
+      { key: '/water/finished-goods', label: 'Finished Products', description: 'Track finished bags stock and authorised adjustments', parentKey: 'operations' },
+      { key: '/water/quality', label: 'Quality Control', description: 'Log lab inspections, UV/filter checks, and approvals', parentKey: 'operations' },
+      { key: '/water/deliveries', label: 'Delivery & Distribution', description: 'Dispatch invoice-linked orders and track drivers', parentKey: 'operations' },
+      { key: '/water/distributors', label: 'Distributors', description: 'Manage distributor territories and commercial terms', parentKey: 'sales' },
+      { key: '/water/returns', label: 'Returns & Damaged', description: 'Inspect returned bags and restock saleable goods', parentKey: 'operations' },
+      { key: '/water/maintenance', label: 'Machine Maintenance', description: 'Log machine faults, repairs, downtime, and servicing', parentKey: 'operations' },
+      { key: '/water/reports', label: 'Water Reports & Analytics', description: 'Production, P&L, inventory, distribution, and QC reports', parentKey: 'reports' },
+      { key: '/water/settings', label: 'Water Settings', description: 'Product sizes, packaging defaults, pricing, and QC limits', parentKey: 'settings' },
+    ],
+  },
+  {
     id: 'momo',
     label: 'Mobile Money (MoMo)',
     parentKey: 'finance',
@@ -459,6 +477,9 @@ export function getRequiredPermissionForPath(rawPath: string): RequiredAccess {
   }
 
   // Sachet Water Production & Distribution
+  if (path === '/water/reports' || path.startsWith('/water/reports/')) {
+    return 'reports';
+  }
   if (path === '/water/settings' || path.startsWith('/water/settings/')) {
     return 'settings';
   }

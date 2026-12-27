@@ -153,6 +153,7 @@ import {
 } from './components/LaundryExtraPages';
 import { isColdStoreBusiness } from './lib/coldStoreConfig';
 import { isWarehouseBusiness } from './lib/warehouseConfig';
+import { isSachetWaterBusiness } from './lib/sachetWaterConfig';
 import {
   ColdStoreAccountsPage,
   ColdStoreBoardPage,
@@ -169,10 +170,7 @@ import {
   WarehouseFleetPage,
   WarehouseStockPage,
 } from './components/WarehousePages';
-import {
-  SachetWaterSettingsPage,
-  WaterMaintenancePage,
-} from './components/SachetWaterPages';
+import { SachetWaterSettingsPage } from './components/SachetWaterPages';
 import {
   WaterMaterialsPage,
   WaterProductionPage,
@@ -186,6 +184,30 @@ import {
   WaterDistributorsPage,
   WaterReturnsPage,
 } from './components/SachetWaterDistributionPages';
+import {
+  WaterMaintenancePage,
+  WaterReportsPage,
+} from './components/SachetWaterMaintenanceReportsPages';
+import {
+  WaterCustomersPage,
+  WaterItemsPage,
+  WaterNewPriceSheetPage,
+  WaterPriceSheetDetailPage,
+  WaterPriceSheetsListPage,
+  WaterSuppliersPage,
+} from './components/SachetWaterSalesPages';
+import {
+  WaterDebtorsPage,
+  WaterInvoiceDetailPage,
+  WaterInvoiceFormPage,
+  WaterInvoicesPage,
+  WaterMessagesPage,
+  WaterPaymentsPage,
+  WaterQuotationDetailPage,
+  WaterQuotationFormPage,
+  WaterQuotationsPage,
+  WaterStatementsPage,
+} from './components/SachetWaterOrdersPages';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authLoading, workspaceLoading, workspace, activeBusiness, path, navigate } = useApp();
@@ -277,6 +299,7 @@ function AppRouter() {
   const isLaundry = isLaundryBusiness(activeBusiness);
   const isColdStore = isColdStoreBusiness(activeBusiness);
   const isWarehouse = isWarehouseBusiness(activeBusiness);
+  const isSachetWater = isSachetWaterBusiness(activeBusiness);
 
   // Public Corporate Website & Customer Self-Service Routes
   if (path === '/') return <HomePage />;
@@ -356,68 +379,102 @@ function AppRouter() {
       return <BusinessDetailPage businessId={bizId} initialTab={tabParam} />;
     }
 
-    // Sales (dedicated Laundry Service suite; Printing Services & others remain untouched)
-    if (path === '/sales/customers') return isLaundry ? <LaundryCustomersPage /> : <CustomersPage />;
-    if (path === '/sales/suppliers') return isLaundry ? <LaundrySuppliersPage /> : <SuppliersPage />;
-    if (path === '/sales/items') return isLaundry ? <LaundryItemsPage /> : <ItemsPage />;
+    // Sales (dedicated Laundry & Sachet Water suites; Printing Services & others remain untouched)
+    if (path === '/sales/customers') {
+      if (isSachetWater) return <WaterCustomersPage />;
+      return isLaundry ? <LaundryCustomersPage /> : <CustomersPage />;
+    }
+    if (path === '/sales/suppliers') {
+      if (isSachetWater) return <WaterSuppliersPage />;
+      return isLaundry ? <LaundrySuppliersPage /> : <SuppliersPage />;
+    }
+    if (path === '/sales/items') {
+      if (isSachetWater) return <WaterItemsPage />;
+      return isLaundry ? <LaundryItemsPage /> : <ItemsPage />;
+    }
     if (path === '/sales/sample-prices') {
+      if (isSachetWater) return <WaterPriceSheetsListPage />;
       return isLaundry ? <LaundrySamplePricesListPage /> : <SamplePricesListPage />;
     }
     if (path === '/sales/sample-prices/new') {
+      if (isSachetWater) return <WaterNewPriceSheetPage />;
       return isLaundry ? <LaundryNewSamplePriceListPage /> : <NewSamplePriceListPage />;
     }
     if (path.startsWith('/sales/sample-prices/')) {
       const sampleId = path.replace('/sales/sample-prices/', '');
+      if (isSachetWater) return <WaterPriceSheetDetailPage sampleId={sampleId} />;
       return isLaundry ? (
         <LaundrySamplePriceDetailPage sampleId={sampleId} />
       ) : (
         <SamplePriceDetailPage sampleId={sampleId} />
       );
     }
-    if (path === '/sales/quotations') return isLaundry ? <LaundryQuotationsPage /> : <QuotationsPage />;
+    if (path === '/sales/quotations') {
+      if (isSachetWater) return <WaterQuotationsPage />;
+      return isLaundry ? <LaundryQuotationsPage /> : <QuotationsPage />;
+    }
     if (path === '/sales/quotations/new') {
+      if (isSachetWater) return <WaterQuotationFormPage />;
       return isLaundry ? <LaundryQuotationFormPage /> : <NewQuotationPage />;
     }
     if (path.startsWith('/sales/quotations/')) {
       const rest = path.replace('/sales/quotations/', '');
       if (rest.endsWith('/edit')) {
         const quoteId = rest.slice(0, -'/edit'.length);
+        if (isSachetWater) return <WaterQuotationFormPage quoteId={quoteId} />;
         return isLaundry ? (
           <LaundryQuotationFormPage quoteId={quoteId} />
         ) : (
           <EditQuotationPage quoteId={quoteId} />
         );
       }
+      if (isSachetWater) return <WaterQuotationDetailPage quoteId={rest} />;
       return isLaundry ? (
         <LaundryQuotationDetailPage quoteId={rest} />
       ) : (
         <QuotationDetailPage quoteId={rest} />
       );
     }
-    if (path === '/sales/invoices') return isLaundry ? <LaundryInvoicesPage /> : <InvoicesPage />;
+    if (path === '/sales/invoices') {
+      if (isSachetWater) return <WaterInvoicesPage />;
+      return isLaundry ? <LaundryInvoicesPage /> : <InvoicesPage />;
+    }
     if (path === '/sales/invoices/new') {
+      if (isSachetWater) return <WaterInvoiceFormPage />;
       return isLaundry ? <LaundryInvoiceFormPage /> : <NewInvoicePage />;
     }
     if (path.startsWith('/sales/invoices/')) {
       const rest = path.replace('/sales/invoices/', '');
       if (rest.endsWith('/edit')) {
         const invId = rest.slice(0, -'/edit'.length);
+        if (isSachetWater) return <WaterInvoiceFormPage invoiceId={invId} />;
         return isLaundry ? (
           <LaundryInvoiceFormPage invoiceId={invId} />
         ) : (
           <EditInvoicePage invoiceId={invId} />
         );
       }
+      if (isSachetWater) return <WaterInvoiceDetailPage invoiceId={rest} />;
       return isLaundry ? (
         <LaundryInvoiceDetailPage invoiceId={rest} />
       ) : (
         <InvoiceDetailPage invoiceId={rest} />
       );
     }
-    if (path === '/sales/payments') return isLaundry ? <LaundryPaymentsPage /> : <PaymentsPage />;
-    if (path === '/sales/debtors') return isLaundry ? <LaundryDebtorsPage /> : <DebtorsPage />;
-    if (path === '/sales/statements') return isLaundry ? <LaundryStatementsPage /> : <StatementsPage />;
+    if (path === '/sales/payments') {
+      if (isSachetWater) return <WaterPaymentsPage />;
+      return isLaundry ? <LaundryPaymentsPage /> : <PaymentsPage />;
+    }
+    if (path === '/sales/debtors') {
+      if (isSachetWater) return <WaterDebtorsPage />;
+      return isLaundry ? <LaundryDebtorsPage /> : <DebtorsPage />;
+    }
+    if (path === '/sales/statements') {
+      if (isSachetWater) return <WaterStatementsPage />;
+      return isLaundry ? <LaundryStatementsPage /> : <StatementsPage />;
+    }
     if (path === '/sales/messages' || path === '/message-center') {
+      if (isSachetWater) return <WaterMessagesPage />;
       return isLaundry ? <LaundryMessagesPage /> : <CustomerMessagesPage />;
     }
 
@@ -447,6 +504,7 @@ function AppRouter() {
     if (path === '/water/distributors') return <WaterDistributorsPage />;
     if (path === '/water/returns') return <WaterReturnsPage />;
     if (path === '/water/maintenance') return <WaterMaintenancePage />;
+    if (path === '/water/reports') return <WaterReportsPage />;
     if (path === '/water/settings') return <SachetWaterSettingsPage />;
     if (path === '/industry/print-jobs') return <PrintJobsPage />;
     if (path === '/inventory/stock') {
@@ -478,7 +536,10 @@ function AppRouter() {
     if (path === '/finance/taxes') return <GraTaxesPage />;
     if (path === '/finance/monthly') return <MonthlyReportPage />;
     if (path === '/finance/reports') return <FinancialSummaryPage />;
-    if (path === '/reports') return isLaundry ? <LaundryReportsCentrePage /> : <ReportsCentrePage />;
+    if (path === '/reports') {
+      if (isSachetWater) return <WaterReportsPage />;
+      return isLaundry ? <LaundryReportsCentrePage /> : <ReportsCentrePage />;
+    }
     if (path === '/reports/service-reviews' || path === '/service-reviews') {
       return isLaundry ? <LaundryServiceReviewsPage /> : <ServiceReviewsPage />;
     }

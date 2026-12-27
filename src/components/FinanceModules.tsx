@@ -46,6 +46,7 @@ import { downloadFinancialReportPdf, type ReportPdfRow } from '../lib/receiptPdf
 import { LAUNDRY_EXPENSE_CATEGORIES, isLaundryBusiness } from '../lib/laundryConfig';
 import { COLD_STORE_EXPENSE_CATEGORIES, isColdStoreBusiness } from '../lib/coldStoreConfig';
 import { WAREHOUSE_EXPENSE_CATEGORIES, isWarehouseBusiness } from '../lib/warehouseConfig';
+import { WATER_EXPENSE_CATEGORIES, isSachetWaterBusiness } from '../lib/sachetWaterConfig';
 import type {
   AccountAuditReport,
   PayrollRun,
@@ -83,12 +84,15 @@ export function ExpensesPage() {
   const isLaundry = isLaundryBusiness(activeBusiness);
   const isColdStore = isColdStoreBusiness(activeBusiness);
   const isWarehouse = isWarehouseBusiness(activeBusiness);
+  const isSachetWater = isSachetWaterBusiness(activeBusiness);
   const expenseCategories = isLaundry
     ? LAUNDRY_EXPENSE_CATEGORIES
     : isColdStore
     ? ([...COLD_STORE_EXPENSE_CATEGORIES] as string[])
     : isWarehouse
     ? ([...WAREHOUSE_EXPENSE_CATEGORIES] as string[])
+    : isSachetWater
+    ? ([...WATER_EXPENSE_CATEGORIES] as string[])
     : EXPENSE_CATEGORIES;
   const accounts = (workspace?.moneyAccounts || []).filter((a) => a.businessId === bizId);
   const allExpenses = useMemo(
@@ -121,7 +125,7 @@ export function ExpensesPage() {
       ...prev,
       category: expenseCategories.includes(prev.category) ? prev.category : expenseCategories[0],
     }));
-  }, [bizId, isLaundry, isColdStore, isWarehouse]);
+  }, [bizId, isLaundry, isColdStore, isWarehouse, isSachetWater]);
 
   const thisMonthPrefix = new Date().toISOString().slice(0, 7);
   const totalAll = allExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
