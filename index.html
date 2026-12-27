@@ -29,9 +29,31 @@
       rel="stylesheet"
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Lora:wght@400;500;600;700&family=Manrope:wght@400;500;600;700&family=Work+Sans:wght@400;500;600;700&display=swap"
     />
+    <style>
+      .ggap-boot{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:24px;background:#fafbf7;color:#14281d;font-family:'Manrope','Work Sans',system-ui,-apple-system,sans-serif;text-align:center}
+      .ggap-boot-logo{width:80px;height:80px;border-radius:16px;border:1px solid #dfe6e0;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.06);display:flex;align-items:center;justify-content:center;overflow:hidden}
+      .ggap-boot-logo img{width:100%;height:100%;object-fit:contain;padding:8px}
+      .ggap-boot-title{margin:0;font-size:20px;font-weight:700;letter-spacing:-0.02em;color:#14281d}
+      .ggap-boot-dots{color:#1b5e3a}
+      .ggap-boot-sub{margin:4px 0 0;font-size:14px;font-weight:500;color:#526b5c}
+      .ggap-boot-bar{width:192px;height:6px;border-radius:999px;background:#e4ece6;overflow:hidden}
+      .ggap-boot-fill{height:100%;width:45%;border-radius:999px;background:#1b5e3a;animation:ggap-slide 1.25s ease-in-out infinite}
+      @keyframes ggap-slide{0%{transform:translateX(-100%)}100%{transform:translateX(230%)}}
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="ggap-boot">
+        <div class="ggap-boot-logo">
+          <img src="/api/public/global-logo" alt="G'GAP Tech logo" />
+        </div>
+        <div>
+          <h1 class="ggap-boot-title">G'GAP Tech <span class="ggap-boot-dots">...</span></h1>
+          <p class="ggap-boot-sub">Initializing</p>
+        </div>
+        <div class="ggap-boot-bar"><div class="ggap-boot-fill"></div></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

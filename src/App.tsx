@@ -113,6 +113,7 @@ import {
   canAccessPath,
   getRequiredPermissionForPath,
 } from './lib/permissions';
+import { InitializingScreen } from './components/InitializingScreen';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authLoading, workspaceLoading, workspace, activeBusiness, path, navigate } = useApp();
@@ -124,11 +125,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }, [authLoading, user, navigate]);
 
   if (authLoading || (!workspace && workspaceLoading)) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
-        Loading G'GAP Multi-System...
-      </div>
-    );
+    return <InitializingScreen />;
   }
 
   if (!user) return null;

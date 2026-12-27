@@ -18,6 +18,7 @@ import {
   entryFlowBadge,
   entryTypeLabel,
 } from './DailyClosingDaybook';
+import { DailyClosingAiAssistant } from './DailyClosingAiAssistant';
 import { DailyClosingHistory } from './DailyClosingHistory';
 import type {
   DailyClosingBankReconciliation,
@@ -1260,6 +1261,62 @@ export function DailyClosingPage() {
         </div>
       ) : (
         <form onSubmit={submitClosing} className="space-y-5">
+          {/* AI Closing Assistant — simple guided form + preview before filling */}
+          <DailyClosingAiAssistant
+            businessId={bizId}
+            closingDate={closingDate}
+            currency={currency}
+            isCeo={isCeo}
+            bankAccounts={bankAccounts}
+            momoAccounts={momoAccounts}
+            onError={(msg) => toast(msg, 'error')}
+            onApply={(payload) => {
+              if (payload.entries.length > 0) {
+                setDaybookEntries((prev) => [...prev, ...payload.entries]);
+              }
+              if (payload.actualCash !== null) {
+                setActualCashInput(String(payload.actualCash));
+              }
+              if (payload.actualMomo !== null) {
+                setActualMomoInput(String(payload.actualMomo));
+              }
+              let multiBankNeedsPick = false;
+              if (payload.bankActuals.length > 0) {
+                setBankActualInputs((prev) => {
+                  const next = { ...prev };
+                  for (const ba of payload.bankActuals) {
+                    next[ba.moneyAccountId] = String(ba.amount);
+                  }
+                  return next;
+                });
+              } else if (payload.actualBank !== null) {
+                if (bankAccounts.length === 1) {
+                  setBankActualInputs((prev) => ({
+                    ...prev,
+                    [bankAccounts[0].id]: String(payload.actualBank),
+                  }));
+                } else if (bankAccounts.length > 1) {
+                  multiBankNeedsPick = true;
+                } else {
+                  setActualBankInput(String(payload.actualBank));
+                }
+              }
+              if (payload.notes) {
+                setNotes((prev) => (prev.trim() ? `${prev.trim()}\n${payload.notes}` : payload.notes));
+              }
+              toast(
+                multiBankNeedsPick
+                  ? `Form filled! You have multiple bank accounts — enter ${formatMoney(payload.actualBank!, currency)} on the matching bank account in Step 2 before submitting.`
+                  : isCeo
+                    ? 'Form filled from AI preview. Please review the Cash Book summary below before approving.'
+                    : 'Form filled from AI preview. Please review below and submit for CEO confirmation.'
+              );
+              setTimeout(() => {
+                document.getElementById('dc-cash-book-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 80);
+            }}
+          />
+
           {/* Confirmed Morning Opening Cash (when recorded on Welcome page) */}
           {confirmedOpeningCash !== null && (
             <section className="rounded-xl border border-emerald-500/35 bg-emerald-500/5 px-4 py-3 text-xs">
@@ -1740,7 +1797,7 @@ export function DailyClosingPage() {
               STEP 3: SIMPLE CASH BOOK CHECK & CLOSE THE DAY
               One single clear table following standard cash-book accounting!
               ================================================================ */}
-          <section className="rounded-xl border border-border bg-card p-5 space-y-4">
+          <section id="dc-cash-book-review" className="rounded-xl border border-border bg-card p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="flex items-start gap-2.5">
                 <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground mt-0.5">
@@ -2041,7 +2098,9 @@ export function DailyClosingPage() {
                   ? 'Saving...'
                   : editingClosing
                     ? 'Save CEO Changes'
-                    : 'Approve & Close Day'}
+                    : isCeo
+                      ? 'Approve & Close Day'
+                      : 'Submit for CEO Confirmation'}
               </button>
             </div>
           </section>

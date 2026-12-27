@@ -19,6 +19,7 @@ import type {
   CustomFormQuestion,
   Customer,
   CustomerCreditEntry,
+  DailyClosingEntry,
   DailyClosingRecord,
   DefaultStaffLoginInfo,
   Department,
@@ -1726,6 +1727,31 @@ export const api = {
     }),
   submitEodStockCount: (body: Record<string, unknown>) =>
     request<{ count: StockCountRecord; stockItems: StockItem[] }>('/api/workspace/stock/eod-count', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  analyzeDailyClosingWithAi: (body: {
+    businessId: string;
+    closingDate: string;
+    details: string;
+    cashCounted?: string;
+    momoAmount?: string;
+    bankAmount?: string;
+  }) =>
+    request<{
+      analysis: {
+        summary: string;
+        actualCash: number | null;
+        actualMomo: number | null;
+        actualBank: number | null;
+        bankActuals: Array<{ moneyAccountId: string; amount: number }>;
+        entries: DailyClosingEntry[];
+        notes: string;
+        warnings: string[];
+        tips: string[];
+        questions: string[];
+      };
+    }>('/api/workspace/daily-closings/ai-analyze', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

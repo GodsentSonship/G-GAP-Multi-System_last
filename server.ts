@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import { GoogleGenAI } from '@google/genai';
 import {
   appendAudit,
   awaitRequestSave,
@@ -14170,6 +14171,338 @@ async function startServer() {
       reason: 'opening_cash_updated',
     });
     res.json({ confirmation: existing });
+  });
+
+  // AI-Assisted Daily Closing Analyzer (Gemini Interactions API — server-side only)
+  // Parses plain-language end-of-day details into structured Daybook entries + counted balances,
+  // warns about duplicates/mistakes, and returns a preview for the user to verify before submitting.
+  app.post('/api/workspace/daily-closings/ai-analyze', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'AI Daily Closing Assistant is not configured yet. Please check GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const closingDate = String(req.body.closingDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(closingDate)) {
+      res.status(400).json({ error: 'Invalid closing date format. Expected YYYY-MM-DD.' });
+      return;
+    }
+
+    const details = String(req.body.details || '').trim();
+    const rawCashHint = req.body.cashCounted;
+    const rawMomoHint = req.body.momoAmount;
+    const rawBankHint = req.body.bankAmount;
+    const hasNumericHint =
+      (rawCashHint !== undefined && rawCashHint !== '' && Number.isFinite(Number(rawCashHint))) ||
+      (rawMomoHint !== undefined && rawMomoHint !== '' && Number.isFinite(Number(rawMomoHint))) ||
+      (rawBankHint !== undefined && rawBankHint !== '' && Number.isFinite(Number(rawBankHint)));
+
+    if (!details && !hasNumericHint) {
+      res.status(400).json({
+        error: 'Describe what happened today or enter at least one counted amount to analyze.',
+      });
+      return;
+    }
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const isCeoUser = req.authUser!.role === 'ceo';
+    const business = db.businesses.find((b) => b.id === businessId);
+    const currency = business?.currency || 'GHS';
+    const bizAccounts = db.moneyAccounts.filter((a) => a.businessId === businessId);
+    const kindById = new Map<string, 'cash' | 'momo' | 'bank'>();
+    for (const a of bizAccounts) kindById.set(a.id, a.kind);
+
+    const paymentsOnDate = (db.payments || []).filter(
+      (p) => p.businessId === businessId && (p.paymentDate || '').startsWith(closingDate)
+    );
+    const expensesOnDate = (db.expenses || []).filter(
+      (e) =>
+        e.businessId === businessId &&
+        (e.date || '').startsWith(closingDate) &&
+        e.source !== 'daily_closing'
+    );
+
+    const systemPaymentsSummary = paymentsOnDate.map((p) => ({
+      amount: round2(Number(p.amount || 0)),
+      channel: resolvePaymentChannelKind(p, kindById),
+      customer: p.customerName || 'Walk-in',
+      invoice: p.invoiceNumber || undefined,
+      reference: p.reference || undefined,
+    }));
+    const systemExpensesSummary = expensesOnDate.map((ex) => {
+      const ch = ex.moneyAccountId ? kindById.get(ex.moneyAccountId) || 'cash' : 'cash';
+      return {
+        amount: round2(Number(ex.amount || 0)),
+        channel: ch,
+        category: ex.category,
+        description: ex.description,
+      };
+    });
+
+    const openingConf = (db.openingCashConfirmations || []).find(
+      (o) => o.businessId === businessId && o.businessDate === closingDate
+    );
+
+    // Strictly hide overall MoMo & Bank account balances from non-CEO staff prompts
+    const asOfBalances = isCeoUser
+      ? computeAccountBalancesAsOfClosingDate(db, businessId, closingDate)
+      : null;
+
+    const accountListContext = bizAccounts.map((a) => ({
+      id: a.id,
+      name: a.name,
+      kind: a.kind,
+      ...(isCeoUser && asOfBalances
+        ? { currentBalanceBeforeClosing: round2(asOfBalances.get(a.id) ?? Number(a.balance || 0)) }
+        : {}),
+    }));
+
+    const sysCashIn = round2(
+      systemPaymentsSummary.filter((p) => p.channel === 'cash').reduce((s, p) => s + p.amount, 0)
+    );
+    const sysMomoIn = round2(
+      systemPaymentsSummary.filter((p) => p.channel === 'momo').reduce((s, p) => s + p.amount, 0)
+    );
+    const sysBankIn = round2(
+      systemPaymentsSummary.filter((p) => p.channel === 'bank').reduce((s, p) => s + p.amount, 0)
+    );
+    const sysCashOut = round2(
+      systemExpensesSummary.filter((e) => e.channel === 'cash').reduce((s, e) => s + e.amount, 0)
+    );
+
+    const contextPayload = {
+      businessName: business?.name || 'Business',
+      closingDate,
+      currency,
+      userRole: isCeoUser ? 'ceo' : 'staff',
+      morningOpeningCashConfirmed: openingConf ? round2(openingConf.confirmedAmount) : null,
+      accounts: accountListContext,
+      alreadyRecordedInSystemToday: {
+        paymentsTotalByChannel: { cash: sysCashIn, momo: sysMomoIn, bank: sysBankIn },
+        payments: systemPaymentsSummary.slice(0, 40),
+        expenses: systemExpensesSummary.slice(0, 40),
+        cashNetInSystemToday: round2(sysCashIn - sysCashOut),
+      },
+      userInputs: {
+        plainLanguageNotes: details,
+        cashCountedField: rawCashHint !== '' && rawCashHint !== undefined ? Number(rawCashHint) : null,
+        momoField: rawMomoHint !== '' && rawMomoHint !== undefined ? Number(rawMomoHint) : null,
+        bankField: rawBankHint !== '' && rawBankHint !== undefined ? Number(rawBankHint) : null,
+      },
+    };
+
+    const systemInstruction = [
+      'You are an accurate, friendly accounting assistant helping a Ghanaian shop owner or staff member complete their Daily Closing Balance without mistakes.',
+      'Follow simple cash-book accounting: Opening + Money In - Money Out +/- Internal Transfers = Closing Balance.',
+      'CRITICAL RULES:',
+      '1. NEVER invent numbers that were not stated by the user.',
+      '2. NEVER create off_system_sale entries inside `entries` — the app auto-calculates walk-in/unrecorded sales from the counted closing balances minus system records.',
+      '3. Internal transfers (cash_deposit, momo_to_bank, bank_to_bank, momo_withdrawal, cash_to_momo, bank_drawing with drawingPurpose="to_cash") move money between accounts and must NOT be classified as expenses.',
+      '4. Allowed entry types in `entries`:',
+      '   - office_expense (channel: cash|momo|bank, include category & description)',
+      '   - personal_expense (channel: cash|momo|bank)',
+      '   - cash_deposit (channel: cash, targetAccountId = bank account id if mentioned or matched)',
+      '   - momo_to_bank (channel: momo, moneyAccountId = momo id, targetAccountId = bank id)',
+      '   - bank_to_bank (channel: bank, moneyAccountId = source bank id, targetAccountId = dest bank id)',
+      '   - bank_drawing (channel: bank, drawingPurpose: "to_cash" or "personal", moneyAccountId = bank id)',
+      '   - momo_withdrawal (channel: momo, moneyAccountId = momo id)',
+      '   - cash_to_momo (channel: cash, targetAccountId = momo id)',
+      '   - susu (channel: cash|momo)',
+      '5. Match bank/MoMo account names mentioned by the user to the exact `id` from `accounts`. If only one bank or MoMo account exists, use its id.',
+      '6. Check for possible DOUBLE-COUNTING: if the user mentions an expense or payment that looks identical to something in `alreadyRecordedInSystemToday`, do NOT add it to `entries` — instead add a clear warning explaining it is already recorded in the system.',
+      isCeoUser
+        ? '7. For CEO users, actualMomo and actualBank mean the END-OF-DAY closing account balances.'
+        : '7. For STAFF users, actualMomo and actualBank mean TOTAL MoMo / Bank transfers RECEIVED TODAY (including system invoice payments), NOT overall account balances. Never guess or reveal overall MoMo/Bank balances.',
+      '8. If a counted balance was NOT provided by the user, omit it from the JSON object.',
+      '9. Keep `summary`, `warnings`, `tips`, and `questions` concise, plain English, and mistake-prevention focused.',
+    ].join('\n');
+
+    const responseSchema = {
+      type: 'object',
+      properties: {
+        summary: { type: 'string', description: '1-2 sentence plain-English summary of what was extracted.' },
+        actualCash: { type: 'number', description: 'Physical cash counted in drawer at end of day, if stated.' },
+        actualMomo: { type: 'number', description: 'Closing MoMo balance (CEO) or total MoMo received today (Staff), if stated.' },
+        actualBank: { type: 'number', description: 'Closing bank balance (CEO) or total bank transfers received today (Staff), if stated.' },
+        bankActuals: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              moneyAccountId: { type: 'string' },
+              amount: { type: 'number' },
+            },
+            required: ['moneyAccountId', 'amount'],
+          },
+          description: 'Per-bank amounts when the user mentions specific bank accounts by name.',
+        },
+        entries: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              type: {
+                type: 'string',
+                enum: [
+                  'office_expense',
+                  'personal_expense',
+                  'cash_deposit',
+                  'momo_to_bank',
+                  'bank_to_bank',
+                  'bank_drawing',
+                  'momo_withdrawal',
+                  'cash_to_momo',
+                  'susu',
+                ],
+              },
+              channel: { type: 'string', enum: ['cash', 'momo', 'bank'] },
+              drawingPurpose: { type: 'string', enum: ['to_cash', 'personal'] },
+              moneyAccountId: { type: 'string' },
+              targetAccountId: { type: 'string' },
+              category: { type: 'string' },
+              description: { type: 'string' },
+              reference: { type: 'string' },
+              amount: { type: 'number' },
+            },
+            required: ['type', 'channel', 'description', 'amount'],
+          },
+        },
+        notes: { type: 'string', description: 'Concise closing notes or deposit slip references.' },
+        warnings: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Potential mistakes, duplicates, or missing details to warn the user about.',
+        },
+        tips: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '2-3 short plain-English checks to verify before submitting.',
+        },
+        questions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Anything unclear that the user should clarify.',
+        },
+      },
+      required: ['summary', 'entries', 'warnings', 'tips', 'questions'],
+    };
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction: systemInstruction,
+        input: JSON.stringify(contextPayload, null, 2),
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: responseSchema,
+        },
+        store: false,
+      });
+
+      const rawText = interaction.output_text?.trim() || '';
+      if (!rawText) {
+        res.status(502).json({ error: 'The AI assistant returned an empty response. Please try again.' });
+        return;
+      }
+
+      const parsedJson = JSON.parse(rawText) as Record<string, unknown>;
+      const rawEntries = Array.isArray(parsedJson.entries)
+        ? parsedJson.entries.filter(
+            (e) => e && typeof e === 'object' && String((e as Record<string, unknown>).type || '') !== 'off_system_sale'
+          )
+        : [];
+      const validated = parseDailyClosingEntries(rawEntries, bizAccounts);
+
+      const safeNum = (v: unknown): number | null => {
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null;
+        return round2(v);
+      };
+
+      const validBankIds = new Set(bizAccounts.filter((a) => a.kind === 'bank').map((a) => a.id));
+      const bankActuals: Array<{ moneyAccountId: string; amount: number }> = [];
+      if (Array.isArray(parsedJson.bankActuals)) {
+        for (const item of parsedJson.bankActuals) {
+          if (!item || typeof item !== 'object') continue;
+          const r = item as Record<string, unknown>;
+          const id = String(r.moneyAccountId || '');
+          const amt = safeNum(r.amount);
+          if (validBankIds.has(id) && amt !== null) {
+            bankActuals.push({ moneyAccountId: id, amount: amt });
+          }
+        }
+      }
+
+      const safeStringArray = (v: unknown): string[] =>
+        Array.isArray(v)
+          ? v
+              .map((s) => String(s || '').trim())
+              .filter(Boolean)
+              .slice(0, 6)
+          : [];
+
+      // Also prefer explicit numeric inputs from the form if user typed them directly
+      const explicitCash =
+        rawCashHint !== undefined && rawCashHint !== '' && Number.isFinite(Number(rawCashHint)) && Number(rawCashHint) >= 0
+          ? round2(Number(rawCashHint))
+          : safeNum(parsedJson.actualCash);
+      const explicitMomo =
+        rawMomoHint !== undefined && rawMomoHint !== '' && Number.isFinite(Number(rawMomoHint)) && Number(rawMomoHint) >= 0
+          ? round2(Number(rawMomoHint))
+          : safeNum(parsedJson.actualMomo);
+      const explicitBank =
+        rawBankHint !== undefined && rawBankHint !== '' && Number.isFinite(Number(rawBankHint)) && Number(rawBankHint) >= 0
+          ? round2(Number(rawBankHint))
+          : safeNum(parsedJson.actualBank);
+
+      res.json({
+        analysis: {
+          summary: String(parsedJson.summary || 'Analyzed your daily closing details.').trim(),
+          actualCash: explicitCash,
+          actualMomo: explicitMomo,
+          actualBank: explicitBank,
+          bankActuals,
+          entries: validated.entries.map((ent, idx) => ({
+            ...ent,
+            id: `ai-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+          })),
+          notes: String(parsedJson.notes || '').trim(),
+          warnings: safeStringArray(parsedJson.warnings),
+          tips: safeStringArray(parsedJson.tips),
+          questions: safeStringArray(parsedJson.questions),
+        },
+      });
+    } catch (err) {
+      const msg = (err as Error)?.message || 'Unable to analyze daily closing details right now.';
+      console.error('[AI Daily Closing] analysis error:', msg);
+      const status =
+        /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)
+          ? 503
+          : /RESOURCE_EXHAUSTED|429/i.test(msg)
+            ? 429
+            : 502;
+      res.status(status).json({
+        error:
+          status === 503
+            ? 'Gemini API key is invalid or not permitted. Please check Settings > Secrets.'
+            : status === 429
+              ? 'AI service is temporarily busy. Please try again in a moment.'
+              : 'Could not analyze your closing details right now. Please try again or fill the form directly.',
+      });
+    }
   });
 
   // Daily Closing (Cash/MoMo/Bank reconciliation + off-system movements + optional EOD stock count)
