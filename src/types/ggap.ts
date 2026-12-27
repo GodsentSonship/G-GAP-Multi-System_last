@@ -1513,6 +1513,9 @@ export interface BusinessLoan {
   tenureMonths?: number;
   balanceRemaining: number;
   monthlyInstallment: number;
+  applicationDate?: string;
+  disbursementDate?: string;
+  repaymentStartDate?: string;
   dueDate: string;
   purpose?: string;
   collateral?: string;

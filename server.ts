@@ -19461,6 +19461,14 @@ async function startServer() {
       Number.isFinite(rawInstallment) && rawInstallment > 0
         ? Math.round(rawInstallment * 100) / 100
         : computedInstallment;
+    const cleanDate = (v: unknown) => {
+      const s = String(v || '').trim().slice(0, 10);
+      return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+    };
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const applicationDate = cleanDate(req.body.applicationDate) || todayIso;
+    const disbursementDate = cleanDate(req.body.disbursementDate) || undefined;
+    const repaymentStartDate = cleanDate(req.body.repaymentStartDate) || undefined;
     const loan = {
       id: `loan-${Date.now()}`,
       businessId: req.body.businessId,
@@ -19471,6 +19479,9 @@ async function startServer() {
       tenureMonths,
       balanceRemaining: principal,
       monthlyInstallment,
+      applicationDate,
+      ...(disbursementDate ? { disbursementDate } : {}),
+      ...(repaymentStartDate ? { repaymentStartDate } : {}),
       dueDate: String(req.body.dueDate || '2027-12-31').slice(0, 20),
       purpose: String(req.body.purpose || '').trim(),
       collateral: String(req.body.collateral || '').trim(),
@@ -19564,6 +19575,20 @@ async function startServer() {
         loan.balanceRemaining = 0;
       }
     }
+    const cleanOptDate = (v: unknown) => {
+      const s = String(v || '').trim().slice(0, 10);
+      if (!s) return undefined;
+      return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : undefined;
+    };
+    if (req.body.applicationDate !== undefined) {
+      loan.applicationDate = cleanOptDate(req.body.applicationDate);
+    }
+    if (req.body.disbursementDate !== undefined) {
+      loan.disbursementDate = cleanOptDate(req.body.disbursementDate);
+    }
+    if (req.body.repaymentStartDate !== undefined) {
+      loan.repaymentStartDate = cleanOptDate(req.body.repaymentStartDate);
+    }
     if (req.body.dueDate !== undefined) {
       loan.dueDate = String(req.body.dueDate || '').trim().slice(0, 20) || loan.dueDate;
     }
@@ -19578,9 +19603,14 @@ async function startServer() {
     if (req.body.approvalStatus && ['pending', 'approved', 'declined', 'disbursed'].includes(req.body.approvalStatus)) {
       const prev = loan.approvalStatus;
       loan.approvalStatus = req.body.approvalStatus;
-      if (prev !== 'disbursed' && loan.approvalStatus === 'disbursed' && loan.disbursementAccountId) {
-        const ma = db.moneyAccounts.find((m) => m.id === loan.disbursementAccountId && m.businessId === loan.businessId);
-        if (ma) ma.balance = Math.round((ma.balance + loan.principal) * 100) / 100;
+      if (prev !== 'disbursed' && loan.approvalStatus === 'disbursed') {
+        if (!loan.disbursementDate) {
+          loan.disbursementDate = new Date().toISOString().slice(0, 10);
+        }
+        if (loan.disbursementAccountId) {
+          const ma = db.moneyAccounts.find((m) => m.id === loan.disbursementAccountId && m.businessId === loan.businessId);
+          if (ma) ma.balance = Math.round((ma.balance + loan.principal) * 100) / 100;
+        }
       }
     }
 

@@ -1,16 +1,38 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowRight,
+  Banknote,
+  Briefcase,
+  Building2,
+  Calculator,
+  CalendarCheck2,
+  CalendarClock,
+  CalendarPlus,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
+  CreditCard,
+  FileText,
+  Flag,
   Landmark,
+  Layers,
   Pencil,
+  Percent,
+  Phone,
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
   Trash2,
+  TrendingUp,
+  UserCheck,
   Wallet,
+  Wrench,
   X,
+  XCircle,
+  Zap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
@@ -28,9 +50,36 @@ interface ScheduledPeriod {
   paidRecord?: LoanRepaymentPeriod;
 }
 
+function addMonthsClampedIso(startIso: string, monthsToAdd: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startIso.slice(0, 10));
+  if (!m) return '';
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const targetFirst = new Date(Date.UTC(year, monthIdx + monthsToAdd, 1));
+  const lastDay = new Date(Date.UTC(targetFirst.getUTCFullYear(), targetFirst.getUTCMonth() + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(day, lastDay);
+  const dt = new Date(Date.UTC(targetFirst.getUTCFullYear(), targetFirst.getUTCMonth(), clampedDay));
+  return dt.toISOString().slice(0, 10);
+}
+
 function buildLoanSchedule(loan: BusinessLoan): ScheduledPeriod[] {
   const totalMonths = Math.max(1, Math.min(240, Math.round(Number(loan.tenureMonths || 12))));
+  let anchorDay: number | null = null;
   const baseDate = (() => {
+    if (loan.repaymentStartDate && /^\d{4}-\d{2}-\d{2}/.test(loan.repaymentStartDate)) {
+      const d = new Date(`${loan.repaymentStartDate.slice(0, 10)}T00:00:00Z`);
+      if (!Number.isNaN(d.getTime())) {
+        anchorDay = d.getUTCDate();
+        return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
+      }
+    }
+    if (loan.disbursementDate && /^\d{4}-\d{2}-\d{2}/.test(loan.disbursementDate)) {
+      const d = new Date(`${loan.disbursementDate.slice(0, 10)}T00:00:00Z`);
+      if (!Number.isNaN(d.getTime())) {
+        return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+      }
+    }
     if (loan.createdAt) {
       const d = new Date(loan.createdAt);
       if (!Number.isNaN(d.getTime())) return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
@@ -60,7 +109,10 @@ function buildLoanSchedule(loan: BusinessLoan): ScheduledPeriod[] {
     const dt = new Date(Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() + i, 1));
     const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
     const monthName = dt.toLocaleDateString('en-GH', { month: 'short', year: 'numeric', timeZone: 'UTC' });
-    const dueDt = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0));
+    const lastDay = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0)).getUTCDate();
+    const dueDt = new Date(
+      Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), anchorDay ? Math.min(anchorDay, lastDay) : lastDay)
+    );
     const dueIso = dueDt.toISOString().slice(0, 10);
     const periodKey = `M${i + 1}-${ym}`;
     list.push({
@@ -78,32 +130,120 @@ function buildLoanSchedule(loan: BusinessLoan): ScheduledPeriod[] {
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
-const LOAN_TYPE_LABELS: Record<NonNullable<BusinessLoan['loanType']>, string> = {
-  working_capital: 'Working Capital',
-  equipment: 'Equipment / Machinery',
-  expansion: 'Branch Expansion',
-  emergency: 'Emergency Bridge',
-  overdraft: 'Bank Overdraft',
-  other: 'Other Facility',
+type LoanTypeKey = NonNullable<BusinessLoan['loanType']>;
+type ApprovalStageKey = NonNullable<BusinessLoan['approvalStatus']>;
+
+const LOAN_TYPE_META: Record<
+  LoanTypeKey,
+  {
+    label: string;
+    desc: string;
+    icon: React.ComponentType<{ className?: string }>;
+    iconBg: string;
+    activeCard: string;
+    textAccent: string;
+  }
+> = {
+  working_capital: {
+    label: 'Working Capital',
+    desc: 'Daily cash flow & stock',
+    icon: Briefcase,
+    iconBg: 'bg-blue-500/12 text-blue-600 dark:text-blue-400',
+    activeCard: 'border-blue-500 bg-blue-500/8 ring-1 ring-blue-500/40',
+    textAccent: 'text-blue-700 dark:text-blue-300',
+  },
+  equipment: {
+    label: 'Equipment / Machinery',
+    desc: 'Machines, tools & assets',
+    icon: Wrench,
+    iconBg: 'bg-amber-500/12 text-amber-600 dark:text-amber-400',
+    activeCard: 'border-amber-500 bg-amber-500/8 ring-1 ring-amber-500/40',
+    textAccent: 'text-amber-700 dark:text-amber-300',
+  },
+  expansion: {
+    label: 'Branch Expansion',
+    desc: 'Growth & new locations',
+    icon: TrendingUp,
+    iconBg: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400',
+    activeCard: 'border-emerald-500 bg-emerald-500/8 ring-1 ring-emerald-500/40',
+    textAccent: 'text-emerald-700 dark:text-emerald-300',
+  },
+  emergency: {
+    label: 'Emergency Bridge',
+    desc: 'Short-term urgent gap',
+    icon: Zap,
+    iconBg: 'bg-rose-500/12 text-rose-600 dark:text-rose-400',
+    activeCard: 'border-rose-500 bg-rose-500/8 ring-1 ring-rose-500/40',
+    textAccent: 'text-rose-700 dark:text-rose-300',
+  },
+  overdraft: {
+    label: 'Bank Overdraft',
+    desc: 'Revolving bank credit line',
+    icon: CreditCard,
+    iconBg: 'bg-violet-500/12 text-violet-600 dark:text-violet-400',
+    activeCard: 'border-violet-500 bg-violet-500/8 ring-1 ring-violet-500/40',
+    textAccent: 'text-violet-700 dark:text-violet-300',
+  },
+  other: {
+    label: 'Other Facility',
+    desc: 'Director or custom loan',
+    icon: Layers,
+    iconBg: 'bg-slate-500/12 text-slate-600 dark:text-slate-300',
+    activeCard: 'border-slate-500 bg-slate-500/8 ring-1 ring-slate-500/40',
+    textAccent: 'text-slate-700 dark:text-slate-200',
+  },
+};
+
+const APPROVAL_STAGE_META: Record<
+  ApprovalStageKey,
+  {
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    activeCls: string;
+  }
+> = {
+  pending: {
+    label: 'Pending',
+    icon: Clock,
+    activeCls: 'border-amber-500 bg-amber-500/12 text-amber-800 dark:text-amber-300 font-semibold',
+  },
+  approved: {
+    label: 'Approved',
+    icon: CheckCircle2,
+    activeCls: 'border-sky-500 bg-sky-500/12 text-sky-800 dark:text-sky-300 font-semibold',
+  },
+  disbursed: {
+    label: 'Disbursed',
+    icon: Banknote,
+    activeCls: 'border-emerald-500 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 font-semibold',
+  },
+  declined: {
+    label: 'Declined',
+    icon: XCircle,
+    activeCls: 'border-rose-500 bg-rose-500/12 text-rose-800 dark:text-rose-300 font-semibold',
+  },
 };
 
 interface LoanFormState {
   mode: 'create' | 'edit';
   loanId?: string;
   lender: string;
-  loanType: NonNullable<BusinessLoan['loanType']>;
+  loanType: LoanTypeKey;
   principal: string;
   interestRate: string;
   tenureMonths: string;
   monthlyInstallment: string;
   balanceRemaining: string;
+  applicationDate: string;
+  disbursementDate: string;
+  repaymentStartDate: string;
   dueDate: string;
   purpose: string;
   collateral: string;
   guarantorName: string;
   guarantorPhone: string;
   disbursementAccountId: string;
-  approvalStatus: NonNullable<BusinessLoan['approvalStatus']>;
+  approvalStatus: ApprovalStageKey;
   status: BusinessLoan['status'];
 }
 
@@ -179,6 +319,7 @@ export function LoansManagementPanel({
   }, [loans, statusFilter, search]);
 
   function openCreateModal() {
+    const today = todayIso();
     setModal({
       mode: 'create',
       lender: '',
@@ -188,6 +329,9 @@ export function LoansManagementPanel({
       tenureMonths: '12',
       monthlyInstallment: '',
       balanceRemaining: '',
+      applicationDate: today,
+      disbursementDate: '',
+      repaymentStartDate: '',
       dueDate: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
       purpose: '',
       collateral: '',
@@ -200,6 +344,7 @@ export function LoansManagementPanel({
   }
 
   function openEditModal(loan: BusinessLoan) {
+    const fallbackApplied = loan.createdAt ? loan.createdAt.slice(0, 10) : todayIso();
     setModal({
       mode: 'edit',
       loanId: loan.id,
@@ -210,6 +355,9 @@ export function LoansManagementPanel({
       tenureMonths: String(loan.tenureMonths ?? 12),
       monthlyInstallment: String(loan.monthlyInstallment ?? ''),
       balanceRemaining: String(loan.balanceRemaining ?? 0),
+      applicationDate: loan.applicationDate || fallbackApplied,
+      disbursementDate: loan.disbursementDate || '',
+      repaymentStartDate: loan.repaymentStartDate || '',
       dueDate: loan.dueDate || new Date().toISOString().slice(0, 10),
       purpose: loan.purpose || '',
       collateral: loan.collateral || '',
@@ -259,6 +407,9 @@ export function LoansManagementPanel({
           interestRate: r,
           tenureMonths: m,
           monthlyInstallment: inst,
+          applicationDate: modal.applicationDate || undefined,
+          disbursementDate: modal.disbursementDate || undefined,
+          repaymentStartDate: modal.repaymentStartDate || undefined,
           dueDate: modal.dueDate,
           purpose: modal.purpose.trim(),
           collateral: modal.collateral.trim(),
@@ -276,6 +427,9 @@ export function LoansManagementPanel({
           tenureMonths: m,
           monthlyInstallment: inst,
           balanceRemaining: Math.max(0, Number(modal.balanceRemaining || 0)),
+          applicationDate: modal.applicationDate,
+          disbursementDate: modal.disbursementDate,
+          repaymentStartDate: modal.repaymentStartDate,
           dueDate: modal.dueDate,
           purpose: modal.purpose.trim(),
           collateral: modal.collateral.trim(),
@@ -575,7 +729,9 @@ export function LoansManagementPanel({
             const pct =
               l.principal > 0 ? Math.min(100, Math.round((paid / l.principal) * 100)) : 100;
             const disbAcct = accounts.find((a) => a.id === l.disbursementAccountId);
-            const loanTypeLabel = LOAN_TYPE_LABELS[l.loanType || 'working_capital'];
+            const typeMeta = LOAN_TYPE_META[l.loanType || 'working_capital'];
+            const TypeIcon = typeMeta.icon;
+            const loanTypeLabel = typeMeta.label;
             const schedule = buildLoanSchedule(l);
             const paidPeriodsCount = schedule.filter((s) => Boolean(s.paidRecord)).length;
             const customReps = (l.repayments || []).filter(
@@ -596,25 +752,30 @@ export function LoansManagementPanel({
               >
                 {/* Header Row */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      <span>{loanTypeLabel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{l.interestRate}% p.a.</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{l.tenureMonths || 12} months</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">Maturity {l.dueDate}</span>
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div
+                      className={`mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-lg ${typeMeta.iconBg}`}
+                    >
+                      <TypeIcon className="size-5" />
                     </div>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <span className={`font-medium ${typeMeta.textAccent}`}>{loanTypeLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{l.interestRate}% p.a.</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{l.tenureMonths || 12} months</span>
+                      </div>
 
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <h3 className="text-lg font-semibold text-foreground">{l.lender}</h3>
-                      <StatusLabel status={l.status} />
-                      {l.approvalStatus && (
-                        <span className="text-xs font-medium capitalize text-muted-foreground">
-                          · {l.approvalStatus}
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <h3 className="text-lg font-semibold text-foreground">{l.lender}</h3>
+                        <StatusLabel status={l.status} />
+                        {l.approvalStatus && (
+                          <span className="text-xs font-medium capitalize text-muted-foreground">
+                            · {l.approvalStatus}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -664,6 +825,50 @@ export function LoansManagementPanel({
                     <div className="text-xs text-muted-foreground">Monthly Installment</div>
                     <div className="mt-0.5 text-sm font-semibold text-foreground">
                       {formatMoney(l.monthlyInstallment, currency)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Key Timeline Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                  <div className="flex items-center gap-2 rounded-lg bg-sky-500/8 px-3 py-2 border border-sky-500/20">
+                    <CalendarPlus className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-sky-700/80 dark:text-sky-300/80">Applied</div>
+                      <div className="font-medium text-foreground tabular-nums truncate">
+                        {l.applicationDate
+                          ? formatDate(l.applicationDate)
+                          : l.createdAt
+                          ? formatDate(l.createdAt)
+                          : '—'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-lg bg-emerald-500/8 px-3 py-2 border border-emerald-500/20">
+                    <CalendarCheck2 className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">Disbursed</div>
+                      <div className="font-medium text-foreground tabular-nums truncate">
+                        {l.disbursementDate ? formatDate(l.disbursementDate) : 'Not set'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-lg bg-amber-500/8 px-3 py-2 border border-amber-500/20">
+                    <CalendarClock className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-amber-700/80 dark:text-amber-300/80">Repayment Began</div>
+                      <div className="font-medium text-foreground tabular-nums truncate">
+                        {l.repaymentStartDate ? formatDate(l.repaymentStartDate) : 'Not set'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-lg bg-violet-500/8 px-3 py-2 border border-violet-500/20">
+                    <Flag className="size-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-violet-700/80 dark:text-violet-300/80">Maturity Date</div>
+                      <div className="font-medium text-foreground tabular-nums truncate">
+                        {l.dueDate ? formatDate(l.dueDate) : '—'}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -969,314 +1174,671 @@ export function LoansManagementPanel({
         </div>
       )}
 
-      {/* Create / Edit Loan Facility Modal */}
-      {modal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="loan-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => !busy && setModal(null)}
-        >
-          <form
-            onSubmit={submitModal}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl rounded-xl border border-border bg-card p-6 text-card-foreground shadow-xl space-y-5 max-h-[90vh] overflow-y-auto"
+      {/* Redesigned Create / Edit Loan Facility Modal */}
+      {modal && (() => {
+        const applied = modal.applicationDate;
+        const disbursed = modal.disbursementDate;
+        const repayStart = modal.repaymentStartDate;
+        const maturity = modal.dueDate;
+        const dateWarnings: string[] = [];
+        if (applied && disbursed && disbursed < applied) {
+          dateWarnings.push('Disbursed date is earlier than the date applied for.');
+        }
+        if (disbursed && repayStart && repayStart < disbursed) {
+          dateWarnings.push('Repayment start date is earlier than the disbursed date.');
+        }
+        if (repayStart && maturity && maturity < repayStart) {
+          dateWarnings.push('Maturity date is earlier than the repayment start date.');
+        }
+        const autoMaturityBase = repayStart || disbursed || applied;
+        const tenureNum = Math.max(1, Math.min(240, Math.round(Number(modal.tenureMonths || 12))));
+        const suggestedMaturity = autoMaturityBase ? addMonthsClampedIso(autoMaturityBase, tenureNum) : '';
+        const activeTypeMeta = LOAN_TYPE_META[modal.loanType];
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="loan-modal-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-3 sm:p-5"
+            onClick={() => !busy && setModal(null)}
           >
-            <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
-              <div>
-                <h2 id="loan-modal-title" className="text-lg font-semibold">
-                  {modal.mode === 'create' ? 'New Business Loan Facility' : 'Edit Loan Facility'}
-                </h2>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  {modal.mode === 'create'
-                    ? 'Enter lender terms, collateral, guarantor, and installment calculation.'
-                    : 'Only the CEO / Administrator can edit loan terms, balances, or approval status.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setModal(null)}
-                aria-label="Close dialog"
-                className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary cursor-pointer"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-
-            <div className="grid gap-3.5 sm:grid-cols-3">
-              <label className="block space-y-1 text-xs font-medium sm:col-span-2">
-                <span>Lender / Institution *</span>
-                <input
-                  required
-                  placeholder="e.g. GCB Bank SME / Fidelity Bank / Director Facility"
-                  value={modal.lender}
-                  onChange={(e) => setModal({ ...modal, lender: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                />
-              </label>
-
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Loan Type</span>
-                <select
-                  value={modal.loanType}
-                  onChange={(e) =>
-                    setModal({
-                      ...modal,
-                      loanType: e.target.value as NonNullable<BusinessLoan['loanType']>,
-                    })
-                  }
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            <form
+              onSubmit={submitModal}
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-2xl"
+            >
+              {/* Colored Modal Header */}
+              <div className="flex items-start justify-between gap-3 border-b border-border bg-gradient-to-r from-indigo-500/10 via-sky-500/6 to-emerald-500/8 px-6 py-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`flex size-11 shrink-0 items-center justify-center rounded-xl border border-border/60 ${activeTypeMeta.iconBg}`}
+                  >
+                    <Landmark className="size-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 id="loan-modal-title" className="text-lg font-semibold tracking-tight text-foreground truncate">
+                      {modal.mode === 'create' ? 'New Business Loan Facility' : 'Edit Loan Facility'}
+                    </h2>
+                    <p className="text-xs text-muted-foreground mt-0.5 truncate">
+                      {modal.mode === 'create'
+                        ? 'Register lender details, key dates, interest terms, and guarantor information.'
+                        : `${modal.lender || 'Loan facility'} · Update loan dates, terms, account, and approval status.`}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setModal(null)}
+                  aria-label="Close dialog"
+                  className="rounded-lg border border-transparent p-1.5 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground cursor-pointer transition-colors"
                 >
-                  <option value="working_capital">Working Capital</option>
-                  <option value="equipment">Equipment / Machinery</option>
-                  <option value="expansion">Branch Expansion</option>
-                  <option value="emergency">Emergency Bridge</option>
-                  <option value="overdraft">Bank Overdraft</option>
-                  <option value="other">Other</option>
-                </select>
-              </label>
+                  <X className="size-4" />
+                </button>
+              </div>
 
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Principal Amount ({currency}) *</span>
-                <input
-                  required
-                  type="number"
-                  step="0.01"
-                  min="1"
-                  value={modal.principal}
-                  onChange={(e) => setModal({ ...modal, principal: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono tabular-nums"
-                />
-              </label>
+              {/* Scrollable Body */}
+              <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+                {/* SECTION 1: Lender & Facility Type */}
+                <section className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <span className="flex size-7 items-center justify-center rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-400">
+                      <Building2 className="size-4" />
+                    </span>
+                    <div>
+                      <h3 className="text-sm font-semibold text-foreground">Lender &amp; Facility Type</h3>
+                      <p className="text-[11px] text-muted-foreground">Who provided the loan and what category it belongs to.</p>
+                    </div>
+                  </div>
 
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Annual Interest Rate (%)</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  value={modal.interestRate}
-                  onChange={(e) => setModal({ ...modal, interestRate: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono tabular-nums"
-                />
-              </label>
+                  <label className="block space-y-1.5 text-xs font-medium text-foreground">
+                    <span>Lender / Institution *</span>
+                    <input
+                      required
+                      placeholder="e.g. GCB Bank SME · Fidelity Bank · Director Facility"
+                      value={modal.lender}
+                      onChange={(e) => setModal({ ...modal, lender: e.target.value })}
+                      className="h-10 w-full rounded-lg border border-input bg-background px-3.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                    />
+                  </label>
 
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Tenure (Months)</span>
-                <input
-                  type="number"
-                  min="1"
-                  max="240"
-                  value={modal.tenureMonths}
-                  onChange={(e) => setModal({ ...modal, tenureMonths: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono tabular-nums"
-                />
-              </label>
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-foreground">Select Loan Type</span>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {(Object.keys(LOAN_TYPE_META) as LoanTypeKey[]).map((typeKey) => {
+                        const meta = LOAN_TYPE_META[typeKey];
+                        const Icon = meta.icon;
+                        const selected = modal.loanType === typeKey;
+                        return (
+                          <button
+                            key={typeKey}
+                            type="button"
+                            onClick={() => setModal({ ...modal, loanType: typeKey })}
+                            className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
+                              selected
+                                ? meta.activeCard
+                                : 'border-border bg-background hover:bg-muted/50'
+                            }`}
+                          >
+                            <span
+                              className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${meta.iconBg}`}
+                            >
+                              <Icon className="size-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <div
+                                className={`text-xs font-semibold truncate ${
+                                  selected ? meta.textAccent : 'text-foreground'
+                                }`}
+                              >
+                                {meta.label}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground truncate">
+                                {meta.desc}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </section>
 
-              <label className="block space-y-1 text-xs font-medium">
-                <span className="flex items-center justify-between gap-2">
-                  <span>Monthly Installment ({currency})</span>
-                  {calc.installment > 0 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setModal({ ...modal, monthlyInstallment: String(calc.installment) })
-                      }
-                      className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
-                    >
-                      Use auto ({calc.installment.toFixed(2)})
-                    </button>
+                {/* SECTION 2: Key Loan Dates Timeline */}
+                <section className="space-y-3 border-t border-border pt-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="flex size-7 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
+                        <CalendarClock className="size-4" />
+                      </span>
+                      <div>
+                        <h3 className="text-sm font-semibold text-foreground">Loan Timeline &amp; Key Dates</h3>
+                        <p className="text-[11px] text-muted-foreground">
+                          Pick when the loan was applied for, disbursed, and when monthly repayment began.
+                        </p>
+                      </div>
+                    </div>
+                    {suggestedMaturity && (
+                      <button
+                        type="button"
+                        onClick={() => setModal({ ...modal, dueDate: suggestedMaturity })}
+                        className="inline-flex items-center gap-1 rounded-md border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-[11px] font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/15 cursor-pointer whitespace-nowrap"
+                      >
+                        <Flag className="size-3" />
+                        Auto-set maturity (+{tenureNum} mo)
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Visual Connected Timeline Preview */}
+                  <div className="hidden sm:flex items-center justify-between gap-2 rounded-xl border border-border bg-muted/35 px-4 py-2.5 text-[11px]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <CalendarPlus className="size-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span className="text-muted-foreground">Applied:</span>
+                      <span className={`font-semibold tabular-nums truncate ${applied ? 'text-foreground' : 'text-muted-foreground'}`}>
+                        {applied ? formatDate(applied) : 'Not set'}
+                      </span>
+                    </div>
+                    <ArrowRight className="size-3.5 text-muted-foreground/60 shrink-0" />
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <CalendarCheck2 className="size-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="text-muted-foreground">Disbursed:</span>
+                      <span className={`font-semibold tabular-nums truncate ${disbursed ? 'text-foreground' : 'text-muted-foreground'}`}>
+                        {disbursed ? formatDate(disbursed) : 'Not set'}
+                      </span>
+                    </div>
+                    <ArrowRight className="size-3.5 text-muted-foreground/60 shrink-0" />
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <CalendarClock className="size-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span className="text-muted-foreground">Repay Starts:</span>
+                      <span className={`font-semibold tabular-nums truncate ${repayStart ? 'text-foreground' : 'text-muted-foreground'}`}>
+                        {repayStart ? formatDate(repayStart) : 'Not set'}
+                      </span>
+                    </div>
+                    <ArrowRight className="size-3.5 text-muted-foreground/60 shrink-0" />
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Flag className="size-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
+                      <span className="text-muted-foreground">Due:</span>
+                      <span className={`font-semibold tabular-nums truncate ${maturity ? 'text-foreground' : 'text-muted-foreground'}`}>
+                        {maturity ? formatDate(maturity) : 'Not set'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 4 Color-Coded Date Picker Inputs */}
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <label className="block rounded-xl border border-sky-500/30 bg-sky-500/5 p-3 space-y-2 text-xs">
+                      <span className="flex items-center justify-between gap-1 font-semibold text-sky-800 dark:text-sky-300">
+                        <span className="inline-flex items-center gap-1.5">
+                          <CalendarPlus className="size-3.5" />
+                          Date Applied For
+                        </span>
+                      </span>
+                      <input
+                        type="date"
+                        value={modal.applicationDate}
+                        onChange={(e) => setModal({ ...modal, applicationDate: e.target.value })}
+                        className="h-9 w-full rounded-md border border-sky-500/30 bg-background px-2.5 text-xs font-medium text-foreground tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
+                      />
+                      <span className="block text-[11px] text-muted-foreground">
+                        When the loan request was submitted
+                      </span>
+                    </label>
+
+                    <label className="block rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2 text-xs">
+                      <span className="flex items-center justify-between gap-1 font-semibold text-emerald-800 dark:text-emerald-300">
+                        <span className="inline-flex items-center gap-1.5">
+                          <CalendarCheck2 className="size-3.5" />
+                          Date Disbursed
+                        </span>
+                        {modal.disbursementDate ? (
+                          <button
+                            type="button"
+                            onClick={() => setModal({ ...modal, disbursementDate: '' })}
+                            className="text-[10px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setModal({ ...modal, disbursementDate: todayIso() })}
+                            className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                          >
+                            Today
+                          </button>
+                        )}
+                      </span>
+                      <input
+                        type="date"
+                        value={modal.disbursementDate}
+                        onChange={(e) => setModal({ ...modal, disbursementDate: e.target.value })}
+                        className="h-9 w-full rounded-md border border-emerald-500/30 bg-background px-2.5 text-xs font-medium text-foreground tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                      />
+                      <span className="block text-[11px] text-muted-foreground">
+                        When money arrived in account
+                      </span>
+                    </label>
+
+                    <label className="block rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2 text-xs">
+                      <span className="flex items-center justify-between gap-1 font-semibold text-amber-800 dark:text-amber-300">
+                        <span className="inline-flex items-center gap-1.5">
+                          <CalendarClock className="size-3.5" />
+                          Repayment Began
+                        </span>
+                        {modal.repaymentStartDate ? (
+                          <button
+                            type="button"
+                            onClick={() => setModal({ ...modal, repaymentStartDate: '' })}
+                            className="text-[10px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const base = modal.disbursementDate || modal.applicationDate || todayIso();
+                              const nextMonth = addMonthsClampedIso(base, 1) || todayIso();
+                              setModal({ ...modal, repaymentStartDate: nextMonth });
+                            }}
+                            className="text-[10px] font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                          >
+                            +1 mo
+                          </button>
+                        )}
+                      </span>
+                      <input
+                        type="date"
+                        value={modal.repaymentStartDate}
+                        onChange={(e) => setModal({ ...modal, repaymentStartDate: e.target.value })}
+                        className="h-9 w-full rounded-md border border-amber-500/30 bg-background px-2.5 text-xs font-medium text-foreground tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40"
+                      />
+                      <span className="block text-[11px] text-muted-foreground">
+                        Sets the monthly schedule start
+                      </span>
+                    </label>
+
+                    <label className="block rounded-xl border border-violet-500/30 bg-violet-500/5 p-3 space-y-2 text-xs">
+                      <span className="flex items-center justify-between gap-1 font-semibold text-violet-800 dark:text-violet-300">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Flag className="size-3.5" />
+                          Maturity Date
+                        </span>
+                      </span>
+                      <input
+                        type="date"
+                        value={modal.dueDate}
+                        onChange={(e) => setModal({ ...modal, dueDate: e.target.value })}
+                        className="h-9 w-full rounded-md border border-violet-500/30 bg-background px-2.5 text-xs font-medium text-foreground tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40"
+                      />
+                      <span className="block text-[11px] text-muted-foreground">
+                        Final expected payoff date
+                      </span>
+                    </label>
+                  </div>
+
+                  {dateWarnings.length > 0 && (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                      <AlertTriangle className="size-3.5 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        {dateWarnings.map((w) => (
+                          <div key={w}>{w}</div>
+                        ))}
+                      </div>
+                    </div>
                   )}
+                </section>
+
+                {/* SECTION 3: Financial Terms & Live Calculator */}
+                <section className="space-y-3 border-t border-border pt-5">
+                  <div className="flex items-center gap-2">
+                    <span className="flex size-7 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+                      <Calculator className="size-4" />
+                    </span>
+                    <div>
+                      <h3 className="text-sm font-semibold text-foreground">Financial Terms &amp; Installment</h3>
+                      <p className="text-[11px] text-muted-foreground">
+                        Principal, annual interest rate, tenure length, and monthly repayment calculation.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <label className="block space-y-1 text-xs font-medium">
+                      <span className="inline-flex items-center gap-1 text-foreground">
+                        <Banknote className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                        Principal ({currency}) *
+                      </span>
+                      <input
+                        required
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        placeholder="0.00"
+                        value={modal.principal}
+                        onChange={(e) => setModal({ ...modal, principal: e.target.value })}
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm font-mono font-semibold tabular-nums"
+                      />
+                    </label>
+
+                    <label className="block space-y-1 text-xs font-medium">
+                      <span className="inline-flex items-center gap-1 text-foreground">
+                        <Percent className="size-3.5 text-amber-600 dark:text-amber-400" />
+                        Interest Rate (% p.a.)
+                      </span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        value={modal.interestRate}
+                        onChange={(e) => setModal({ ...modal, interestRate: e.target.value })}
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm font-mono tabular-nums"
+                      />
+                    </label>
+
+                    <label className="block space-y-1 text-xs font-medium">
+                      <span className="inline-flex items-center gap-1 text-foreground">
+                        <Clock className="size-3.5 text-sky-600 dark:text-sky-400" />
+                        Tenure (Months)
+                      </span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="240"
+                        value={modal.tenureMonths}
+                        onChange={(e) => setModal({ ...modal, tenureMonths: e.target.value })}
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm font-mono tabular-nums"
+                      />
+                    </label>
+
+                    <label className="block space-y-1 text-xs font-medium">
+                      <span className="flex items-center justify-between gap-1 text-foreground">
+                        <span>Monthly ({currency})</span>
+                        {calc.installment > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setModal({ ...modal, monthlyInstallment: String(calc.installment) })
+                            }
+                            className="text-[10px] font-semibold text-primary hover:underline cursor-pointer"
+                          >
+                            Use auto
+                          </button>
+                        )}
+                      </span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder={calc.installment > 0 ? String(calc.installment) : 'Auto'}
+                        value={modal.monthlyInstallment}
+                        onChange={(e) => setModal({ ...modal, monthlyInstallment: e.target.value })}
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm font-mono tabular-nums"
+                      />
+                    </label>
+                  </div>
+
+                  {modal.mode === 'edit' && (
+                    <label className="block max-w-xs space-y-1 text-xs font-medium">
+                      <span className="inline-flex items-center gap-1 text-foreground">
+                        <Wallet className="size-3.5 text-primary" />
+                        Remaining Balance ({currency})
+                      </span>
+                      <input
+                        required
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={modal.balanceRemaining}
+                        onChange={(e) => setModal({ ...modal, balanceRemaining: e.target.value })}
+                        className="h-10 w-full rounded-lg border border-primary/40 bg-primary/5 px-3 text-sm font-mono font-bold tabular-nums text-foreground"
+                      />
+                    </label>
+                  )}
+
+                  {Number(modal.principal || 0) > 0 && (
+                    <div className="grid gap-3 sm:grid-cols-4 rounded-xl border border-emerald-500/25 bg-emerald-500/6 p-3.5 text-xs tabular-nums">
+                      <div>
+                        <div className="text-muted-foreground">Principal</div>
+                        <div className="mt-0.5 text-sm font-semibold text-foreground">
+                          {formatMoney(Number(modal.principal || 0), currency)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted-foreground">Estimated Interest</div>
+                        <div className="mt-0.5 text-sm font-semibold text-amber-700 dark:text-amber-400">
+                          {formatMoney(calc.interest, currency)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted-foreground">Total Repayable</div>
+                        <div className="mt-0.5 text-sm font-semibold text-foreground">
+                          {formatMoney(calc.repayable, currency)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-muted-foreground">
+                          Suggested ({tenureNum} mo)
+                        </div>
+                        <div className="mt-0.5 text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                          {formatMoney(calc.installment, currency)} / mo
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {/* SECTION 4: Disbursement Account & Status */}
+                <section className="space-y-3 border-t border-border pt-5">
+                  <div className="flex items-center gap-2">
+                    <span className="flex size-7 items-center justify-center rounded-lg bg-violet-500/12 text-violet-600 dark:text-violet-400">
+                      <Wallet className="size-4" />
+                    </span>
+                    <div>
+                      <h3 className="text-sm font-semibold text-foreground">Linked Account &amp; Approval Stage</h3>
+                      <p className="text-[11px] text-muted-foreground">
+                        Account receiving the loan funds and current facility status.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <label className="block space-y-1 text-xs font-medium">
+                      <span className="text-foreground">Disbursement Account</span>
+                      <select
+                        value={modal.disbursementAccountId}
+                        onChange={(e) => setModal({ ...modal, disbursementAccountId: e.target.value })}
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"
+                      >
+                        {accounts.length === 0 ? (
+                          <option value="">No accounts configured</option>
+                        ) : (
+                          accounts.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name} — {formatMoney(a.balance, currency)}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </label>
+
+                    {modal.mode === 'edit' && (
+                      <div className="space-y-1 text-xs font-medium">
+                        <span className="block text-foreground">Facility Status</span>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setModal({ ...modal, status: 'active' })}
+                            className={`flex h-10 items-center justify-center gap-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                              modal.status === 'active'
+                                ? 'border-emerald-500 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 font-semibold'
+                                : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            <CheckCircle2 className="size-3.5" />
+                            Active
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setModal({ ...modal, status: 'settled' })}
+                            className={`flex h-10 items-center justify-center gap-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                              modal.status === 'settled'
+                                ? 'border-slate-500 bg-slate-500/15 text-foreground font-semibold'
+                                : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            <ShieldCheck className="size-3.5" />
+                            Settled
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {modal.mode === 'edit' && (
+                    <div className="space-y-1.5 text-xs font-medium">
+                      <span className="block text-foreground">Approval Stage</span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {(Object.keys(APPROVAL_STAGE_META) as ApprovalStageKey[]).map((stage) => {
+                          const meta = APPROVAL_STAGE_META[stage];
+                          const Icon = meta.icon;
+                          const selected = modal.approvalStatus === stage;
+                          return (
+                            <button
+                              key={stage}
+                              type="button"
+                              onClick={() =>
+                                setModal({
+                                  ...modal,
+                                  approvalStatus: stage,
+                                  disbursementDate:
+                                    stage === 'disbursed' && !modal.disbursementDate
+                                      ? todayIso()
+                                      : modal.disbursementDate,
+                                })
+                              }
+                              className={`flex h-10 items-center justify-center gap-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                                selected
+                                  ? meta.activeCls
+                                  : 'border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground'
+                              }`}
+                            >
+                              <Icon className="size-3.5" />
+                              {meta.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {/* SECTION 5: Purpose, Collateral & Guarantor */}
+                <section className="space-y-3 border-t border-border pt-5">
+                  <div className="flex items-center gap-2">
+                    <span className="flex size-7 items-center justify-center rounded-lg bg-slate-500/12 text-slate-600 dark:text-slate-300">
+                      <ShieldCheck className="size-4" />
+                    </span>
+                    <div>
+                      <h3 className="text-sm font-semibold text-foreground">Purpose, Security &amp; Guarantor</h3>
+                      <p className="text-[11px] text-muted-foreground">
+                        Supporting notes, pledged collateral, and guarantor contact details.
+                      </p>
+                    </div>
+                  </div>
+
+                  <label className="block space-y-1 text-xs font-medium">
+                    <span className="inline-flex items-center gap-1 text-foreground">
+                      <FileText className="size-3.5 text-muted-foreground" />
+                      Purpose of Loan
+                    </span>
+                    <input
+                      placeholder="e.g. Purchase machinery, stock replenishment, or branch upgrade"
+                      value={modal.purpose}
+                      onChange={(e) => setModal({ ...modal, purpose: e.target.value })}
+                      className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"
+                    />
+                  </label>
+
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <label className="block space-y-1 text-xs font-medium">
+                      <span className="inline-flex items-center gap-1 text-foreground">
+                        <ShieldCheck className="size-3.5 text-muted-foreground" />
+                        Collateral / Security
+                      </span>
+                      <input
+                        placeholder="e.g. Vehicle, machine, or Unsecured"
+                        value={modal.collateral}
+                        onChange={(e) => setModal({ ...modal, collateral: e.target.value })}
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"
+                      />
+                    </label>
+
+                    <label className="block space-y-1 text-xs font-medium">
+                      <span className="inline-flex items-center gap-1 text-foreground">
+                        <UserCheck className="size-3.5 text-muted-foreground" />
+                        Guarantor Full Name
+                      </span>
+                      <input
+                        placeholder="Name of guarantor"
+                        value={modal.guarantorName}
+                        onChange={(e) => setModal({ ...modal, guarantorName: e.target.value })}
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm"
+                      />
+                    </label>
+
+                    <label className="block space-y-1 text-xs font-medium">
+                      <span className="inline-flex items-center gap-1 text-foreground">
+                        <Phone className="size-3.5 text-muted-foreground" />
+                        Guarantor Phone
+                      </span>
+                      <input
+                        placeholder="024 000 0000"
+                        value={modal.guarantorPhone}
+                        onChange={(e) => setModal({ ...modal, guarantorPhone: e.target.value })}
+                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm font-mono tabular-nums"
+                      />
+                    </label>
+                  </div>
+                </section>
+              </div>
+
+              {/* Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/40 px-6 py-3.5">
+                <span className="text-[11px] text-muted-foreground">
+                  {modal.mode === 'edit'
+                    ? 'Saving updates the schedule start month if Repayment Began is changed.'
+                    : 'Fields marked with * are required.'}
                 </span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  placeholder={calc.installment > 0 ? String(calc.installment) : 'Auto'}
-                  value={modal.monthlyInstallment}
-                  onChange={(e) => setModal({ ...modal, monthlyInstallment: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono tabular-nums"
-                />
-              </label>
-
-              {modal.mode === 'edit' && (
-                <label className="block space-y-1 text-xs font-medium">
-                  <span>Remaining Balance ({currency})</span>
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={modal.balanceRemaining}
-                    onChange={(e) => setModal({ ...modal, balanceRemaining: e.target.value })}
-                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono tabular-nums"
-                  />
-                </label>
-              )}
-
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Final Maturity / Due Date</span>
-                <input
-                  type="date"
-                  value={modal.dueDate}
-                  onChange={(e) => setModal({ ...modal, dueDate: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                />
-              </label>
-
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Disbursement Account</span>
-                <select
-                  value={modal.disbursementAccountId}
-                  onChange={(e) => setModal({ ...modal, disbursementAccountId: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                >
-                  {accounts.length === 0 ? (
-                    <option value="">No accounts configured</option>
-                  ) : (
-                    accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </label>
-
-              {modal.mode === 'edit' && (
-                <>
-                  <label className="block space-y-1 text-xs font-medium">
-                    <span>Facility Status</span>
-                    <select
-                      value={modal.status}
-                      onChange={(e) =>
-                        setModal({
-                          ...modal,
-                          status: e.target.value as 'active' | 'settled',
-                        })
-                      }
-                      className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    >
-                      <option value="active">Active</option>
-                      <option value="settled">Settled</option>
-                    </select>
-                  </label>
-
-                  <label className="block space-y-1 text-xs font-medium">
-                    <span>Approval Stage</span>
-                    <select
-                      value={modal.approvalStatus}
-                      onChange={(e) =>
-                        setModal({
-                          ...modal,
-                          approvalStatus: e.target.value as NonNullable<
-                            BusinessLoan['approvalStatus']
-                          >,
-                        })
-                      }
-                      className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                    >
-                      <option value="pending">Pending</option>
-                      <option value="approved">Approved</option>
-                      <option value="disbursed">Disbursed</option>
-                      <option value="declined">Declined</option>
-                    </select>
-                  </label>
-                </>
-              )}
-
-              <label className="block space-y-1 text-xs font-medium sm:col-span-3">
-                <span>Purpose of Loan</span>
-                <input
-                  placeholder="e.g. Purchase 3.2m large-format printer head & bulk stock"
-                  value={modal.purpose}
-                  onChange={(e) => setModal({ ...modal, purpose: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                />
-              </label>
-
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Collateral / Security</span>
-                <input
-                  placeholder="e.g. Press machine / Unsecured"
-                  value={modal.collateral}
-                  onChange={(e) => setModal({ ...modal, collateral: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                />
-              </label>
-
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Guarantor Full Name</span>
-                <input
-                  placeholder="Name of guarantor"
-                  value={modal.guarantorName}
-                  onChange={(e) => setModal({ ...modal, guarantorName: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                />
-              </label>
-
-              <label className="block space-y-1 text-xs font-medium">
-                <span>Guarantor Phone</span>
-                <input
-                  placeholder="024 000 0000"
-                  value={modal.guarantorPhone}
-                  onChange={(e) => setModal({ ...modal, guarantorPhone: e.target.value })}
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-mono tabular-nums"
-                />
-              </label>
-            </div>
-
-            {Number(modal.principal || 0) > 0 && (
-              <div className="rounded-lg border border-border bg-muted/40 p-4 grid gap-3 sm:grid-cols-3 text-xs tabular-nums">
-                <div>
-                  <div className="text-muted-foreground">Estimated Interest</div>
-                  <div className="mt-0.5 text-sm font-semibold">
-                    {formatMoney(calc.interest, currency)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-muted-foreground">Total Repayable</div>
-                  <div className="mt-0.5 text-sm font-semibold">
-                    {formatMoney(calc.repayable, currency)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-muted-foreground">
-                    Suggested Monthly ({Math.max(1, Number(modal.tenureMonths || 1))} mo)
-                  </div>
-                  <div className="mt-0.5 text-sm font-bold text-primary">
-                    {formatMoney(calc.installment, currency)}
-                  </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setModal(null)}
+                    className="min-h-[40px] rounded-lg border border-border bg-background px-4 text-xs font-medium hover:bg-secondary cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-primary px-5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="size-4" />
+                    {busy
+                      ? 'Saving...'
+                      : modal.mode === 'create'
+                      ? 'Submit Loan Facility'
+                      : 'Save Loan Changes'}
+                  </button>
                 </div>
               </div>
-            )}
-
-            <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setModal(null)}
-                className="min-h-[40px] rounded-md border border-border bg-background px-4 text-xs font-medium hover:bg-secondary cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="min-h-[40px] rounded-md bg-primary px-5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer disabled:opacity-50"
-              >
-                {busy
-                  ? 'Saving...'
-                  : modal.mode === 'create'
-                  ? 'Submit Loan Facility'
-                  : 'Save Loan Changes'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Upgraded Multi-Period Repayment Modal */}
       {repayTarget && (() => {
