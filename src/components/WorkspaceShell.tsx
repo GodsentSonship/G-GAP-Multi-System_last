@@ -40,6 +40,7 @@ import {
   Send,
   Settings,
   ShieldCheck,
+  Shirt,
   ShoppingCart,
   Smartphone,
   Sun,
@@ -307,13 +308,22 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           ],
         },
         {
-          label: 'Inventory',
+          label: isLaundry ? 'Supplies & Stock' : 'Inventory',
           icon: Boxes,
           items: [
-            { to: '/inventory/stock', label: 'Stock Levels', icon: Boxes },
-            { to: '/inventory/purchases', label: 'Purchase Orders', icon: ShoppingCart },
+            { to: '/inventory/stock', label: isLaundry ? 'Consumables Stock' : 'Stock Levels', icon: Boxes },
+            { to: '/inventory/purchases', label: isLaundry ? 'Supply Orders' : 'Purchase Orders', icon: ShoppingCart },
           ],
         },
+        ...(isLaundry
+          ? [
+              {
+                label: 'Laundry Operations',
+                icon: Shirt,
+                items: [{ to: '/industry/laundry-board', label: 'Order Board', icon: Shirt }],
+              },
+            ]
+          : []),
         ...(isPrinting
           ? [
               {
@@ -327,8 +337,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           label: 'Reports',
           icon: FileChartColumn,
           items: [
-            { to: '/reports/service-reviews', label: 'Customer Reviews', icon: MessageSquare },
-            { to: '/reports', label: 'Reports Centre', icon: FileChartColumn },
+            { to: '/reports/service-reviews', label: isLaundry ? 'Client Reviews' : 'Customer Reviews', icon: MessageSquare },
+            { to: '/reports', label: isLaundry ? 'Laundry Reports' : 'Reports Centre', icon: FileChartColumn },
           ],
         },
         {
@@ -443,7 +453,9 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       list.push({
         id,
         sender: `Quotation Accepted · ${aq.quoteNumber}`,
-        preview: `${aq.customerName} accepted quote — click to convert to invoice`,
+        preview: isLaundry
+          ? `${aq.customerName} accepted quote — click to convert to order ticket`
+          : `${aq.customerName} accepted quote — click to convert to invoice`,
         time: relTime(aq.respondedAt),
         avatarClass: 'bg-emerald-400 text-neutral-950',
         unread: !readAlertIds.includes(id),

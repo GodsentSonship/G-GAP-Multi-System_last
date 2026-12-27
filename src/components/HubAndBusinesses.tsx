@@ -23,6 +23,7 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Shirt,
   Smartphone,
   Sparkles,
   Star,
@@ -38,6 +39,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { INDUSTRY_LABELS, formatDateTime, formatMoney, safeExternalUrl } from '../lib/format';
+import { LAUNDRY_OPERATING_COST_PRESET } from '../lib/laundryConfig';
 import type {
   Business,
   BusinessPaymentSettings,
@@ -1431,6 +1433,8 @@ export function BusinessDetailPage({
   const HeaderIcon =
     biz.industry === 'printing_press'
       ? Printer
+      : biz.industry === 'laundry'
+      ? Shirt
       : biz.industry === 'mobile_money_services'
       ? Smartphone
       : Building2;
@@ -1546,8 +1550,17 @@ export function BusinessDetailPage({
                 onClick={() => navigate('/sales/invoices/new')}
                 className="min-h-[38px] rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                + New invoice
+                {biz.industry === 'laundry' ? '+ New Order Ticket' : '+ New invoice'}
               </button>
+              {biz.industry === 'laundry' && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/industry/laundry-board')}
+                  className="min-h-[38px] rounded-md border border-border bg-card px-3.5 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Order Board
+                </button>
+              )}
               {biz.industry === 'printing_press' && (
                 <button
                   type="button"
@@ -1576,7 +1589,7 @@ export function BusinessDetailPage({
               ? [
                   { id: 'accounts' as BusinessTabId, label: `Bank & MoMo (${moneyAccounts.length})` },
                   { id: 'loans' as BusinessTabId, label: `Loans (${loans.length})` },
-                  { id: 'production' as BusinessTabId, label: 'Production cost' },
+                  { id: 'production' as BusinessTabId, label: biz.industry === 'laundry' ? 'Operating cost' : 'Production cost' },
                   { id: 'settings' as BusinessTabId, label: 'Settings' },
                   { id: 'sms' as BusinessTabId, label: 'SMS & WhatsApp' },
                   { id: 'payment' as BusinessTabId, label: 'Payment settings' },
@@ -1610,14 +1623,14 @@ export function BusinessDetailPage({
                   {
                     label: 'Outstanding',
                     value: formatMoney(owed, biz.currency),
-                    sub: `${debtors.length} unpaid invoices`,
+                    sub: biz.industry === 'laundry' ? `${debtors.length} unpaid order tickets` : `${debtors.length} unpaid invoices`,
                     icon: HandCoins,
                     danger: owed > 0,
                   },
                   {
-                    label: 'Invoiced this month',
+                    label: biz.industry === 'laundry' ? 'Billed this month' : 'Invoiced this month',
                     value: formatMoney(invoicedThisMonth, biz.currency),
-                    sub: 'all sent invoices',
+                    sub: biz.industry === 'laundry' ? 'all issued order tickets' : 'all sent invoices',
                     icon: FileSpreadsheet,
                     danger: false,
                   },
@@ -2213,12 +2226,27 @@ function ProductionCostTab({ business, readOnly }: { business: Business; readOnl
     <form onSubmit={saveAllocation} className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-5 max-w-3xl">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
         <div>
-          <h2 className="text-lg font-semibold">Production cost breakdown</h2>
+          <h2 className="text-lg font-semibold">
+            {business.industry === 'laundry' ? 'Laundry operating cost breakdown' : 'Production cost breakdown'}
+          </h2>
           <p className="text-xs text-muted-foreground">
-            Cost-of-sales allocation across materials, labour, utilities, equipment, and overheads (used in P&amp;L reports).
+            {business.industry === 'laundry'
+              ? 'Cost allocation across detergents, water, electricity, labour, hangers/packaging, machine upkeep, and delivery fuel.'
+              : 'Cost-of-sales allocation across materials, labour, utilities, equipment, and overheads (used in P&L reports).'}
           </p>
         </div>
-        <span className="text-xl font-bold text-primary tabular-nums">{totalPercent}% total cost</span>
+        <div className="flex items-center gap-3">
+          {business.industry === 'laundry' && !readOnly && (
+            <button
+              type="button"
+              onClick={() => setSlices(LAUNDRY_OPERATING_COST_PRESET.map((s) => ({ ...s })))}
+              className="rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer"
+            >
+              Load Laundry Preset
+            </button>
+          )}
+          <span className="text-xl font-bold text-primary tabular-nums">{totalPercent}% total cost</span>
+        </div>
       </div>
 
       <div className="space-y-3">
@@ -2275,7 +2303,7 @@ function ProductionCostTab({ business, readOnly }: { business: Business; readOnl
         <>
           <div className="border-t border-border pt-4 flex flex-wrap items-center gap-2">
             <input
-              placeholder="New cost slice (e.g. Ink & Toners)"
+              placeholder={business.industry === 'laundry' ? 'New cost slice (e.g. Detergents & Bleach)' : 'New cost slice (e.g. Ink & Toners)'}
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               className="h-9 w-full flex-1 sm:min-w-[200px] rounded-md border border-input bg-background px-3 text-sm"

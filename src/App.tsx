@@ -135,6 +135,14 @@ import {
   LaundryQuotationsPage,
   LaundryStatementsPage,
 } from './components/LaundryOrdersPages';
+import {
+  LaundryBoardPage,
+  LaundryPurchaseOrderDetailPage,
+  LaundryPurchaseOrdersPage,
+  LaundryReportsCentrePage,
+  LaundryServiceReviewsPage,
+  LaundryStockPage,
+} from './components/LaundryOperationsPages';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authLoading, workspaceLoading, workspace, activeBusiness, path, navigate } = useApp();
@@ -369,14 +377,19 @@ function AppRouter() {
     }
 
     // Inventory & Operations
+    if (path === '/industry/laundry-board') return <LaundryBoardPage />;
     if (path === '/industry/print-jobs') return <PrintJobsPage />;
-    if (path === '/inventory/stock') return <StockLevelsPage />;
+    if (path === '/inventory/stock') return isLaundry ? <LaundryStockPage /> : <StockLevelsPage />;
     if (path === '/inventory/purchases' || path === '/inventory/purchases/new') {
-      return <PurchaseOrdersPage />;
+      return isLaundry ? <LaundryPurchaseOrdersPage /> : <PurchaseOrdersPage />;
     }
     if (path.startsWith('/inventory/purchases/')) {
       const poId = path.replace('/inventory/purchases/', '');
-      return <PurchaseOrderDetailPage poId={poId} />;
+      return isLaundry ? (
+        <LaundryPurchaseOrderDetailPage poId={poId} />
+      ) : (
+        <PurchaseOrderDetailPage poId={poId} />
+      );
     }
     if (path === '/momo/balances') return <MomoBalancesPage />;
 
@@ -390,8 +403,10 @@ function AppRouter() {
     if (path === '/finance/taxes') return <GraTaxesPage />;
     if (path === '/finance/monthly') return <MonthlyReportPage />;
     if (path === '/finance/reports') return <FinancialSummaryPage />;
-    if (path === '/reports') return <ReportsCentrePage />;
-    if (path === '/reports/service-reviews' || path === '/service-reviews') return <ServiceReviewsPage />;
+    if (path === '/reports') return isLaundry ? <LaundryReportsCentrePage /> : <ReportsCentrePage />;
+    if (path === '/reports/service-reviews' || path === '/service-reviews') {
+      return isLaundry ? <LaundryServiceReviewsPage /> : <ServiceReviewsPage />;
+    }
     if (path === '/finance/closing') return <DailyClosingPage />;
     if (path === '/finance/assets') return <AssetRegisterPage />;
     if (path === '/finance/loans') return <BusinessLoansPage />;

@@ -43,6 +43,7 @@ import {
   formatMoney,
 } from '../lib/format';
 import { downloadFinancialReportPdf, type ReportPdfRow } from '../lib/receiptPdf';
+import { LAUNDRY_EXPENSE_CATEGORIES, isLaundryBusiness } from '../lib/laundryConfig';
 import type {
   AccountAuditReport,
   PayrollRun,
@@ -77,6 +78,8 @@ export function ExpensesPage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
+  const isLaundry = isLaundryBusiness(activeBusiness);
+  const expenseCategories = isLaundry ? LAUNDRY_EXPENSE_CATEGORIES : EXPENSE_CATEGORIES;
   const accounts = (workspace?.moneyAccounts || []).filter((a) => a.businessId === bizId);
   const allExpenses = useMemo(
     () =>
@@ -95,13 +98,20 @@ export function ExpensesPage() {
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({
     date: new Date().toISOString().slice(0, 10),
-    category: 'Production Materials',
+    category: isLaundry ? LAUNDRY_EXPENSE_CATEGORIES[0] : 'Production Materials',
     vendor: '',
     description: '',
     amount: '',
     moneyAccountId: '',
     reference: '',
   });
+
+  useEffect(() => {
+    setForm((prev) => ({
+      ...prev,
+      category: expenseCategories.includes(prev.category) ? prev.category : expenseCategories[0],
+    }));
+  }, [bizId, isLaundry]);
 
   const thisMonthPrefix = new Date().toISOString().slice(0, 7);
   const totalAll = allExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
@@ -351,7 +361,7 @@ export function ExpensesPage() {
               onChange={(e) => setForm({ ...form, category: e.target.value })}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             >
-              {EXPENSE_CATEGORIES.map((c) => (
+              {expenseCategories.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
@@ -614,6 +624,7 @@ export function ChartOfAccountsPage() {
   const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
+  const isLaundry = isLaundryBusiness(activeBusiness);
   const accounts = useMemo(
     () =>
       (workspace?.ledgerAccounts || [])
@@ -772,7 +783,13 @@ export function ChartOfAccountsPage() {
               <div className="border-b border-border bg-muted/40 px-4 py-3 flex flex-wrap items-start justify-between gap-2">
                 <div className="max-w-3xl">
                   <div className="text-sm font-semibold text-foreground">{meta.label}</div>
-                  <p className="text-xs text-muted-foreground mt-0.5">{meta.explanation}</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {isLaundry && type === 'income'
+                      ? 'Sales of wash & fold, wash & iron, dry cleaning, bedding, and express laundry services. Increasing income is a CREDIT.'
+                      : isLaundry && type === 'expense'
+                      ? 'Detergents, bleach, softeners, hangers, polybags, water, electricity, salaries, rent, fuel, and machine upkeep. Increasing an expense is a DEBIT.'
+                      : meta.explanation}
+                  </p>
                 </div>
                 <div className="text-right">
                   <div className="text-[11px] uppercase tracking-wide text-muted-foreground">

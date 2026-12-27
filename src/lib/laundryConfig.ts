@@ -147,3 +147,56 @@ export function statusBadgeTone(status?: string): string {
   if (s.includes('quality')) return 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30';
   return 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30';
 }
+
+export interface LaundryStarterStockItem {
+  sku: string;
+  name: string;
+  unit: string;
+  reorderLevel: number;
+  unitCost: number;
+}
+
+export const LAUNDRY_STARTER_STOCK: LaundryStarterStockItem[] = [
+  { sku: 'LND-DET-P', name: 'Detergent Powder (Bulk Sack)', unit: 'kg', reorderLevel: 10, unitCost: 38 },
+  { sku: 'LND-DET-L', name: 'Liquid Laundry Detergent', unit: 'litre', reorderLevel: 10, unitCost: 32 },
+  { sku: 'LND-BLC-C', name: 'Color-Safe Bleach', unit: 'litre', reorderLevel: 5, unitCost: 26 },
+  { sku: 'LND-SFT', name: 'Fabric Softener / Conditioner', unit: 'litre', reorderLevel: 8, unitCost: 30 },
+  { sku: 'LND-STR', name: 'Spray Starch (Crisp Finish)', unit: 'bottle', reorderLevel: 6, unitCost: 22 },
+  { sku: 'LND-STN', name: 'Heavy-Duty Stain Remover', unit: 'bottle', reorderLevel: 4, unitCost: 35 },
+  { sku: 'LND-HNG-W', name: 'Wire Clothes Hangers', unit: 'pack', reorderLevel: 5, unitCost: 45 },
+  { sku: 'LND-HNG-P', name: 'Heavy Plastic Suit Hangers', unit: 'piece', reorderLevel: 25, unitCost: 4.5 },
+  { sku: 'LND-BAG-G', name: 'Clear Garment Polybags (Roll)', unit: 'roll', reorderLevel: 3, unitCost: 85 },
+  { sku: 'LND-TAG-R', name: 'Waterproof Garment Tag Roll', unit: 'roll', reorderLevel: 4, unitCost: 28 },
+  { sku: 'LND-SCK', name: 'Heavy-Duty Laundry Sacks / Bags', unit: 'piece', reorderLevel: 10, unitCost: 18 },
+  { sku: 'LND-PRS-C', name: 'Steam Ironing / Press Pad Cover', unit: 'piece', reorderLevel: 2, unitCost: 95 },
+  { sku: 'LND-CLN', name: 'Drum Descaler & Machine Cleaner', unit: 'bottle', reorderLevel: 3, unitCost: 40 },
+  { sku: 'LND-GLV', name: 'Sorting Gloves & Aprons', unit: 'pair', reorderLevel: 4, unitCost: 15 },
+];
+
+export const LAUNDRY_EXPENSE_CATEGORIES = [
+  'Detergents & Chemicals',
+  'Packaging & Hangers',
+  'Water & Borehole',
+  'Electricity & Power',
+  'Gas / Fuel / Generator',
+  'Pickup & Delivery Fuel',
+  'Washer & Dryer Maintenance',
+  'Rent & Premises',
+  'Salaries & Wages',
+  'Staff Welfare & Meals',
+  'Bank & MoMo Charges',
+  'Taxes & Levies',
+  'Marketing & Ads',
+  'Other',
+];
+
+export const LAUNDRY_OPERATING_COST_PRESET = [
+  { name: 'Detergents, bleach & softeners', percent: 22 },
+  { name: 'Water & electricity', percent: 20 },
+  { name: 'Washing & pressing staff labour', percent: 30 },
+  { name: 'Hangers, polybags & garment tags', percent: 8 },
+  { name: 'Machine servicing & spare parts', percent: 8 },
+  { name: 'Pickup & delivery fuel', percent: 7 },
+  { name: 'Rent & shop upkeep', percent: 5 },
+];
+

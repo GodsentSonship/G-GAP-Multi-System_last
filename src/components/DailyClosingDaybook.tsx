@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatMoney } from '../lib/format';
+import { LAUNDRY_EXPENSE_CATEGORIES } from '../lib/laundryConfig';
 import type { DailyClosingChannel, DailyClosingEntry, MoneyAccount } from '../types/ggap';
 
 export const OFFICE_EXPENSE_CATEGORIES = [
@@ -181,6 +182,7 @@ interface DailyClosingDaybookProps {
   onAddEntry: (entry: DailyClosingEntry) => void;
   onRemoveEntry: (id: string) => void;
   onError: (msg: string) => void;
+  isLaundry?: boolean;
 }
 
 export function DailyClosingDaybook({
@@ -191,7 +193,9 @@ export function DailyClosingDaybook({
   onAddEntry,
   onRemoveEntry,
   onError,
+  isLaundry = false,
 }: DailyClosingDaybookProps) {
+  const expenseCategories = isLaundry ? LAUNDRY_EXPENSE_CATEGORIES : OFFICE_EXPENSE_CATEGORIES;
   const [mode, setMode] = useState<QuickEntryMode>(null);
 
   // Shared draft state for the single clean inline form
@@ -199,11 +203,15 @@ export function DailyClosingDaybook({
   const [description, setDescription] = useState('');
   const [reference, setReference] = useState('');
   const [channel, setChannel] = useState<DailyClosingChannel>('cash');
-  const [category, setCategory] = useState(OFFICE_EXPENSE_CATEGORIES[0]);
+  const [category, setCategory] = useState(expenseCategories[0]);
   const [depositKind, setDepositKind] = useState<DepositKind>('cash_to_bank');
   const [transferKind, setTransferKind] = useState<TransferKind>('bank_to_cash');
   const [sourceAccountId, setSourceAccountId] = useState('');
   const [targetAccountId, setTargetAccountId] = useState('');
+
+  React.useEffect(() => {
+    setCategory((prev) => (expenseCategories.includes(prev) ? prev : expenseCategories[0]));
+  }, [isLaundry]);
 
   const accountNameById = new Map<string, string>();
   for (const a of [...bankAccounts, ...momoAccounts]) accountNameById.set(a.id, a.name);
@@ -218,7 +226,7 @@ export function DailyClosingDaybook({
     setDescription('');
     setReference('');
     setChannel('cash');
-    setCategory(OFFICE_EXPENSE_CATEGORIES[0]);
+    setCategory(expenseCategories[0]);
     setDepositKind('cash_to_bank');
     setTransferKind('bank_to_cash');
     setSourceAccountId(
@@ -681,7 +689,7 @@ export function DailyClosingDaybook({
                       onChange={(e) => setCategory(e.target.value)}
                       className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
                     >
-                      {OFFICE_EXPENSE_CATEGORIES.map((cat) => (
+                      {expenseCategories.map((cat) => (
                         <option key={cat} value={cat}>
                           {cat}
                         </option>
@@ -713,7 +721,9 @@ export function DailyClosingDaybook({
                 type="text"
                 placeholder={
                   mode === 'business_expense'
-                    ? 'e.g. Fuel, paper, lunch'
+                    ? isLaundry
+                      ? 'e.g. Detergent, hangers, water, fuel'
+                      : 'e.g. Fuel, paper, lunch'
                     : mode === 'bank_deposit'
                       ? 'e.g. Deposit slip #123'
                       : mode === 'susu'
