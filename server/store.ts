@@ -41,6 +41,7 @@ import type {
   FreeApprenticeshipGrant,
   GlobalSettings,
   HrLetter,
+  InsurancePolicy,
   Invoice,
   InvoiceRequest,
   JobApplication,
@@ -73,6 +74,16 @@ import type {
   SupplierPayment,
   UserAccount,
   Vacancy,
+  WaterDeliveryOrder,
+  WaterDistributor,
+  WaterFinishedGoodsBalance,
+  WaterInventoryTransaction,
+  WaterMaintenanceLog,
+  WaterProductConfig,
+  WaterProductionBatch,
+  WaterQualityRecord,
+  WaterReturnRecord,
+  WaterSettings,
   WorkspaceAnnouncementsConfig,
 } from '../src/types/ggap.ts';
 import { getDefaultWebsiteContent, mergeWebsiteContent } from '../src/lib/websiteDefaults.ts';
@@ -133,7 +144,18 @@ export interface DatabaseState {
   inquiries: PublicInquiry[];
   momoBalances: MomoDailyBalance[];
   businessLoans: BusinessLoan[];
+  insurancePolicies?: InsurancePolicy[];
   assets?: FixedAsset[];
+  waterProducts?: WaterProductConfig[];
+  waterProductionBatches?: WaterProductionBatch[];
+  waterInventoryTransactions?: WaterInventoryTransaction[];
+  waterFinishedGoods?: WaterFinishedGoodsBalance[];
+  waterQualityRecords?: WaterQualityRecord[];
+  waterDistributors?: WaterDistributor[];
+  waterDeliveries?: WaterDeliveryOrder[];
+  waterReturns?: WaterReturnRecord[];
+  waterMaintenanceLogs?: WaterMaintenanceLog[];
+  waterSettings?: WaterSettings[];
   auditLogs: AuditLogEntry[];
   bulkSmsCampaigns?: BulkSmsCampaign[];
   emailNotifications?: EmailNotificationLog[];
@@ -1487,7 +1509,18 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     inquiries: Array.isArray(parsed.inquiries) ? parsed.inquiries : [],
     momoBalances: Array.isArray(parsed.momoBalances) ? parsed.momoBalances : [],
     businessLoans: Array.isArray(parsed.businessLoans) ? parsed.businessLoans : [],
+    insurancePolicies: Array.isArray(parsed.insurancePolicies) ? parsed.insurancePolicies : [],
     assets: Array.isArray(parsed.assets) ? parsed.assets : [],
+    waterProducts: Array.isArray(parsed.waterProducts) ? parsed.waterProducts : [],
+    waterProductionBatches: Array.isArray(parsed.waterProductionBatches) ? parsed.waterProductionBatches : [],
+    waterInventoryTransactions: Array.isArray(parsed.waterInventoryTransactions) ? parsed.waterInventoryTransactions : [],
+    waterFinishedGoods: Array.isArray(parsed.waterFinishedGoods) ? parsed.waterFinishedGoods : [],
+    waterQualityRecords: Array.isArray(parsed.waterQualityRecords) ? parsed.waterQualityRecords : [],
+    waterDistributors: Array.isArray(parsed.waterDistributors) ? parsed.waterDistributors : [],
+    waterDeliveries: Array.isArray(parsed.waterDeliveries) ? parsed.waterDeliveries : [],
+    waterReturns: Array.isArray(parsed.waterReturns) ? parsed.waterReturns : [],
+    waterMaintenanceLogs: Array.isArray(parsed.waterMaintenanceLogs) ? parsed.waterMaintenanceLogs : [],
+    waterSettings: Array.isArray(parsed.waterSettings) ? parsed.waterSettings : [],
     auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
     emailNotifications: Array.isArray(parsed.emailNotifications) ? parsed.emailNotifications : [],
     letterTemplates: Array.isArray(parsed.letterTemplates) ? parsed.letterTemplates : [],

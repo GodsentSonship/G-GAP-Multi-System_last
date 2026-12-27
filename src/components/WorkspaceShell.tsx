@@ -19,9 +19,12 @@ import {
   Coins,
   Contact,
   DatabaseBackup,
+  Droplets,
+  Factory,
   FileChartColumn,
   FilePenLine,
   FileSpreadsheet,
+  FlaskConical,
   Gift,
   Globe,
   HandCoins,
@@ -39,6 +42,7 @@ import {
   Printer,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Scale,
   Search,
   Send,
@@ -243,6 +247,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const isLaundry = activeBusiness?.industry === 'laundry';
   const isColdStore = activeBusiness?.industry === 'cold_store';
   const isWarehouse = activeBusiness?.industry === 'construction_warehouse';
+  const isSachetWater = activeBusiness?.industry === 'sachet_water';
 
   const isCeo = user?.role === 'ceo';
   const topItems: NavItem[] = [
@@ -273,6 +278,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             { to: '/finance/assets', label: 'Fixed Assets', icon: HardDrive },
             { to: '/finance/ledger', label: 'Ledger & Trial Balance', icon: Scale },
             { to: '/finance/reports', label: 'Financial Summary', icon: FileChartColumn },
+            { to: '/finance/insurance', label: 'Personal Insurance', icon: ShieldCheck },
           ],
         },
         {
@@ -306,12 +312,12 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           label: 'Sales',
           icon: ShoppingCart,
           items: [
-            { to: '/sales/customers', label: isLaundry ? 'Clients' : isColdStore ? 'Buyers' : isWarehouse ? 'Contractors' : 'Customers', icon: Contact },
+            { to: '/sales/customers', label: isLaundry ? 'Clients' : isColdStore ? 'Buyers' : isWarehouse ? 'Contractors' : isSachetWater ? 'Customers & Buyers' : 'Customers', icon: Contact },
             { to: '/sales/suppliers', label: isLaundry ? 'Laundry Suppliers' : isColdStore ? 'Cold-Chain Suppliers' : isWarehouse ? 'Mills & Suppliers' : 'Suppliers', icon: Truck },
-            { to: '/sales/items', label: isLaundry ? 'Services & Rates' : isColdStore ? 'Frozen Goods & Prices' : isWarehouse ? 'Materials Catalog' : 'Products & Services', icon: Package },
+            { to: '/sales/items', label: isLaundry ? 'Services & Rates' : isColdStore ? 'Frozen Goods & Prices' : isWarehouse ? 'Materials Catalog' : isSachetWater ? 'Water Products & Prices' : 'Products & Services', icon: Package },
             { to: '/sales/sample-prices', label: isLaundry ? 'Send Rate Cards' : isColdStore ? 'Send Price Sheet' : isWarehouse ? 'Send Material Rates' : 'Send Sample Prices', icon: Send },
             { to: '/sales/quotations', label: isLaundry ? 'Laundry Quotes' : isColdStore ? 'Bulk Quotes' : isWarehouse ? 'BOQ Quotations' : 'Quotations', icon: FilePenLine },
-            { to: '/sales/invoices', label: isLaundry ? 'Order Tickets' : isColdStore ? 'Order Invoices' : isWarehouse ? 'Dispatch Invoices' : 'Invoices', icon: FileSpreadsheet },
+            { to: '/sales/invoices', label: isLaundry ? 'Order Tickets' : isColdStore ? 'Order Invoices' : isWarehouse ? 'Dispatch Invoices' : isSachetWater ? 'Sales & Invoices' : 'Invoices', icon: FileSpreadsheet },
             { to: '/sales/payments', label: 'Payments', icon: Receipt },
             { to: '/sales/debtors', label: isLaundry ? 'Debtors & Recovery' : isColdStore ? 'Credit Buyers' : isWarehouse ? 'Credit Recovery' : 'Debtors', icon: HandCoins },
             { to: '/sales/statements', label: isLaundry ? 'Client Statements' : isColdStore ? 'Buyer Statements' : isWarehouse ? 'Project Statements' : 'Statements', icon: NotebookPen },
@@ -319,10 +325,10 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           ],
         },
         {
-          label: isLaundry ? 'Supplies & Stock' : isColdStore ? 'Cold Stock' : isWarehouse ? 'Yard & Stock' : 'Inventory',
+          label: isLaundry ? 'Supplies & Stock' : isColdStore ? 'Cold Stock' : isWarehouse ? 'Yard & Stock' : isSachetWater ? 'Raw Materials' : 'Inventory',
           icon: Boxes,
           items: [
-            { to: '/inventory/stock', label: isLaundry ? 'Consumables Stock' : isColdStore ? 'Frozen Cartons Stock' : isWarehouse ? 'Yard & Bin Locator' : 'Stock Levels', icon: Boxes },
+            { to: '/inventory/stock', label: isLaundry ? 'Consumables Stock' : isColdStore ? 'Frozen Cartons Stock' : isWarehouse ? 'Yard & Bin Locator' : isSachetWater ? 'Raw Materials Stock' : 'Stock Levels', icon: Boxes },
             { to: '/inventory/purchases', label: isLaundry ? 'Supply Orders' : isColdStore ? 'Shipments & Restock' : isWarehouse ? 'Mill / Quarry POs' : 'Purchase Orders', icon: ShoppingCart },
           ],
         },
@@ -373,6 +379,25 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
               },
             ]
           : []),
+        ...(isSachetWater
+          ? [
+              {
+                label: 'Sachet Water Ops',
+                icon: Droplets,
+                items: [
+                  { to: '/water/production', label: 'Production Management', icon: Factory },
+                  { to: '/water/materials', label: 'Raw Materials Ledger', icon: Boxes },
+                  { to: '/water/finished-goods', label: 'Finished Products', icon: Package },
+                  { to: '/water/quality', label: 'Quality Control', icon: FlaskConical },
+                  { to: '/water/deliveries', label: 'Delivery & Distribution', icon: Truck },
+                  { to: '/water/distributors', label: 'Distributors', icon: Users },
+                  { to: '/water/returns', label: 'Returns & Damaged', icon: RotateCcw },
+                  { to: '/water/maintenance', label: 'Machine Maintenance', icon: Wrench },
+                  { to: '/water/settings', label: 'Water Settings', icon: Settings },
+                ],
+              },
+            ]
+          : []),
         ...(isPrinting
           ? [
               {
@@ -406,6 +431,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             { to: '/finance/closing', label: 'Daily Closing', icon: HandCoins },
             { to: '/finance/assets', label: 'Fixed Assets', icon: HardDrive },
             { to: '/finance/loans', label: 'Business Loans', icon: Landmark },
+            { to: '/finance/insurance', label: 'Personal Insurance', icon: ShieldCheck },
           ],
         },
         {

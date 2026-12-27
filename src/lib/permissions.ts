@@ -382,6 +382,8 @@ export function getRequiredPermissionForPath(rawPath: string): RequiredAccess {
     path === '/admin/data-restore' ||
     path.startsWith('/admin/data-restore/') ||
     path === '/businesses/new' ||
+    path === '/finance/insurance' ||
+    path.startsWith('/finance/insurance/') ||
     /^\/sales\/(invoices|quotations)\/[^/]+\/edit$/.test(path)
   ) {
     return 'ceo_only';
@@ -453,6 +455,20 @@ export function getRequiredPermissionForPath(rawPath: string): RequiredAccess {
     return 'finance';
   }
   if (path.startsWith('/warehouse/')) {
+    return 'operations';
+  }
+
+  // Sachet Water Production & Distribution
+  if (path === '/water/settings' || path.startsWith('/water/settings/')) {
+    return 'settings';
+  }
+  if (path === '/water/materials' || path.startsWith('/water/materials/')) {
+    return 'inventory';
+  }
+  if (path === '/water/distributors' || path.startsWith('/water/distributors/')) {
+    return 'sales';
+  }
+  if (path.startsWith('/water/')) {
     return 'operations';
   }
 

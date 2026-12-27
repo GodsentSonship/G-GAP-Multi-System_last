@@ -7,6 +7,7 @@ import {
   Coins,
   Copy,
   CreditCard,
+  Droplets,
   ExternalLink,
   Eye,
   EyeOff,
@@ -44,6 +45,7 @@ import { INDUSTRY_LABELS, formatDateTime, formatMoney, safeExternalUrl } from '.
 import { LAUNDRY_OPERATING_COST_PRESET } from '../lib/laundryConfig';
 import { COLD_STORE_OPERATING_COST_PRESET } from '../lib/coldStoreConfig';
 import { WAREHOUSE_OPERATING_COST_PRESET } from '../lib/warehouseConfig';
+import { WATER_OPERATING_COST_PRESET } from '../lib/sachetWaterConfig';
 import { getBusinessTheme } from '../lib/businessThemes';
 import {
   ColdStoreDashboard,
@@ -52,6 +54,7 @@ import {
   MomoDashboard,
   WarehouseDashboard,
 } from './BusinessDashboards';
+import { SachetWaterDashboard } from './SachetWaterPages';
 import type {
   Business,
   BusinessPaymentSettings,
@@ -1460,6 +1463,8 @@ export function BusinessDetailPage({
       ? Warehouse
       : biz.industry === 'mobile_money_services'
       ? Smartphone
+      : biz.industry === 'sachet_water'
+      ? Droplets
       : Building2;
 
   function selectTab(nextTab: BusinessTabId) {
@@ -1620,6 +1625,31 @@ export function BusinessDetailPage({
                   </button>
                 </>
               )}
+              {biz.industry === 'sachet_water' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/water/production')}
+                    className="min-h-[38px] rounded-md border border-sky-300 bg-sky-50 px-3.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Production
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/water/deliveries')}
+                    className="min-h-[38px] rounded-md border border-border bg-card px-3.5 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Deliveries
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/water/settings')}
+                    className="min-h-[38px] rounded-md border border-border bg-card px-3.5 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Water Settings
+                  </button>
+                </>
+              )}
               {biz.industry === 'printing_press' && (
                 <button
                   type="button"
@@ -1723,6 +1753,8 @@ export function BusinessDetailPage({
                 debtors={debtors}
                 navigate={navigate}
               />
+            ) : biz.industry === 'sachet_water' ? (
+              <SachetWaterDashboard biz={biz} navigate={navigate} />
             ) : biz.industry === 'mobile_money_services' ? (
               <MomoDashboard
                 biz={biz}
@@ -2405,6 +2437,15 @@ function ProductionCostTab({ business, readOnly }: { business: Business; readOnl
               className="rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer"
             >
               Load Warehouse Preset
+            </button>
+          )}
+          {business.industry === 'sachet_water' && !readOnly && (
+            <button
+              type="button"
+              onClick={() => setSlices(WATER_OPERATING_COST_PRESET.map((s) => ({ ...s })))}
+              className="rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300 cursor-pointer"
+            >
+              Load Sachet Water Preset
             </button>
           )}
           <span className="text-xl font-bold text-primary tabular-nums">{totalPercent}% total cost</span>

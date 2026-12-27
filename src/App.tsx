@@ -73,6 +73,7 @@ import {
   ServiceReviewsPage,
 } from './components/FinanceModules';
 import { AssetRegisterPage } from './components/AssetRegisterPage';
+import { InsuranceManagementPage } from './components/InsuranceManagementPage';
 import {
   GlobalSettingsPage,
   PayrollExtrasPage,
@@ -168,6 +169,17 @@ import {
   WarehouseFleetPage,
   WarehouseStockPage,
 } from './components/WarehousePages';
+import {
+  SachetWaterSettingsPage,
+  WaterDeliveriesPage,
+  WaterDistributorsPage,
+  WaterFinishedGoodsPage,
+  WaterMaintenancePage,
+  WaterMaterialsPage,
+  WaterProductionPage,
+  WaterQualityPage,
+  WaterReturnsPage,
+} from './components/SachetWaterPages';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authLoading, workspaceLoading, workspace, activeBusiness, path, navigate } = useApp();
@@ -421,6 +433,15 @@ function AppRouter() {
     if (path === '/warehouse/equipment') return <WarehouseFleetPage />;
     if (path === '/warehouse/claims') return <WarehouseClaimsPage />;
     if (path === '/warehouse/cashout') return <WarehouseCashoutPage />;
+    if (path === '/water/production') return <WaterProductionPage />;
+    if (path === '/water/materials') return <WaterMaterialsPage />;
+    if (path === '/water/finished-goods') return <WaterFinishedGoodsPage />;
+    if (path === '/water/quality') return <WaterQualityPage />;
+    if (path === '/water/deliveries') return <WaterDeliveriesPage />;
+    if (path === '/water/distributors') return <WaterDistributorsPage />;
+    if (path === '/water/returns') return <WaterReturnsPage />;
+    if (path === '/water/maintenance') return <WaterMaintenancePage />;
+    if (path === '/water/settings') return <SachetWaterSettingsPage />;
     if (path === '/industry/print-jobs') return <PrintJobsPage />;
     if (path === '/inventory/stock') {
       if (isLaundry) return <LaundryStockPage />;
@@ -458,6 +479,7 @@ function AppRouter() {
     if (path === '/finance/closing') return <DailyClosingPage />;
     if (path === '/finance/assets') return <AssetRegisterPage />;
     if (path === '/finance/loans') return <BusinessLoansPage />;
+    if (path === '/finance/insurance') return <InsuranceManagementPage />;
     if (path === '/finance/audit') return <AuditLogPage />;
 
     // Payroll & HR

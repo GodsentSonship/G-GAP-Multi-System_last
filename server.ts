@@ -55,6 +55,12 @@ import type {
   FixedAssetCategory,
   FormAnswerType,
   FormQuestionSection,
+  InsuranceDeductionRecord,
+  InsuranceFrequency,
+  InsurancePolicy,
+  InsurancePolicyStatus,
+  InsurancePolicyType,
+  InsuranceRelationship,
   Invoice,
   JournalEntry,
   LargeFormatSubCategory,
@@ -72,11 +78,22 @@ import type {
   StockCountItemLine,
   UserAccount,
   UserRoleCode,
+  WaterDeliveryOrder,
+  WaterDistributor,
+  WaterFinishedGoodsBalance,
+  WaterInventoryTransaction,
+  WaterMaintenanceLog,
+  WaterProductConfig,
+  WaterProductionBatch,
+  WaterQualityRecord,
+  WaterReturnRecord,
+  WaterSettings,
   WebsiteContentConfig,
   WorkspaceAnnouncementItem,
   WorkspaceAnnouncementsConfig,
   WorkspaceAnnouncementTone,
 } from './src/types/ggap.ts';
+import { buildDefaultWaterSettings, canSetWaterSellingPrice } from './src/lib/sachetWaterConfig.ts';
 import { computeEmployeeAttendanceForPeriod } from './src/lib/attendance.ts';
 import {
   BLACKLIST_REASON_LABELS,
@@ -716,7 +733,8 @@ function resolveWorkspacePermission(
     /^\/api\/workspace\/customers\/[^/]+\/blacklist$/.test(p) ||
     /^\/api\/workspace\/businesses\/[^/]+\/send-bulk-sms$/.test(p) ||
     /^\/api\/workspace\/businesses\/[^/]+\/whatsapp-bulk$/.test(p) ||
-    /^\/api\/workspace\/bulk-sms\/[^/]+\/resend-whatsapp$/.test(p)
+    /^\/api\/workspace\/bulk-sms\/[^/]+\/resend-whatsapp$/.test(p) ||
+    p.startsWith('/api/workspace/insurance')
   ) {
     return 'ceo_only';
   }
@@ -5305,6 +5323,11 @@ async function startServer() {
       db.archivedJournalEntries = [];
     }
 
+    const autoRan = runDueInsuranceAutoDeductions(db, user);
+    if (autoRan.processedCount > 0) {
+      saveDb(db);
+    }
+
     res.json({
       user: sanitizeUser(user),
       settings: {
@@ -5434,7 +5457,18 @@ async function startServer() {
       inquiries: isGlobal ? db.inquiries : [],
       momoBalances: user.role === 'ceo' ? byBiz(db.momoBalances) : [],
       businessLoans: byBiz(db.businessLoans),
+      insurancePolicies: user.role === 'ceo' ? byBiz(db.insurancePolicies || []) : [],
       assets: byBiz(db.assets || []),
+      waterProducts: byBiz(db.waterProducts || []),
+      waterProductionBatches: byBiz(db.waterProductionBatches || []),
+      waterInventoryTransactions: byBiz(db.waterInventoryTransactions || []),
+      waterFinishedGoods: byBiz(db.waterFinishedGoods || []),
+      waterQualityRecords: byBiz(db.waterQualityRecords || []),
+      waterDistributors: byBiz(db.waterDistributors || []),
+      waterDeliveries: byBiz(db.waterDeliveries || []),
+      waterReturns: byBiz(db.waterReturns || []),
+      waterMaintenanceLogs: byBiz(db.waterMaintenanceLogs || []),
+      waterSettings: byBiz(db.waterSettings || []),
       auditLogs: isAdmin
         ? db.auditLogs
         : db.auditLogs.filter((l) => l.userId === user.id || isGlobal),
@@ -6460,7 +6494,18 @@ async function startServer() {
     db.applicationFormConfigs = filterOut(db.applicationFormConfigs);
     db.momoBalances = filterOut(db.momoBalances);
     db.businessLoans = filterOut(db.businessLoans);
+    if (db.insurancePolicies) db.insurancePolicies = filterOut(db.insurancePolicies);
     if (db.assets) db.assets = filterOut(db.assets);
+    if (db.waterProducts) db.waterProducts = filterOut(db.waterProducts);
+    if (db.waterProductionBatches) db.waterProductionBatches = filterOut(db.waterProductionBatches);
+    if (db.waterInventoryTransactions) db.waterInventoryTransactions = filterOut(db.waterInventoryTransactions);
+    if (db.waterFinishedGoods) db.waterFinishedGoods = filterOut(db.waterFinishedGoods);
+    if (db.waterQualityRecords) db.waterQualityRecords = filterOut(db.waterQualityRecords);
+    if (db.waterDistributors) db.waterDistributors = filterOut(db.waterDistributors);
+    if (db.waterDeliveries) db.waterDeliveries = filterOut(db.waterDeliveries);
+    if (db.waterReturns) db.waterReturns = filterOut(db.waterReturns);
+    if (db.waterMaintenanceLogs) db.waterMaintenanceLogs = filterOut(db.waterMaintenanceLogs);
+    if (db.waterSettings) db.waterSettings = filterOut(db.waterSettings);
     if (db.emailNotifications) db.emailNotifications = filterOut(db.emailNotifications);
 
     appendAudit(
@@ -9926,12 +9971,22 @@ async function startServer() {
       : undefined;
     const isSavOnly = isSavOnlyCatalogCategory(category, lfSubCategory);
     const unitPrice = Math.max(0, Number(req.body.unitPrice || 0));
+    const biz = db.businesses.find((b) => b.id === req.body.businessId);
+    if (
+      biz?.industry === 'sachet_water' &&
+      unitPrice > 0 &&
+      !canSetWaterSellingPrice(req.authUser!.role)
+    ) {
+      res.status(403).json({
+        error: 'Only the CEO or Business Manager can set selling prices for Sachet Water products.',
+      });
+      return;
+    }
     const rawDesigner = req.body.designerUnitPrice ?? req.body.designerPricePerSqft;
     const designerUnitPrice =
       isLF && rawDesigner !== undefined && rawDesigner !== '' && rawDesigner !== null
         ? Math.max(0, Number(rawDesigner))
         : undefined;
-    const biz = db.businesses.find((b) => b.id === req.body.businessId);
     const costPct = (biz?.productionCostPercent ?? 74) / 100;
     const lfMaterial: 'banner' | 'sav' | undefined = isLF
       ? isSavOnly || lfSubCategory === 'sav'
@@ -10010,6 +10065,16 @@ async function startServer() {
     }
     const mode: 'skip' | 'update' = req.body?.mode === 'update' ? 'update' : 'skip';
     const biz = db.businesses.find((b) => b.id === businessId);
+    if (
+      biz?.industry === 'sachet_water' &&
+      !canSetWaterSellingPrice(req.authUser!.role) &&
+      rawItems.some((r: Record<string, unknown>) => Number(r?.unitPrice || 0) > 0)
+    ) {
+      res.status(403).json({
+        error: 'Only the CEO or Business Manager can set or upload selling prices for Sachet Water products.',
+      });
+      return;
+    }
     const costPct = (biz?.productionCostPercent ?? 74) / 100;
 
     let created = 0;
@@ -10292,7 +10357,21 @@ async function startServer() {
     }
     if (b.kind === 'service' || b.kind === 'product') item.kind = b.kind;
     if (b.unit !== undefined) item.unit = String(b.unit).trim();
-    if (b.unitPrice !== undefined) item.unitPrice = Math.max(0, Number(b.unitPrice));
+    if (b.unitPrice !== undefined) {
+      const nextUnitPrice = Math.max(0, Number(b.unitPrice));
+      const itemBiz = db.businesses.find((x) => x.id === item.businessId);
+      if (
+        itemBiz?.industry === 'sachet_water' &&
+        Math.abs(nextUnitPrice - Number(item.unitPrice || 0)) > 0.0001 &&
+        !canSetWaterSellingPrice(req.authUser!.role)
+      ) {
+        res.status(403).json({
+          error: 'Only the CEO or Business Manager can change selling prices for Sachet Water products.',
+        });
+        return;
+      }
+      item.unitPrice = nextUnitPrice;
+    }
     if (b.costPrice !== undefined) item.costPrice = Math.max(0, Number(b.costPrice));
     if (b.taxRate !== undefined) item.taxRate = Math.max(0, Number(b.taxRate));
     if (b.status === 'active' || b.status === 'inactive') item.status = b.status;
@@ -17039,7 +17118,18 @@ async function startServer() {
     'inquiries',
     'momoBalances',
     'businessLoans',
+    'insurancePolicies',
     'assets',
+    'waterProducts',
+    'waterProductionBatches',
+    'waterInventoryTransactions',
+    'waterFinishedGoods',
+    'waterQualityRecords',
+    'waterDistributors',
+    'waterDeliveries',
+    'waterReturns',
+    'waterMaintenanceLogs',
+    'waterSettings',
     'auditLogs',
     'emailNotifications',
     'users',
@@ -17132,9 +17222,21 @@ async function startServer() {
     messages: 'inquiries',
     business_loans: 'businessLoans',
     loans: 'businessLoans',
+    insurance_policies: 'insurancePolicies',
+    insurance: 'insurancePolicies',
     assets: 'assets',
     fixed_assets: 'assets',
     fixedassets: 'assets',
+    water_products: 'waterProducts',
+    water_production_batches: 'waterProductionBatches',
+    water_inventory_transactions: 'waterInventoryTransactions',
+    water_finished_goods: 'waterFinishedGoods',
+    water_quality_records: 'waterQualityRecords',
+    water_distributors: 'waterDistributors',
+    water_deliveries: 'waterDeliveries',
+    water_returns: 'waterReturns',
+    water_maintenance_logs: 'waterMaintenanceLogs',
+    water_settings: 'waterSettings',
     businesses: 'businesses',
     branches: 'branches',
     departments: 'departments',
@@ -17501,7 +17603,20 @@ async function startServer() {
       db.journalEntries = [];
       db.archivedJournalEntries = [];
       db.businessLoans = [];
-      cleared.push('Sales, Invoices, Payments, Expenses, Closings, Print Jobs, Journals & Loans');
+      db.insurancePolicies = [];
+      db.waterProductionBatches = [];
+      db.waterInventoryTransactions = [];
+      db.waterFinishedGoods = [];
+      db.waterQualityRecords = [];
+      db.waterDeliveries = [];
+      db.waterReturns = [];
+      db.waterMaintenanceLogs = [];
+      if (isFullWipe) {
+        db.waterProducts = [];
+        db.waterDistributors = [];
+        db.waterSettings = [];
+      }
+      cleared.push('Sales, Invoices, Payments, Expenses, Closings, Print Jobs, Journals, Water Ops & Loans');
     }
     if (scope === 'payroll' || scope === 'all_transactions' || isFullWipe) {
       db.payrollRuns = [];
@@ -19820,6 +19935,1115 @@ async function startServer() {
     saveDb(db);
     broadcastWorkspaceEvent(db, loan.businessId, 'workspace:updated', { entity: 'businessLoans' });
     res.json(loan);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Personal & Family Insurance Policies (CEO-only) with Auto-Debit Tracking
+  // ---------------------------------------------------------------------------
+  const VALID_INSURANCE_TYPES: readonly InsurancePolicyType[] = [
+    'life',
+    'health',
+    'education',
+    'motor',
+    'home_property',
+    'funeral',
+    'investment_savings',
+    'other',
+  ];
+  const VALID_INSURANCE_RELATIONS: readonly InsuranceRelationship[] = [
+    'self',
+    'spouse',
+    'child',
+    'parent',
+    'sibling',
+    'other_family',
+    'business_key_person',
+  ];
+  const VALID_INSURANCE_FREQUENCIES: readonly InsuranceFrequency[] = [
+    'monthly',
+    'quarterly',
+    'semi_annual',
+    'annual',
+  ];
+  const VALID_INSURANCE_STATUSES: readonly InsurancePolicyStatus[] = [
+    'active',
+    'paused',
+    'lapsed',
+    'matured',
+    'cancelled',
+  ];
+
+  function freqToMonths(freq: InsuranceFrequency): number {
+    if (freq === 'quarterly') return 3;
+    if (freq === 'semi_annual') return 6;
+    if (freq === 'annual') return 12;
+    return 1;
+  }
+
+  function advanceInsuranceDate(dateIso: string, freq: InsuranceFrequency, debitDay: number): string {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateIso.slice(0, 10));
+    const base = m
+      ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1))
+      : new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
+    const months = freqToMonths(freq);
+    const nextMonthStart = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + months, 1));
+    const lastDay = new Date(
+      Date.UTC(nextMonthStart.getUTCFullYear(), nextMonthStart.getUTCMonth() + 1, 0)
+    ).getUTCDate();
+    const clampedDay = Math.max(1, Math.min(Math.max(1, Math.min(28, debitDay)), lastDay));
+    return new Date(Date.UTC(nextMonthStart.getUTCFullYear(), nextMonthStart.getUTCMonth(), clampedDay))
+      .toISOString()
+      .slice(0, 10);
+  }
+
+  function formatInsurancePeriod(dateIso: string, freq: InsuranceFrequency): { periodKey: string; label: string } {
+    const m = /^(\d{4})-(\d{2})/.exec(dateIso.slice(0, 10));
+    if (!m) {
+      return { periodKey: dateIso.slice(0, 10), label: dateIso.slice(0, 10) };
+    }
+    const year = Number(m[1]);
+    const month = Number(m[2]); // 1..12
+    const dt = new Date(Date.UTC(year, month - 1, 1));
+    const monthName = dt.toLocaleDateString('en-GH', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+    if (freq === 'annual') return { periodKey: `${year}`, label: `Annual · ${year}` };
+    if (freq === 'semi_annual') {
+      const half = month <= 6 ? 1 : 2;
+      return { periodKey: `${year}-H${half}`, label: `H${half} ${year} (${monthName})` };
+    }
+    if (freq === 'quarterly') {
+      const q = Math.ceil(month / 3);
+      return { periodKey: `${year}-Q${q}`, label: `Q${q} ${year} (${monthName})` };
+    }
+    return { periodKey: `${year}-${String(month).padStart(2, '0')}`, label: monthName };
+  }
+
+  function runDueInsuranceAutoDeductions(
+    db: ReturnType<typeof getDb>,
+    actor?: UserAccount
+  ): { processedCount: number; totalAmount: number; details: Array<{ policyId: string; policyName: string; periodLabel: string; amount: number; accountName: string }> } {
+    if (!Array.isArray(db.insurancePolicies) || db.insurancePolicies.length === 0) {
+      return { processedCount: 0, totalAmount: 0, details: [] };
+    }
+    const todayIso = new Date().toISOString().slice(0, 10);
+    let processedCount = 0;
+    let totalAmount = 0;
+    const details: Array<{ policyId: string; policyName: string; periodLabel: string; amount: number; accountName: string }> = [];
+
+    for (const policy of db.insurancePolicies) {
+      if (policy.status !== 'active' || !policy.autoDeduct) continue;
+      const premium = Math.round(Number(policy.premiumAmount || 0) * 100) / 100;
+      if (!Number.isFinite(premium) || premium <= 0 || !policy.moneyAccountId) continue;
+      if (!policy.nextDebitDate || !/^\d{4}-\d{2}-\d{2}$/.test(policy.nextDebitDate.slice(0, 10))) continue;
+
+      const ma = db.moneyAccounts.find((m) => m.id === policy.moneyAccountId);
+      if (!ma) continue;
+
+      if (!Array.isArray(policy.deductions)) policy.deductions = [];
+
+      let guard = 0;
+      while (policy.nextDebitDate.slice(0, 10) <= todayIso && guard < 12) {
+        guard += 1;
+        const dueDate = policy.nextDebitDate.slice(0, 10);
+        const { periodKey, label } = formatInsurancePeriod(dueDate, policy.frequency);
+        const alreadyPaid = policy.deductions.some((d) => d.periodKey === periodKey);
+
+        if (!alreadyPaid) {
+          ma.balance = Math.round((Number(ma.balance || 0) - premium) * 100) / 100;
+          const record: InsuranceDeductionRecord = {
+            id: `insded-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+            periodKey,
+            label,
+            dueDate,
+            paymentDate: todayIso,
+            amount: premium,
+            moneyAccountId: ma.id,
+            moneyAccountName: ma.name,
+            mode: 'auto_debit',
+            notes: `Auto-deducted for ${policy.insuredPerson} (${policy.provider})`,
+            recordedBy: actor?.fullName || 'Auto-Debit System',
+            recordedAt: new Date().toISOString(),
+          };
+          policy.deductions.unshift(record);
+          policy.totalPaid = Math.round(
+            policy.deductions.reduce((s, d) => s + Number(d.amount || 0), 0) * 100
+          ) / 100;
+          processedCount += 1;
+          totalAmount = Math.round((totalAmount + premium) * 100) / 100;
+          details.push({
+            policyId: policy.id,
+            policyName: policy.policyName,
+            periodLabel: label,
+            amount: premium,
+            accountName: ma.name,
+          });
+          if (actor) {
+            appendAudit(
+              db,
+              actor,
+              'auto-deducted insurance premium',
+              `${policy.policyName} (${policy.insuredPerson})`,
+              `GHS ${premium.toFixed(2)} · ${label} from ${ma.name}`
+            );
+          }
+        }
+        policy.nextDebitDate = advanceInsuranceDate(dueDate, policy.frequency, policy.debitDay || 1);
+      }
+    }
+
+    return { processedCount, totalAmount, details };
+  }
+
+  app.get('/api/workspace/insurance', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can view insurance policies.' });
+      return;
+    }
+    const db = getDb();
+    const scope = String(req.query.scope || '').trim();
+    const bizId = String(req.query.businessId || '').trim();
+    const list = db.insurancePolicies || [];
+    if (scope === 'all' || !bizId) {
+      res.json(list);
+      return;
+    }
+    res.json(list.filter((p) => p.businessId === bizId));
+  });
+
+  app.post('/api/workspace/insurance/run-due', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can run insurance auto-deductions.' });
+      return;
+    }
+    const db = getDb();
+    const result = runDueInsuranceAutoDeductions(db, req.authUser!);
+    if (result.processedCount > 0) {
+      saveDb(db);
+      const bizIds = Array.from(new Set((db.insurancePolicies || []).map((p) => p.businessId)));
+      for (const id of bizIds) {
+        broadcastWorkspaceEvent(db, id, 'workspace:updated', { entity: 'insurancePolicies' });
+      }
+    }
+    res.json(result);
+  });
+
+  app.post('/api/workspace/insurance', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can create insurance policies.' });
+      return;
+    }
+    const db = getDb();
+    const body = req.body || {};
+    const businessId = String(body.businessId || '').trim();
+    if (!businessId || !db.businesses.some((b) => b.id === businessId)) {
+      res.status(400).json({ error: 'Select a valid business unit for this policy.' });
+      return;
+    }
+    const provider = String(body.provider || '').trim().slice(0, 120);
+    const policyName = String(body.policyName || '').trim().slice(0, 140);
+    const insuredPerson = String(body.insuredPerson || '').trim().slice(0, 120);
+    const premiumAmount = Math.round(Number(body.premiumAmount || 0) * 100) / 100;
+    const moneyAccountId = String(body.moneyAccountId || '').trim();
+
+    if (!provider || !policyName || !insuredPerson) {
+      res.status(400).json({ error: 'Provider, policy name, and insured person are required.' });
+      return;
+    }
+    if (!Number.isFinite(premiumAmount) || premiumAmount <= 0) {
+      res.status(400).json({ error: 'Premium amount must be greater than zero.' });
+      return;
+    }
+    const ma = db.moneyAccounts.find((m) => m.id === moneyAccountId);
+    if (!ma) {
+      res.status(400).json({ error: 'Select a valid account to deduct premiums from.' });
+      return;
+    }
+
+    const policyType: InsurancePolicyType = VALID_INSURANCE_TYPES.includes(body.policyType)
+      ? body.policyType
+      : 'health';
+    const relationship: InsuranceRelationship = VALID_INSURANCE_RELATIONS.includes(body.relationship)
+      ? body.relationship
+      : 'self';
+    const frequency: InsuranceFrequency = VALID_INSURANCE_FREQUENCIES.includes(body.frequency)
+      ? body.frequency
+      : 'monthly';
+    const debitDay = Math.max(1, Math.min(28, Math.round(Number(body.debitDay || 1))));
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const cleanD = (v: unknown) => {
+      const s = String(v || '').trim().slice(0, 10);
+      return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+    };
+    const startDate = cleanD(body.startDate) || todayIso;
+    const nextDebitDate = cleanD(body.nextDebitDate) || advanceInsuranceDate(startDate, frequency, debitDay);
+    const maturityDate = cleanD(body.maturityDate) || undefined;
+    const rawCover = Number(body.sumAssured);
+    const sumAssured = Number.isFinite(rawCover) && rawCover > 0 ? Math.round(rawCover * 100) / 100 : undefined;
+    const autoDeduct = Boolean(body.autoDeduct);
+
+    const policy: InsurancePolicy = {
+      id: `ins-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      businessId,
+      policyNumber: String(body.policyNumber || '').trim().slice(0, 80) || undefined,
+      provider,
+      policyName,
+      policyType,
+      insuredPerson,
+      relationship,
+      beneficiaryName: String(body.beneficiaryName || '').trim().slice(0, 120) || undefined,
+      premiumAmount,
+      ...(sumAssured !== undefined ? { sumAssured } : {}),
+      frequency,
+      debitDay,
+      moneyAccountId: ma.id,
+      autoDeduct,
+      startDate,
+      nextDebitDate,
+      ...(maturityDate ? { maturityDate } : {}),
+      status: 'active',
+      notes: String(body.notes || '').trim().slice(0, 400) || undefined,
+      deductions: [],
+      totalPaid: 0,
+      createdAt: new Date().toISOString(),
+      createdBy: req.authUser!.fullName,
+    };
+
+    if (!Array.isArray(db.insurancePolicies)) db.insurancePolicies = [];
+    db.insurancePolicies.unshift(policy);
+
+    if (body.deductNow === true) {
+      const { periodKey, label } = formatInsurancePeriod(startDate, frequency);
+      ma.balance = Math.round((Number(ma.balance || 0) - premiumAmount) * 100) / 100;
+      const firstDed: InsuranceDeductionRecord = {
+        id: `insded-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        periodKey,
+        label,
+        dueDate: startDate,
+        paymentDate: todayIso,
+        amount: premiumAmount,
+        moneyAccountId: ma.id,
+        moneyAccountName: ma.name,
+        mode: 'manual',
+        notes: 'Initial premium paid on policy creation',
+        recordedBy: req.authUser!.fullName,
+        recordedAt: new Date().toISOString(),
+      };
+      policy.deductions = [firstDed];
+      policy.totalPaid = premiumAmount;
+      if (nextDebitDate <= todayIso) {
+        policy.nextDebitDate = advanceInsuranceDate(startDate, frequency, debitDay);
+      }
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'created insurance policy',
+      `${policy.policyName} (${policy.insuredPerson})`,
+      `${policy.provider} · GHS ${premiumAmount.toFixed(2)} ${frequency} from ${ma.name}${autoDeduct ? ' (Auto-Debit ON)' : ''}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'insurancePolicies' });
+    res.status(201).json(policy);
+  });
+
+  app.patch('/api/workspace/insurance/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can edit insurance policies.' });
+      return;
+    }
+    const db = getDb();
+    if (!Array.isArray(db.insurancePolicies)) db.insurancePolicies = [];
+    const policy = db.insurancePolicies.find((p) => p.id === req.params.id);
+    if (!policy) {
+      res.status(404).json({ error: 'Insurance policy not found.' });
+      return;
+    }
+    const body = req.body || {};
+    const cleanD = (v: unknown) => {
+      const s = String(v || '').trim().slice(0, 10);
+      return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+    };
+
+    if (body.businessId !== undefined && db.businesses.some((b) => b.id === String(body.businessId))) {
+      policy.businessId = String(body.businessId);
+    }
+    if (body.provider !== undefined) {
+      const val = String(body.provider || '').trim().slice(0, 120);
+      if (!val) {
+        res.status(400).json({ error: 'Provider cannot be empty.' });
+        return;
+      }
+      policy.provider = val;
+    }
+    if (body.policyName !== undefined) {
+      const val = String(body.policyName || '').trim().slice(0, 140);
+      if (!val) {
+        res.status(400).json({ error: 'Policy name cannot be empty.' });
+        return;
+      }
+      policy.policyName = val;
+    }
+    if (body.insuredPerson !== undefined) {
+      const val = String(body.insuredPerson || '').trim().slice(0, 120);
+      if (!val) {
+        res.status(400).json({ error: 'Insured person name cannot be empty.' });
+        return;
+      }
+      policy.insuredPerson = val;
+    }
+    if (body.policyNumber !== undefined) {
+      policy.policyNumber = String(body.policyNumber || '').trim().slice(0, 80) || undefined;
+    }
+    if (body.beneficiaryName !== undefined) {
+      policy.beneficiaryName = String(body.beneficiaryName || '').trim().slice(0, 120) || undefined;
+    }
+    if (body.policyType !== undefined && VALID_INSURANCE_TYPES.includes(body.policyType)) {
+      policy.policyType = body.policyType;
+    }
+    if (body.relationship !== undefined && VALID_INSURANCE_RELATIONS.includes(body.relationship)) {
+      policy.relationship = body.relationship;
+    }
+    if (body.frequency !== undefined && VALID_INSURANCE_FREQUENCIES.includes(body.frequency)) {
+      policy.frequency = body.frequency;
+    }
+    if (body.status !== undefined && VALID_INSURANCE_STATUSES.includes(body.status)) {
+      policy.status = body.status;
+    }
+    if (body.premiumAmount !== undefined) {
+      const amt = Math.round(Number(body.premiumAmount) * 100) / 100;
+      if (!Number.isFinite(amt) || amt <= 0) {
+        res.status(400).json({ error: 'Premium amount must be greater than zero.' });
+        return;
+      }
+      policy.premiumAmount = amt;
+    }
+    if (body.sumAssured !== undefined) {
+      const val = Number(body.sumAssured);
+      policy.sumAssured = Number.isFinite(val) && val > 0 ? Math.round(val * 100) / 100 : undefined;
+    }
+    if (body.debitDay !== undefined) {
+      policy.debitDay = Math.max(1, Math.min(28, Math.round(Number(body.debitDay || 1))));
+    }
+    if (body.moneyAccountId !== undefined) {
+      const ma = db.moneyAccounts.find((m) => m.id === String(body.moneyAccountId));
+      if (!ma) {
+        res.status(400).json({ error: 'Selected money account not found.' });
+        return;
+      }
+      policy.moneyAccountId = ma.id;
+    }
+    if (body.autoDeduct !== undefined) {
+      policy.autoDeduct = Boolean(body.autoDeduct);
+    }
+    if (body.startDate !== undefined) {
+      const d = cleanD(body.startDate);
+      if (d) policy.startDate = d;
+    }
+    if (body.nextDebitDate !== undefined) {
+      const d = cleanD(body.nextDebitDate);
+      if (d) policy.nextDebitDate = d;
+    }
+    if (body.maturityDate !== undefined) {
+      policy.maturityDate = cleanD(body.maturityDate) || undefined;
+    }
+    if (body.notes !== undefined) {
+      policy.notes = String(body.notes || '').trim().slice(0, 400) || undefined;
+    }
+
+    policy.lastEditedAt = new Date().toISOString();
+    policy.lastEditedBy = req.authUser!.fullName;
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated insurance policy',
+      `${policy.policyName} (${policy.insuredPerson})`,
+      `Status: ${policy.status} · Auto-Debit: ${policy.autoDeduct ? 'ON' : 'OFF'} · Next: ${policy.nextDebitDate}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, policy.businessId, 'workspace:updated', { entity: 'insurancePolicies' });
+    res.json(policy);
+  });
+
+  app.delete('/api/workspace/insurance/:id', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can delete insurance policies.' });
+      return;
+    }
+    const db = getDb();
+    if (!Array.isArray(db.insurancePolicies)) db.insurancePolicies = [];
+    const idx = db.insurancePolicies.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Insurance policy not found.' });
+      return;
+    }
+    const [removed] = db.insurancePolicies.splice(idx, 1);
+    appendAudit(
+      db,
+      req.authUser!,
+      'deleted insurance policy',
+      `${removed.policyName} (${removed.insuredPerson})`,
+      `${removed.provider} · Paid to date GHS ${Number(removed.totalPaid || 0).toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, removed.businessId, 'workspace:updated', { entity: 'insurancePolicies' });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/workspace/insurance/:id/pay', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can record insurance payments.' });
+      return;
+    }
+    const db = getDb();
+    if (!Array.isArray(db.insurancePolicies)) db.insurancePolicies = [];
+    const policy = db.insurancePolicies.find((p) => p.id === req.params.id);
+    if (!policy) {
+      res.status(404).json({ error: 'Insurance policy not found.' });
+      return;
+    }
+    const body = req.body || {};
+    const moneyAccountId = String(body.moneyAccountId || policy.moneyAccountId || '').trim();
+    const ma = db.moneyAccounts.find((m) => m.id === moneyAccountId);
+    if (!ma) {
+      res.status(400).json({ error: 'Please select a valid account to deduct this payment from.' });
+      return;
+    }
+    const amount = Math.round(Number(body.amount ?? policy.premiumAmount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Payment amount must be greater than zero.' });
+      return;
+    }
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const paymentDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.paymentDate || '').slice(0, 10))
+      ? String(body.paymentDate).slice(0, 10)
+      : todayIso;
+    const defaultPeriod = formatInsurancePeriod(policy.nextDebitDate || paymentDate, policy.frequency);
+    const label = String(body.label || defaultPeriod.label).trim().slice(0, 80);
+    const periodKey = String(body.periodKey || `manual-${Date.now()}`).trim().slice(0, 60);
+
+    ma.balance = Math.round((Number(ma.balance || 0) - amount) * 100) / 100;
+    if (!Array.isArray(policy.deductions)) policy.deductions = [];
+    const record: InsuranceDeductionRecord = {
+      id: `insded-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      periodKey,
+      label,
+      dueDate: policy.nextDebitDate,
+      paymentDate,
+      amount,
+      moneyAccountId: ma.id,
+      moneyAccountName: ma.name,
+      mode: 'manual',
+      reference: String(body.reference || '').trim().slice(0, 80) || undefined,
+      notes: String(body.notes || '').trim().slice(0, 240) || undefined,
+      recordedBy: req.authUser!.fullName,
+      recordedAt: new Date().toISOString(),
+    };
+    policy.deductions.unshift(record);
+    policy.totalPaid = Math.round(
+      policy.deductions.reduce((s, d) => s + Number(d.amount || 0), 0) * 100
+    ) / 100;
+
+    if (body.advanceSchedule !== false) {
+      policy.nextDebitDate = advanceInsuranceDate(
+        policy.nextDebitDate || paymentDate,
+        policy.frequency,
+        policy.debitDay || 1
+      );
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'recorded insurance payment',
+      `${policy.policyName} (${policy.insuredPerson})`,
+      `GHS ${amount.toFixed(2)} · ${label} from ${ma.name}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, policy.businessId, 'workspace:updated', { entity: 'insurancePolicies' });
+    res.json(policy);
+  });
+
+  app.delete('/api/workspace/insurance/:id/deductions/:deductionId', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can reverse an insurance deduction.' });
+      return;
+    }
+    const db = getDb();
+    if (!Array.isArray(db.insurancePolicies)) db.insurancePolicies = [];
+    const policy = db.insurancePolicies.find((p) => p.id === req.params.id);
+    if (!policy || !Array.isArray(policy.deductions)) {
+      res.status(404).json({ error: 'Insurance policy or deduction not found.' });
+      return;
+    }
+    const idx = policy.deductions.findIndex((d) => d.id === req.params.deductionId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Deduction record not found.' });
+      return;
+    }
+    const [removed] = policy.deductions.splice(idx, 1);
+    const refundAmt = Math.max(0, Math.round(Number(removed.amount || 0) * 100) / 100);
+    const ma = db.moneyAccounts.find((m) => m.id === removed.moneyAccountId);
+    if (ma) ma.balance = Math.round((Number(ma.balance || 0) + refundAmt) * 100) / 100;
+    policy.totalPaid = Math.round(
+      policy.deductions.reduce((s, d) => s + Number(d.amount || 0), 0) * 100
+    ) / 100;
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'reversed insurance deduction',
+      `${policy.policyName} (${policy.insuredPerson})`,
+      `Refunded GHS ${refundAmt.toFixed(2)} (${removed.label}) back to ${removed.moneyAccountName}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, policy.businessId, 'workspace:updated', { entity: 'insurancePolicies' });
+    res.json(policy);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Sachet Water Production & Distribution API (Phase 1)
+  // ---------------------------------------------------------------------------
+  function ensureWaterArrays(db: DatabaseState) {
+    if (!Array.isArray(db.waterProducts)) db.waterProducts = [];
+    if (!Array.isArray(db.waterProductionBatches)) db.waterProductionBatches = [];
+    if (!Array.isArray(db.waterInventoryTransactions)) db.waterInventoryTransactions = [];
+    if (!Array.isArray(db.waterFinishedGoods)) db.waterFinishedGoods = [];
+    if (!Array.isArray(db.waterQualityRecords)) db.waterQualityRecords = [];
+    if (!Array.isArray(db.waterDistributors)) db.waterDistributors = [];
+    if (!Array.isArray(db.waterDeliveries)) db.waterDeliveries = [];
+    if (!Array.isArray(db.waterReturns)) db.waterReturns = [];
+    if (!Array.isArray(db.waterMaintenanceLogs)) db.waterMaintenanceLogs = [];
+    if (!Array.isArray(db.waterSettings)) db.waterSettings = [];
+  }
+
+  function getWaterPeriodRange(periodRaw: string): { period: string; fromDate: string; toDate: string } {
+    const now = new Date();
+    const toYmd = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const toDate = toYmd(now);
+    const period = ['daily', 'weekly', 'monthly', 'quarterly', 'annual'].includes(periodRaw)
+      ? periodRaw
+      : 'monthly';
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (period === 'daily') {
+      return { period, fromDate: toDate, toDate };
+    }
+    if (period === 'weekly') {
+      start.setDate(start.getDate() - 6);
+      return { period, fromDate: toYmd(start), toDate };
+    }
+    if (period === 'monthly') {
+      start.setDate(1);
+      return { period, fromDate: toYmd(start), toDate };
+    }
+    if (period === 'quarterly') {
+      const qMonth = Math.floor(now.getMonth() / 3) * 3;
+      return { period, fromDate: toYmd(new Date(now.getFullYear(), qMonth, 1)), toDate };
+    }
+    return { period: 'annual', fromDate: `${now.getFullYear()}-01-01`, toDate };
+  }
+
+  function getOrCreateWaterSettings(db: DatabaseState, businessId: string): WaterSettings {
+    ensureWaterArrays(db);
+    let settings = db.waterSettings!.find((s) => s.businessId === businessId);
+    if (!settings) {
+      settings = buildDefaultWaterSettings(businessId);
+      db.waterSettings!.push(settings);
+    }
+    return settings;
+  }
+
+  app.get('/api/workspace/water/summary', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+
+    const { period, fromDate, toDate } = getWaterPeriodRange(String(req.query.period || 'monthly'));
+    const today = new Date();
+    const todayYmd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const inRange = (d?: string) => {
+      if (!d) return false;
+      const ymd = String(d).slice(0, 10);
+      return ymd >= fromDate && ymd <= toDate;
+    };
+
+    const settings = db.waterSettings!.find((s) => s.businessId === businessId) || buildDefaultWaterSettings(businessId);
+    const bizBatches = db.waterProductionBatches!.filter((b) => b.businessId === businessId);
+    const periodBatches = bizBatches.filter((b) => inRange(b.productionDate));
+    const todayBatches = bizBatches.filter((b) => String(b.productionDate).slice(0, 10) === todayYmd);
+
+    const totalBags = periodBatches.reduce((s, b) => s + Number(b.actualBags || 0), 0);
+    const plannedBags = periodBatches.reduce((s, b) => s + Number(b.plannedBags || 0), 0);
+    const totalSachets = periodBatches.reduce((s, b) => s + Number(b.actualSachets || 0), 0);
+    const rejectedOrDamagedBags = periodBatches.reduce((s, b) => s + Number(b.damagedBags || 0), 0);
+    const rejectedSachets = periodBatches.reduce((s, b) => s + Number(b.rejectedSachets || 0), 0);
+    const downtimeMins = periodBatches.reduce((s, b) => s + Number(b.downtimeMins || 0), 0);
+    const productionCost = Math.round(periodBatches.reduce((s, b) => s + Number(b.totalBatchCost || 0), 0) * 100) / 100;
+    const todayBags = todayBatches.reduce((s, b) => s + Number(b.actualBags || 0), 0);
+    const targetBags =
+      plannedBags > 0 ? plannedBags : period === 'daily' ? Number(settings.dailyProductionTargetBags || 0) : 0;
+    const efficiencyPct = targetBags > 0 ? Math.round((totalBags / targetBags) * 1000) / 10 : 0;
+
+    // Inventory stats from real stock items + finished goods balances
+    const bizStock = (db.stockItems || []).filter((i) => i.businessId === businessId);
+    const rawMaterialItems = bizStock.length;
+    const rawMaterialValue = Math.round(
+      bizStock.reduce((s, i) => s + Number(i.quantityOnHand || 0) * Number(i.unitCost || 0), 0) * 100
+    ) / 100;
+    const packagingFilmQty = bizStock
+      .filter((i) => /film|sachet|roll/i.test(`${i.name} ${i.sku || ''}`))
+      .reduce((s, i) => s + Number(i.quantityOnHand || 0), 0);
+    const lowStockAlerts = settings.lowStockAlertsEnabled
+      ? bizStock
+          .filter((i) => Number(i.reorderLevel || 0) > 0 && Number(i.quantityOnHand || 0) <= Number(i.reorderLevel || 0))
+          .map((i) => ({
+            id: i.id,
+            name: i.name,
+            quantity: Number(i.quantityOnHand || 0),
+            reorderLevel: Number(i.reorderLevel || 0),
+            unit: i.unit || 'units',
+            recommendedQty: Math.max(1, Number(i.reorderLevel || 0) * 2 - Number(i.quantityOnHand || 0)),
+          }))
+      : [];
+
+    const bizFg = db.waterFinishedGoods!.filter((f) => f.businessId === businessId);
+    const finishedGoodsBags = bizFg.reduce((s, f) => s + Number(f.closingBags || 0), 0);
+    const bagsSold = bizFg.reduce((s, f) => s + Number(f.bagsSold || 0), 0);
+    const bagsDispatched = bizFg.reduce((s, f) => s + Number(f.bagsDispatched || 0), 0);
+    const damagedStockBags = bizFg.reduce((s, f) => s + Number(f.damagedBags || 0), 0);
+
+    // Sales & payments stats from real invoices & payments
+    const bizInvoices = (db.invoices || []).filter(
+      (i) => i.businessId === businessId && i.status !== 'draft' && i.status !== 'written_off'
+    );
+    const periodInvoices = bizInvoices.filter((i) => inRange(i.issueDate));
+    const todaySales = Math.round(
+      bizInvoices
+        .filter((i) => String(i.issueDate || '').slice(0, 10) === todayYmd)
+        .reduce((s, i) => s + Number(i.total || 0), 0) * 100
+    ) / 100;
+    const totalSales = Math.round(periodInvoices.reduce((s, i) => s + Number(i.total || 0), 0) * 100) / 100;
+    const paidInvoices = periodInvoices.filter((i) => Number(i.paidAmount || 0) >= Number(i.total || 0) && Number(i.total || 0) > 0).length;
+    const partialInvoices = periodInvoices.filter((i) => Number(i.paidAmount || 0) > 0 && Number(i.paidAmount || 0) < Number(i.total || 0)).length;
+    const unpaidInvoices = periodInvoices.filter((i) => Number(i.paidAmount || 0) <= 0 && Number(i.total || 0) > 0).length;
+    const creditSales = Math.round(
+      periodInvoices.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0) * 100
+    ) / 100;
+    const outstandingBalances = Math.round(
+      bizInvoices.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0) * 100
+    ) / 100;
+
+    const bizPayments = (db.payments || []).filter((p) => p.businessId === businessId && inRange(p.paymentDate));
+    let cashReceived = 0;
+    let momoReceived = 0;
+    let bankReceived = 0;
+    for (const p of bizPayments) {
+      const m = String(p.method || '').toLowerCase();
+      const amt = Number(p.amount || 0);
+      if (m.includes('momo') || m.includes('mobile')) momoReceived += amt;
+      else if (m.includes('bank') || m.includes('transfer') || m.includes('cheque') || m.includes('card')) bankReceived += amt;
+      else cashReceived += amt;
+    }
+
+    // Financial stats from real money accounts & expenses
+    const bizExpenses = (db.expenses || []).filter((e) => e.businessId === businessId && inRange(e.date));
+    const operatingExpenses = Math.round(bizExpenses.reduce((s, e) => s + Number(e.amount || 0), 0) * 100) / 100;
+    const cogs = productionCost;
+    const grossProfit = Math.round((totalSales - cogs) * 100) / 100;
+    const netOperatingProfit = Math.round((grossProfit - operatingExpenses) * 100) / 100;
+
+    const bizAccounts = (db.moneyAccounts || []).filter((a) => a.businessId === businessId);
+    let cashBalance = 0;
+    let bankBalance = 0;
+    let momoBalance = 0;
+    for (const a of bizAccounts) {
+      const bal = Number(a.balance || 0);
+      const t = String(a.kind || '').toLowerCase();
+      if (t.includes('momo') || t.includes('mobile')) momoBalance += bal;
+      else if (t.includes('bank')) bankBalance += bal;
+      else cashBalance += bal;
+    }
+
+    // Distribution stats from real deliveries & returns
+    const bizDeliveries = db.waterDeliveries!.filter((d) => d.businessId === businessId);
+    const periodDeliveries = bizDeliveries.filter((d) => inRange(d.dispatchDate));
+    const awaitingDelivery = bizDeliveries.filter(
+      (d) => d.status === 'pending' || d.status === 'ready_for_dispatch'
+    ).length;
+    const dispatched = periodDeliveries.filter(
+      (d) => d.status === 'dispatched' || d.status === 'in_transit'
+    ).length;
+    const delivered = periodDeliveries.filter(
+      (d) => d.status === 'delivered' || d.status === 'partially_delivered'
+    ).length;
+    const deliveryExpenses = Math.round(
+      periodDeliveries.reduce((s, d) => s + Number(d.deliveryCharges || 0), 0) * 100
+    ) / 100;
+    const returnedBags = db.waterReturns!
+      .filter((r) => r.businessId === businessId && inRange(r.createdAt))
+      .reduce((s, r) => s + Number(r.returnedBags || 0), 0);
+
+    const driverMap = new Map<string, { driverName: string; trips: number; deliveredBags: number; returnedBags: number }>();
+    for (const d of periodDeliveries) {
+      const name = String(d.driverName || 'Unassigned').trim() || 'Unassigned';
+      const entry = driverMap.get(name) || { driverName: name, trips: 0, deliveredBags: 0, returnedBags: 0 };
+      entry.trips += 1;
+      entry.deliveredBags += Number(d.quantityDeliveredBags || 0);
+      entry.returnedBags += Number(d.returnedBags || 0);
+      driverMap.set(name, entry);
+    }
+
+    res.json({
+      businessId,
+      period,
+      fromDate,
+      toDate,
+      production: {
+        todayBags,
+        totalBags,
+        totalSachets,
+        targetBags,
+        efficiencyPct,
+        rejectedOrDamagedBags,
+        rejectedSachets,
+        downtimeMins,
+        productionCost,
+        batchCount: periodBatches.length,
+      },
+      inventory: {
+        rawMaterialItems,
+        rawMaterialValue,
+        packagingFilmQty,
+        finishedGoodsBags,
+        bagsSold,
+        bagsDispatched,
+        damagedStockBags,
+        lowStockAlerts,
+      },
+      sales: {
+        todaySales,
+        totalSales,
+        cashReceived: Math.round(cashReceived * 100) / 100,
+        momoReceived: Math.round(momoReceived * 100) / 100,
+        bankReceived: Math.round(bankReceived * 100) / 100,
+        creditSales,
+        outstandingBalances,
+        totalInvoices: periodInvoices.length,
+        paidInvoices,
+        partialInvoices,
+        unpaidInvoices,
+      },
+      finance: {
+        totalRevenue: totalSales,
+        costOfProduction: productionCost,
+        cogs,
+        operatingExpenses,
+        grossProfit,
+        netOperatingProfit,
+        cashBalance: Math.round(cashBalance * 100) / 100,
+        bankBalance: Math.round(bankBalance * 100) / 100,
+        momoBalance: Math.round(momoBalance * 100) / 100,
+      },
+      distribution: {
+        awaitingDelivery,
+        dispatched,
+        delivered,
+        returnedBags,
+        deliveryExpenses,
+        driverPerformance: Array.from(driverMap.values()).sort((a, b) => b.deliveredBags - a.deliveredBags),
+      },
+    });
+  });
+
+  app.get('/api/workspace/water/products', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+    res.json(db.waterProducts!.filter((p) => p.businessId === businessId));
+  });
+
+  app.post('/api/workspace/water/products', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+
+    const name = String(b.name || '').trim();
+    const sachetSizeMl = Math.max(1, Math.round(Number(b.sachetSizeMl || 500)));
+    const sachetsPerBag = Math.max(1, Math.round(Number(b.sachetsPerBag || 30)));
+    if (!name) {
+      res.status(400).json({ error: 'Product name is required.' });
+      return;
+    }
+
+    const sellingPrice = Math.max(0, Math.round(Number(b.sellingPrice || 0) * 100) / 100);
+    const wholesalePrice =
+      b.wholesalePrice !== undefined && b.wholesalePrice !== '' && b.wholesalePrice !== null
+        ? Math.max(0, Math.round(Number(b.wholesalePrice) * 100) / 100)
+        : undefined;
+    const distributorPrice =
+      b.distributorPrice !== undefined && b.distributorPrice !== '' && b.distributorPrice !== null
+        ? Math.max(0, Math.round(Number(b.distributorPrice) * 100) / 100)
+        : undefined;
+
+    const settingAnyPrice =
+      sellingPrice > 0 || (wholesalePrice !== undefined && wholesalePrice > 0) || (distributorPrice !== undefined && distributorPrice > 0);
+    if (settingAnyPrice && !canSetWaterSellingPrice(req.authUser!.role)) {
+      res.status(403).json({
+        error: 'Only the CEO or Business Manager can set selling prices for Sachet Water products.',
+      });
+      return;
+    }
+
+    const dup = db.waterProducts!.find(
+      (p) => p.businessId === businessId && p.name.toLowerCase() === name.toLowerCase() && p.sachetsPerBag === sachetsPerBag
+    );
+    if (dup) {
+      res.status(409).json({ error: `Product "${dup.name}" (${dup.sachetsPerBag} sachets/bag) already exists.` });
+      return;
+    }
+
+    const isDefault = Boolean(b.isDefault);
+    if (isDefault) {
+      for (const existing of db.waterProducts!) {
+        if (existing.businessId === businessId) existing.isDefault = false;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const product: WaterProductConfig = {
+      id: `wp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId,
+      name,
+      sachetSizeMl,
+      sachetsPerBag,
+      sellingPrice,
+      ...(wholesalePrice !== undefined ? { wholesalePrice } : {}),
+      ...(distributorPrice !== undefined ? { distributorPrice } : {}),
+      avgUnitCost: Math.max(0, Math.round(Number(b.avgUnitCost || 0) * 100) / 100),
+      active: b.active !== false,
+      isDefault,
+      ...(settingAnyPrice ? { priceUpdatedBy: req.authUser!.fullName, priceUpdatedAt: now } : {}),
+      createdAt: now,
+    };
+    db.waterProducts!.unshift(product);
+
+    if (!db.waterFinishedGoods!.some((fg) => fg.businessId === businessId && fg.productId === product.id)) {
+      db.waterFinishedGoods!.push({
+        id: `wfg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        businessId,
+        productId: product.id,
+        productName: product.name,
+        sachetSizeMl: product.sachetSizeMl,
+        sachetsPerBag: product.sachetsPerBag,
+        openingBags: 0,
+        approvedProductionBags: 0,
+        saleableReturnsBags: 0,
+        bagsSold: 0,
+        bagsDispatched: 0,
+        damagedBags: 0,
+        adjustmentBags: 0,
+        closingBags: 0,
+        avgUnitCost: product.avgUnitCost,
+        updatedAt: now,
+      });
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'created water product',
+      product.name,
+      `${product.sachetSizeMl}ml · ${product.sachetsPerBag} sachets/bag · Selling GHS ${product.sellingPrice.toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterProducts' });
+    res.status(201).json(product);
+  });
+
+  app.patch('/api/workspace/water/products/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    ensureWaterArrays(db);
+    const product = db.waterProducts!.find((p) => p.id === req.params.id);
+    if (!product) {
+      res.status(404).json({ error: 'Water product not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, product.businessId, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+
+    const priceChanged =
+      (b.sellingPrice !== undefined &&
+        Math.abs(Math.max(0, Number(b.sellingPrice)) - Number(product.sellingPrice || 0)) > 0.0001) ||
+      (b.wholesalePrice !== undefined &&
+        Math.abs(
+          (b.wholesalePrice === '' || b.wholesalePrice === null ? 0 : Math.max(0, Number(b.wholesalePrice))) -
+            Number(product.wholesalePrice || 0)
+        ) > 0.0001) ||
+      (b.distributorPrice !== undefined &&
+        Math.abs(
+          (b.distributorPrice === '' || b.distributorPrice === null ? 0 : Math.max(0, Number(b.distributorPrice))) -
+            Number(product.distributorPrice || 0)
+        ) > 0.0001);
+
+    if (priceChanged && !canSetWaterSellingPrice(req.authUser!.role)) {
+      res.status(403).json({
+        error: 'Only the CEO or Business Manager can set or edit selling prices for Sachet Water products.',
+      });
+      return;
+    }
+
+    if (b.name !== undefined && String(b.name).trim()) product.name = String(b.name).trim();
+    if (b.sachetSizeMl !== undefined) product.sachetSizeMl = Math.max(1, Math.round(Number(b.sachetSizeMl)));
+    if (b.sachetsPerBag !== undefined) product.sachetsPerBag = Math.max(1, Math.round(Number(b.sachetsPerBag)));
+    if (b.active !== undefined) product.active = Boolean(b.active);
+    if (b.isDefault === true) {
+      for (const other of db.waterProducts!) {
+        if (other.businessId === product.businessId) other.isDefault = other.id === product.id;
+      }
+    } else if (b.isDefault === false) {
+      product.isDefault = false;
+    }
+
+    if (priceChanged) {
+      const oldSelling = product.sellingPrice;
+      if (b.sellingPrice !== undefined) {
+        product.sellingPrice = Math.max(0, Math.round(Number(b.sellingPrice) * 100) / 100);
+      }
+      if (b.wholesalePrice !== undefined) {
+        product.wholesalePrice =
+          b.wholesalePrice === '' || b.wholesalePrice === null
+            ? undefined
+            : Math.max(0, Math.round(Number(b.wholesalePrice) * 100) / 100);
+      }
+      if (b.distributorPrice !== undefined) {
+        product.distributorPrice =
+          b.distributorPrice === '' || b.distributorPrice === null
+            ? undefined
+            : Math.max(0, Math.round(Number(b.distributorPrice) * 100) / 100);
+      }
+      product.priceUpdatedBy = req.authUser!.fullName;
+      product.priceUpdatedAt = new Date().toISOString();
+      appendAudit(
+        db,
+        req.authUser!,
+        'updated water selling price',
+        product.name,
+        `Selling GHS ${oldSelling.toFixed(2)} -> GHS ${product.sellingPrice.toFixed(2)}`
+      );
+    } else {
+      appendAudit(
+        db,
+        req.authUser!,
+        'updated water product',
+        product.name,
+        `${product.sachetSizeMl}ml · ${product.sachetsPerBag} sachets/bag`
+      );
+    }
+
+    const fg = db.waterFinishedGoods!.find((f) => f.businessId === product.businessId && f.productId === product.id);
+    if (fg) {
+      fg.productName = product.name;
+      fg.sachetSizeMl = product.sachetSizeMl;
+      fg.sachetsPerBag = product.sachetsPerBag;
+      fg.updatedAt = new Date().toISOString();
+    }
+
+    saveDb(db);
+    broadcastWorkspaceEvent(db, product.businessId, 'workspace:updated', { entity: 'waterProducts' });
+    res.json(product);
+  });
+
+  app.get('/api/workspace/water/settings', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.query.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    ensureWaterArrays(db);
+    const existing = db.waterSettings!.find((s) => s.businessId === businessId);
+    res.json(existing || buildDefaultWaterSettings(businessId));
+  });
+
+  app.patch('/api/workspace/water/settings', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = (req.body || {}) as Record<string, unknown>;
+    const businessId = String(b.businessId || '').trim();
+    if (!businessId) {
+      res.status(400).json({ error: 'businessId is required.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    if (!canSetWaterSellingPrice(req.authUser!.role)) {
+      res.status(403).json({
+        error: 'Only the CEO or Business Manager can update Sachet Water plant settings and QC limits.',
+      });
+      return;
+    }
+    const settings = getOrCreateWaterSettings(db, businessId);
+    if (b.defaultProductName !== undefined && String(b.defaultProductName).trim()) {
+      settings.defaultProductName = String(b.defaultProductName).trim();
+    }
+    if (b.defaultSachetSizeMl !== undefined) {
+      settings.defaultSachetSizeMl = Math.max(1, Math.round(Number(b.defaultSachetSizeMl)));
+    }
+    if (b.defaultSachetsPerBag !== undefined) {
+      settings.defaultSachetsPerBag = Math.max(1, Math.round(Number(b.defaultSachetsPerBag)));
+    }
+    if (b.dailyProductionTargetBags !== undefined) {
+      settings.dailyProductionTargetBags = Math.max(0, Math.round(Number(b.dailyProductionTargetBags)));
+    }
+    if (Array.isArray(b.shifts)) {
+      const cleaned = b.shifts.map((s) => String(s || '').trim()).filter(Boolean);
+      if (cleaned.length > 0) settings.shifts = cleaned;
+    }
+    if (b.lowStockAlertsEnabled !== undefined) {
+      settings.lowStockAlertsEnabled = Boolean(b.lowStockAlertsEnabled);
+    }
+    if (b.qcLimits && typeof b.qcLimits === 'object') {
+      const q = b.qcLimits as Record<string, unknown>;
+      const optNum = (v: unknown) =>
+        v === '' || v === null || v === undefined ? undefined : Number.isFinite(Number(v)) ? Number(v) : undefined;
+      settings.qcLimits = {
+        authorityReference: q.authorityReference ? String(q.authorityReference).trim() : undefined,
+        phMin: optNum(q.phMin),
+        phMax: optNum(q.phMax),
+        turbidityMaxNtu: optNum(q.turbidityMaxNtu),
+        tdsMaxMgL: optNum(q.tdsMaxMgL),
+        microbialStandard: q.microbialStandard ? String(q.microbialStandard).trim() : undefined,
+        customNotes: q.customNotes ? String(q.customNotes).trim() : undefined,
+      };
+    }
+    settings.updatedBy = req.authUser!.fullName;
+    settings.updatedAt = new Date().toISOString();
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'updated water settings',
+      settings.defaultProductName,
+      `Target ${settings.dailyProductionTargetBags} bags/day · ${settings.defaultSachetsPerBag} sachets/bag`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { entity: 'waterSettings' });
+    res.json(settings);
   });
 
   const VALID_ASSET_CATEGORIES: readonly FixedAssetCategory[] = [

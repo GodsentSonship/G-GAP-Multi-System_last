@@ -30,6 +30,7 @@ import type {
   FreeApprenticeshipGrant,
   GlobalSettings,
   HrLetter,
+  InsurancePolicy,
   Invoice,
   InvoiceRequest,
   JobApplication,
@@ -65,6 +66,16 @@ import type {
   SupplierPayment,
   UserAccount,
   Vacancy,
+  WaterDeliveryOrder,
+  WaterDistributor,
+  WaterFinishedGoodsBalance,
+  WaterInventoryTransaction,
+  WaterMaintenanceLog,
+  WaterProductConfig,
+  WaterProductionBatch,
+  WaterQualityRecord,
+  WaterReturnRecord,
+  WaterSettings,
   WhatsAppBroadcastGroupLink,
   WhatsAppGroupContact,
   BusinessWhatsappSettings,
@@ -155,7 +166,18 @@ export interface WorkspaceData {
   inquiries: PublicInquiry[];
   momoBalances: MomoDailyBalance[];
   businessLoans: BusinessLoan[];
+  insurancePolicies?: InsurancePolicy[];
   assets?: FixedAsset[];
+  waterProducts?: WaterProductConfig[];
+  waterProductionBatches?: WaterProductionBatch[];
+  waterInventoryTransactions?: WaterInventoryTransaction[];
+  waterFinishedGoods?: WaterFinishedGoodsBalance[];
+  waterQualityRecords?: WaterQualityRecord[];
+  waterDistributors?: WaterDistributor[];
+  waterDeliveries?: WaterDeliveryOrder[];
+  waterReturns?: WaterReturnRecord[];
+  waterMaintenanceLogs?: WaterMaintenanceLog[];
+  waterSettings?: WaterSettings[];
   auditLogs: AuditLogEntry[];
   bulkSmsCampaigns?: BulkSmsCampaign[];
   emailNotifications?: EmailNotificationLog[];
@@ -1685,6 +1707,119 @@ export const api = {
       `/api/workspace/loans/${encodeURIComponent(loanId)}/repayments/${encodeURIComponent(periodKey)}`,
       { method: 'DELETE' }
     ),
+  listInsurancePolicies: (opts?: { businessId?: string; scope?: 'all' | 'business' }) => {
+    const q = new URLSearchParams();
+    if (opts?.scope === 'all') q.set('scope', 'all');
+    else if (opts?.businessId) q.set('businessId', opts.businessId);
+    const qs = q.toString();
+    return request<InsurancePolicy[]>(`/api/workspace/insurance${qs ? `?${qs}` : ''}`);
+  },
+  createInsurancePolicy: (body: Record<string, unknown>) =>
+    request<InsurancePolicy>('/api/workspace/insurance', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateInsurancePolicy: (id: string, body: Record<string, unknown>) =>
+    request<InsurancePolicy>(`/api/workspace/insurance/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteInsurancePolicy: (id: string) =>
+    request<{ ok: boolean }>(`/api/workspace/insurance/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  recordInsurancePayment: (id: string, body: Record<string, unknown>) =>
+    request<InsurancePolicy>(`/api/workspace/insurance/${encodeURIComponent(id)}/pay`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reverseInsuranceDeduction: (policyId: string, deductionId: string) =>
+    request<InsurancePolicy>(
+      `/api/workspace/insurance/${encodeURIComponent(policyId)}/deductions/${encodeURIComponent(deductionId)}`,
+      { method: 'DELETE' }
+    ),
+  runDueInsuranceDeductions: () =>
+    request<{
+      processedCount: number;
+      totalAmount: number;
+      details: Array<{ policyId: string; policyName: string; periodLabel: string; amount: number; accountName: string }>;
+    }>('/api/workspace/insurance/run-due', { method: 'POST' }),
+  getWaterSummary: (businessId: string, period: 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'annual') =>
+    request<{
+      businessId: string;
+      period: string;
+      fromDate: string;
+      toDate: string;
+      production: {
+        todayBags: number;
+        totalBags: number;
+        totalSachets: number;
+        targetBags: number;
+        efficiencyPct: number;
+        rejectedOrDamagedBags: number;
+        rejectedSachets: number;
+        downtimeMins: number;
+        productionCost: number;
+        batchCount: number;
+      };
+      inventory: {
+        rawMaterialItems: number;
+        rawMaterialValue: number;
+        packagingFilmQty: number;
+        finishedGoodsBags: number;
+        bagsSold: number;
+        bagsDispatched: number;
+        damagedStockBags: number;
+        lowStockAlerts: Array<{ id: string; name: string; quantity: number; reorderLevel: number; unit: string; recommendedQty: number }>;
+      };
+      sales: {
+        todaySales: number;
+        totalSales: number;
+        cashReceived: number;
+        momoReceived: number;
+        bankReceived: number;
+        creditSales: number;
+        outstandingBalances: number;
+        totalInvoices: number;
+        paidInvoices: number;
+        partialInvoices: number;
+        unpaidInvoices: number;
+      };
+      finance: {
+        totalRevenue: number;
+        costOfProduction: number;
+        cogs: number;
+        operatingExpenses: number;
+        grossProfit: number;
+        netOperatingProfit: number;
+        cashBalance: number;
+        bankBalance: number;
+        momoBalance: number;
+      };
+      distribution: {
+        awaitingDelivery: number;
+        dispatched: number;
+        delivered: number;
+        returnedBags: number;
+        deliveryExpenses: number;
+        driverPerformance: Array<{ driverName: string; trips: number; deliveredBags: number; returnedBags: number }>;
+      };
+    }>(`/api/workspace/water/summary?businessId=${encodeURIComponent(businessId)}&period=${encodeURIComponent(period)}`),
+  createWaterProduct: (body: Record<string, unknown>) =>
+    request<WaterProductConfig>('/api/workspace/water/products', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateWaterProduct: (id: string, body: Record<string, unknown>) =>
+    request<WaterProductConfig>(`/api/workspace/water/products/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  updateWaterSettings: (businessId: string, body: Record<string, unknown>) =>
+    request<WaterSettings>('/api/workspace/water/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ businessId, ...body }),
+    }),
   downloadBackup: () =>
     request<{ exportedAt: string; version: number; state: Record<string, unknown> }>('/api/workspace/backup'),
   restoreBackup: (payload: Record<string, unknown>, password?: string) =>

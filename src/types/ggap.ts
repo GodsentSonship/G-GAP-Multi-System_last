@@ -24,6 +24,7 @@ export type IndustryKey =
   | 'construction'
   | 'cold_store'
   | 'construction_warehouse'
+  | 'sachet_water'
   | 'transport'
   | 'professional_services'
   | 'other';
@@ -1531,6 +1532,74 @@ export interface BusinessLoan {
   repayments?: LoanRepaymentPeriod[];
 }
 
+export type InsurancePolicyType =
+  | 'life'
+  | 'health'
+  | 'education'
+  | 'motor'
+  | 'home_property'
+  | 'funeral'
+  | 'investment_savings'
+  | 'other';
+
+export type InsuranceRelationship =
+  | 'self'
+  | 'spouse'
+  | 'child'
+  | 'parent'
+  | 'sibling'
+  | 'other_family'
+  | 'business_key_person';
+
+export type InsuranceFrequency = 'monthly' | 'quarterly' | 'semi_annual' | 'annual';
+
+export type InsurancePolicyStatus = 'active' | 'paused' | 'lapsed' | 'matured' | 'cancelled';
+
+export interface InsuranceDeductionRecord {
+  id: string;
+  periodKey: string;
+  label: string;
+  dueDate?: string;
+  paymentDate: string;
+  amount: number;
+  moneyAccountId: string;
+  moneyAccountName: string;
+  mode: 'auto_debit' | 'manual';
+  reference?: string;
+  notes?: string;
+  recordedBy: string;
+  recordedAt: string;
+}
+
+export interface InsurancePolicy {
+  id: string;
+  businessId: string;
+  policyNumber?: string;
+  provider: string;
+  policyName: string;
+  policyType: InsurancePolicyType;
+  insuredPerson: string;
+  relationship: InsuranceRelationship;
+  beneficiaryName?: string;
+  premiumAmount: number;
+  sumAssured?: number;
+  frequency: InsuranceFrequency;
+  debitDay: number;
+  moneyAccountId: string;
+  autoDeduct: boolean;
+  startDate: string;
+  nextDebitDate: string;
+  maturityDate?: string;
+  status: InsurancePolicyStatus;
+  notes?: string;
+  deductions?: InsuranceDeductionRecord[];
+  totalPaid: number;
+  createdAt: string;
+  createdBy: string;
+  lastEditedAt?: string;
+  lastEditedBy?: string;
+}
+
 export type BulkSmsAudienceGroup = 'customers' | 'debtors' | 'suppliers' | 'employees';
 
 export type BulkSmsCustomerPeriod = 'all' | 'day' | 'week' | 'last_week' | 'month' | 'quarter';
@@ -1874,4 +1943,297 @@ export interface FixedAsset {
   updatedAt?: string;
   lastEditedBy?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Sachet Water Production & Distribution Module Types
+// ---------------------------------------------------------------------------
+
+export type WaterBatchStatus =
+  | 'planned'
+  | 'in_progress'
+  | 'paused'
+  | 'completed'
+  | 'quality_inspection'
+  | 'approved'
+  | 'rejected';
+
+export type WaterInventoryTxType =
+  | 'opening'
+  | 'purchase'
+  | 'receipt'
+  | 'production_consumption'
+  | 'production_approved'
+  | 'sale_deduction'
+  | 'return_restock'
+  | 'damaged'
+  | 'expired'
+  | 'supplier_return'
+  | 'adjustment'
+  | 'stock_count';
+
+export type WaterDeliveryStatus =
+  | 'pending'
+  | 'ready_for_dispatch'
+  | 'dispatched'
+  | 'in_transit'
+  | 'delivered'
+  | 'partially_delivered'
+  | 'returned'
+  | 'cancelled';
+
+export type WaterReturnStatus = 'pending_inspection' | 'approved_saleable' | 'damaged' | 'rejected';
+
+export interface WaterProductConfig {
+  id: string;
+  businessId: string;
+  name: string;
+  sachetSizeMl: number;
+  sachetsPerBag: number;
+  /** Selling prices can ONLY be set/modified by CEO or Business Manager */
+  sellingPrice: number;
+  wholesalePrice?: number;
+  distributorPrice?: number;
+  avgUnitCost: number;
+  active: boolean;
+  isDefault?: boolean;
+  priceUpdatedBy?: string;
+  priceUpdatedAt?: string;
+  createdAt: string;
+}
+
+export interface WaterProductionConsumptionLine {
+  stockItemId: string;
+  itemName: string;
+  unit: string;
+  plannedQty?: number;
+  actualQty: number;
+  unitCost: number;
+  totalCost: number;
+}
+
+export interface WaterProductionBatch {
+  id: string;
+  businessId: string;
+  batchNumber: string;
+  productionDate: string;
+  productId: string;
+  productName: string;
+  sachetSizeMl: number;
+  sachetsPerBag: number;
+  plannedBags: number;
+  plannedSachets: number;
+  actualBags: number;
+  actualSachets: number;
+  damagedBags: number;
+  rejectedSachets: number;
+  approvedBags: number;
+  approvedSachets: number;
+  machineId?: string;
+  machineName?: string;
+  operatorName?: string;
+  supervisorName?: string;
+  shift: string;
+  startTime?: string;
+  endTime?: string;
+  expectedDurationMins?: number;
+  downtimeMins: number;
+  downtimeReason?: string;
+  filmBatchCode?: string;
+  filmConsumed?: number;
+  waterConsumedLitres?: number;
+  electricityKwh?: number;
+  directLabourCost?: number;
+  electricityCost?: number;
+  fuelCost?: number;
+  maintenanceCost?: number;
+  otherOverheadCost?: number;
+  materialsCost?: number;
+  totalBatchCost: number;
+  costPerBag: number;
+  costPerSachet: number;
+  consumptionLines?: WaterProductionConsumptionLine[];
+  consumptionDeducted?: boolean;
+  transferredToFinishedGoods?: boolean;
+  qualityRecordId?: string;
+  status: WaterBatchStatus;
+  notes?: string;
+  operatorComments?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface WaterInventoryTransaction {
+  id: string;
+  businessId: string;
+  itemKind: 'raw_material' | 'finished_goods';
+  itemId: string;
+  itemName: string;
+  txType: WaterInventoryTxType;
+  quantityDelta: number;
+  balanceAfter: number;
+  unitCost?: number;
+  totalValue?: number;
+  referenceType?: string;
+  referenceId?: string;
+  referenceLabel?: string;
+  reason?: string;
+  recordedBy: string;
+  recordedAt: string;
+}
+
+export interface WaterFinishedGoodsBalance {
+  id: string;
+  businessId: string;
+  productId: string;
+  productName: string;
+  sachetSizeMl: number;
+  sachetsPerBag: number;
+  openingBags: number;
+  approvedProductionBags: number;
+  saleableReturnsBags: number;
+  bagsSold: number;
+  bagsDispatched: number;
+  damagedBags: number;
+  adjustmentBags: number;
+  closingBags: number;
+  avgUnitCost: number;
+  updatedAt: string;
+}
+
+export interface WaterQualityLimitsConfig {
+  authorityReference?: string;
+  phMin?: number;
+  phMax?: number;
+  turbidityMaxNtu?: number;
+  tdsMaxMgL?: number;
+  microbialStandard?: string;
+  customNotes?: string;
+}
+
+export interface WaterQualityRecord {
+  id: string;
+  businessId: string;
+  batchId?: string;
+  batchNumber?: string;
+  testDate: string;
+  sampleStage: 'raw_water' | 'treated_water' | 'finished_batch' | 'uv_filter_check' | 'sanitation';
+  phReading?: number;
+  turbidityNtu?: number;
+  tdsMgL?: number;
+  microbialResult?: string;
+  uvCheckPassed?: boolean;
+  filterReplaced?: boolean;
+  filterDetails?: string;
+  sanitationCompleted?: boolean;
+  labReportUrl?: string;
+  labReportName?: string;
+  outcome: 'pending' | 'passed' | 'failed';
+  rejectionReason?: string;
+  inspectedBy: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface WaterDistributor {
+  id: string;
+  businessId: string;
+  customerId: string;
+  customerName: string;
+  territory: string;
+  community?: string;
+  district?: string;
+  creditLimit: number;
+  discountPercent: number;
+  commissionPercent: number;
+  status: 'active' | 'inactive';
+  notes?: string;
+  createdAt: string;
+}
+
+export interface WaterDeliveryOrder {
+  id: string;
+  businessId: string;
+  deliveryNumber: string;
+  invoiceId?: string;
+  invoiceNumber?: string;
+  customerId?: string;
+  customerName: string;
+  deliveryLocation: string;
+  productId?: string;
+  productName?: string;
+  quantityDispatchedBags: number;
+  quantityDeliveredBags: number;
+  returnedBags: number;
+  vehicleLabel?: string;
+  driverName?: string;
+  driverUserId?: string;
+  dispatchDate: string;
+  expectedDeliveryDate?: string;
+  actualDeliveryDate?: string;
+  deliveryCharges: number;
+  confirmedBy?: string;
+  confirmedAt?: string;
+  customerSignatureNote?: string;
+  status: WaterDeliveryStatus;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface WaterReturnRecord {
+  id: string;
+  businessId: string;
+  deliveryId?: string;
+  invoiceId?: string;
+  customerName: string;
+  productId: string;
+  productName: string;
+  returnedBags: number;
+  saleableBags: number;
+  damagedBags: number;
+  reason: string;
+  status: WaterReturnStatus;
+  inspectedBy?: string;
+  inspectedAt?: string;
+  restockedToFinishedGoods?: boolean;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface WaterMaintenanceLog {
+  id: string;
+  businessId: string;
+  assetId?: string;
+  equipmentName: string;
+  entryType: 'scheduled_service' | 'fault_report' | 'repair';
+  issueSummary: string;
+  sparePartsUsed?: string;
+  maintenanceCost: number;
+  downtimeMins: number;
+  serviceDate: string;
+  nextServiceDate?: string;
+  status: 'open' | 'in_progress' | 'resolved';
+  reportedBy: string;
+  resolvedBy?: string;
+  createdAt: string;
+}
+
+export interface WaterSettings {
+  businessId: string;
+  defaultProductName: string;
+  defaultSachetSizeMl: number;
+  defaultSachetsPerBag: number;
+  dailyProductionTargetBags: number;
+  shifts: string[];
+  lowStockAlertsEnabled: boolean;
+  qcLimits: WaterQualityLimitsConfig;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
 
