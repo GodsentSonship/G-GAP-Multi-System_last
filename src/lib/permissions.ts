@@ -432,6 +432,14 @@ export function getRequiredPermissionForPath(rawPath: string): RequiredAccess {
     return 'inventory';
   }
 
+  // Laundry Cashout (finance) & Laundry Operations
+  if (path === '/laundry/cashout' || path.startsWith('/laundry/cashout/')) {
+    return 'finance';
+  }
+  if (path.startsWith('/laundry/')) {
+    return 'operations';
+  }
+
   // Operations / Print Jobs
   if (path.startsWith('/industry/')) {
     return 'operations';

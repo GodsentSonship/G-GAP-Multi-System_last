@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   BadgeCent,
+  Banknote,
   Bell,
   BookOpen,
   BookOpenCheck,
@@ -39,6 +41,7 @@ import {
   Search,
   Send,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Shirt,
   ShoppingCart,
@@ -320,7 +323,14 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
               {
                 label: 'Laundry Operations',
                 icon: Shirt,
-                items: [{ to: '/industry/laundry-board', label: 'Order Board', icon: Shirt }],
+                items: [
+                  { to: '/industry/laundry-board', label: 'Order Board', icon: Shirt },
+                  { to: '/laundry/ready-rack', label: 'Ready Rack & Pickup', icon: Archive },
+                  { to: '/laundry/deliveries', label: 'Pickup & Delivery', icon: Truck },
+                  { to: '/laundry/contracts', label: 'Corporate & Hotel', icon: Building2 },
+                  { to: '/laundry/claims', label: 'Claims & Re-Wash', icon: ShieldAlert },
+                  { to: '/laundry/cashout', label: 'Cashout & Petty Cash', icon: Banknote },
+                ],
               },
             ]
           : []),

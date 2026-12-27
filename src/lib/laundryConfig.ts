@@ -200,3 +200,62 @@ export const LAUNDRY_OPERATING_COST_PRESET = [
   { name: 'Rent & shop upkeep', percent: 5 },
 ];
 
+export interface LaundryCashoutType {
+  key: string;
+  label: string;
+  expenseCategory: string;
+  hint: string;
+}
+
+export const LAUNDRY_CASHOUT_TYPES: LaundryCashoutType[] = [
+  {
+    key: 'owner_drawing',
+    label: 'Owner Cashout / Drawing',
+    expenseCategory: 'Other',
+    hint: 'Cash taken out by business owner',
+  },
+  {
+    key: 'customer_refund',
+    label: 'Customer Refund / Claim',
+    expenseCategory: 'Other',
+    hint: 'Garment damage, lost item, or cancelled wash refund',
+  },
+  {
+    key: 'rider_payout',
+    label: 'Rider / Delivery Payout',
+    expenseCategory: 'Pickup & Delivery Fuel',
+    hint: 'Dispatch rider fee, okada, or delivery fuel',
+  },
+  {
+    key: 'staff_advance',
+    label: 'Staff Advance / Tip',
+    expenseCategory: 'Staff Welfare & Meals',
+    hint: 'Emergency advance, transport, or lunch cashout',
+  },
+  {
+    key: 'detergent_run',
+    label: 'Detergent & Water Run',
+    expenseCategory: 'Detergents & Chemicals',
+    hint: 'Urgent soap, bleach, softener, or water cash buy',
+  },
+  {
+    key: 'fuel_gas',
+    label: 'Generator / Fuel / Gas',
+    expenseCategory: 'Gas / Fuel / Generator',
+    hint: 'Generator fuel, gas cylinder, or power top-up',
+  },
+  {
+    key: 'machine_repair',
+    label: 'Machine Repair / Part',
+    expenseCategory: 'Washer & Dryer Maintenance',
+    hint: 'Technician callout, belt, seal, or iron repair',
+  },
+  {
+    key: 'petty_cash',
+    label: 'Shop Petty Cash',
+    expenseCategory: 'Other',
+    hint: 'Small daily counter cashout',
+  },
+];
+
+

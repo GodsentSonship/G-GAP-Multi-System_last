@@ -143,6 +143,13 @@ import {
   LaundryServiceReviewsPage,
   LaundryStockPage,
 } from './components/LaundryOperationsPages';
+import {
+  LaundryCashoutPage,
+  LaundryClaimsPage,
+  LaundryContractsPage,
+  LaundryDeliveriesPage,
+  LaundryReadyRackPage,
+} from './components/LaundryExtraPages';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authLoading, workspaceLoading, workspace, activeBusiness, path, navigate } = useApp();
@@ -378,6 +385,11 @@ function AppRouter() {
 
     // Inventory & Operations
     if (path === '/industry/laundry-board') return <LaundryBoardPage />;
+    if (path === '/laundry/cashout') return <LaundryCashoutPage />;
+    if (path === '/laundry/ready-rack') return <LaundryReadyRackPage />;
+    if (path === '/laundry/deliveries') return <LaundryDeliveriesPage />;
+    if (path === '/laundry/contracts') return <LaundryContractsPage />;
+    if (path === '/laundry/claims') return <LaundryClaimsPage />;
     if (path === '/industry/print-jobs') return <PrintJobsPage />;
     if (path === '/inventory/stock') return isLaundry ? <LaundryStockPage /> : <StockLevelsPage />;
     if (path === '/inventory/purchases' || path === '/inventory/purchases/new') {
