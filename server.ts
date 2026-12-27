@@ -19631,25 +19631,164 @@ async function startServer() {
       res.status(400).json({ error: 'This loan is already settled.' });
       return;
     }
-    const rawAmount = Number(req.body.amount || 0);
-    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
-      res.status(400).json({ error: 'Repayment amount must be greater than zero.' });
-      return;
-    }
-    const amount = Math.min(loan.balanceRemaining, Math.round(rawAmount * 100) / 100);
-    loan.balanceRemaining = Math.max(0, Math.round((loan.balanceRemaining - amount) * 100) / 100);
-    if (loan.balanceRemaining === 0) loan.status = 'settled';
-    const requestedAccId = String(req.body.moneyAccountId || '').trim();
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const requestedAccId = String(body.moneyAccountId || '').trim();
     const ma = requestedAccId
       ? db.moneyAccounts.find((m) => m.id === requestedAccId && m.businessId === loan.businessId)
       : db.moneyAccounts.find((m) => m.businessId === loan.businessId);
-    if (requestedAccId && !ma) {
-      res.status(400).json({ error: 'Selected money account does not belong to this business.' });
+    if (!ma) {
+      res.status(400).json({ error: 'Please select a valid account belonging to this business.' });
       return;
     }
-    if (ma) ma.balance = Math.max(0, Math.round((ma.balance - amount) * 100) / 100);
-    appendAudit(db, req.authUser!, 'repaid loan installment', loan.lender, `Paid GHS ${amount}`);
+
+    if (!Array.isArray(loan.repayments)) loan.repayments = [];
+    const existingKeys = new Set(loan.repayments.map((r) => r.periodKey));
+
+    const rawPeriods = Array.isArray(body.periods) ? body.periods : [];
+    const cleanedPeriods: Array<{ periodKey: string; label: string; dueDate?: string; amount?: number }> = [];
+    const seenInputKeys = new Set<string>();
+    for (const entry of rawPeriods) {
+      if (!entry || typeof entry !== 'object') continue;
+      const e = entry as Record<string, unknown>;
+      const periodKey = String(e.periodKey || '').trim().slice(0, 64);
+      const label = String(e.label || periodKey).trim().slice(0, 120);
+      if (!periodKey || seenInputKeys.has(periodKey)) continue;
+      if (existingKeys.has(periodKey)) {
+        res.status(409).json({ error: `Period "${label}" is already marked as paid.` });
+        return;
+      }
+      seenInputKeys.add(periodKey);
+      const suggested = Number(e.amount);
+      cleanedPeriods.push({
+        periodKey,
+        label,
+        dueDate: e.dueDate ? String(e.dueDate).slice(0, 10) : undefined,
+        amount: Number.isFinite(suggested) && suggested > 0 ? Math.round(suggested * 100) / 100 : undefined,
+      });
+    }
+
+    const rawAmount = Number(body.amount || 0);
+    const periodsSum = cleanedPeriods.reduce(
+      (s, p) => s + (p.amount ?? Number(loan.monthlyInstallment || 0)),
+      0
+    );
+    const chosenRaw =
+      Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : periodsSum;
+    if (!Number.isFinite(chosenRaw) || chosenRaw <= 0) {
+      res.status(400).json({ error: 'Select at least one period or enter a repayment amount greater than zero.' });
+      return;
+    }
+
+    const amount = Math.min(loan.balanceRemaining, Math.round(chosenRaw * 100) / 100);
+    const paymentDate = String(body.paymentDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const reference = String(body.reference || '').trim().slice(0, 100) || undefined;
+    const notes = String(body.notes || '').trim().slice(0, 280) || undefined;
+    const nowIso = new Date().toISOString();
+
+    if (cleanedPeriods.length > 0) {
+      // Allocate the total paid amount proportionally (or equally) across ticked periods so exact sum matches `amount`
+      const weights = cleanedPeriods.map((p) =>
+        p.amount && p.amount > 0 ? p.amount : Number(loan.monthlyInstallment || 1) || 1
+      );
+      const weightSum = weights.reduce((s, w) => s + w, 0) || cleanedPeriods.length;
+      let allocated = 0;
+      cleanedPeriods.forEach((p, idx) => {
+        const isLast = idx === cleanedPeriods.length - 1;
+        const share = isLast
+          ? Math.max(0, Math.round((amount - allocated) * 100) / 100)
+          : Math.round((amount * (weights[idx] / weightSum)) * 100) / 100;
+        allocated = Math.round((allocated + share) * 100) / 100;
+        loan.repayments!.push({
+          periodKey: p.periodKey,
+          label: p.label,
+          dueDate: p.dueDate,
+          amount: share,
+          moneyAccountId: ma.id,
+          moneyAccountName: ma.name,
+          paymentDate,
+          paidAt: nowIso,
+          recordedBy: req.authUser!.fullName,
+          reference,
+          notes,
+        });
+      });
+    } else {
+      const customKey = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      loan.repayments.push({
+        periodKey: customKey,
+        label: `Custom Payment (${paymentDate})`,
+        dueDate: paymentDate,
+        amount,
+        moneyAccountId: ma.id,
+        moneyAccountName: ma.name,
+        paymentDate,
+        paidAt: nowIso,
+        recordedBy: req.authUser!.fullName,
+        reference,
+        notes,
+      });
+    }
+
+    loan.balanceRemaining = Math.max(0, Math.round((loan.balanceRemaining - amount) * 100) / 100);
+    loan.status = loan.balanceRemaining === 0 ? 'settled' : 'active';
+    ma.balance = Math.max(0, Math.round((ma.balance - amount) * 100) / 100);
+
+    const periodSummary =
+      cleanedPeriods.length > 0
+        ? cleanedPeriods.map((p) => p.label).join(', ')
+        : `Custom payment`;
+    appendAudit(
+      db,
+      req.authUser!,
+      'repaid loan installment',
+      loan.lender,
+      `Paid GHS ${amount.toFixed(2)} from ${ma.name} [${periodSummary}]${reference ? ` Ref: ${reference}` : ''}`
+    );
     saveDb(db);
+    broadcastWorkspaceEvent(db, loan.businessId, 'workspace:updated', { entity: 'businessLoans' });
+    res.json(loan);
+  });
+
+  app.delete('/api/workspace/loans/:id/repayments/:periodKey', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can reverse a loan repayment.' });
+      return;
+    }
+    const db = getDb();
+    const loan = db.businessLoans.find((l) => l.id === req.params.id);
+    if (!loan) {
+      res.status(404).json({ error: 'Loan facility not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, loan.businessId, res)) return;
+    if (!Array.isArray(loan.repayments)) {
+      res.status(404).json({ error: 'Repayment record not found.' });
+      return;
+    }
+    const idx = loan.repayments.findIndex((r) => r.periodKey === req.params.periodKey);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Repayment period not found.' });
+      return;
+    }
+    const [removed] = loan.repayments.splice(idx, 1);
+    const refundAmt = Math.max(0, Math.round(Number(removed.amount || 0) * 100) / 100);
+    loan.balanceRemaining = Math.round((loan.balanceRemaining + refundAmt) * 100) / 100;
+    if (loan.balanceRemaining > 0) loan.status = 'active';
+    const ma = db.moneyAccounts.find(
+      (m) => m.id === removed.moneyAccountId && m.businessId === loan.businessId
+    );
+    if (ma) ma.balance = Math.round((ma.balance + refundAmt) * 100) / 100;
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'reversed loan repayment',
+      loan.lender,
+      `Reversed ${removed.label} (GHS ${refundAmt.toFixed(2)}) back to ${removed.moneyAccountName}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, loan.businessId, 'workspace:updated', { entity: 'businessLoans' });
     res.json(loan);
   });
 

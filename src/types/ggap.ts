@@ -1489,6 +1489,20 @@ export interface MomoDailyBalance {
   recordedBy: string;
 }
 
+export interface LoanRepaymentPeriod {
+  periodKey: string;
+  label: string;
+  dueDate?: string;
+  amount: number;
+  moneyAccountId: string;
+  moneyAccountName: string;
+  paymentDate: string;
+  paidAt: string;
+  recordedBy: string;
+  reference?: string;
+  notes?: string;
+}
+
 export interface BusinessLoan {
   id: string;
   businessId: string;
@@ -1511,6 +1525,7 @@ export interface BusinessLoan {
   lastEditedBy?: string;
   lastEditedAt?: string;
   status: 'active' | 'settled';
+  repayments?: LoanRepaymentPeriod[];
 }
 
 export type BulkSmsAudienceGroup = 'customers' | 'debtors' | 'suppliers' | 'employees';

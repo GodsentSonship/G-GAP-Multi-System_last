@@ -1658,11 +1658,33 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  repayLoan: (id: string, amount: number, moneyAccountId?: string) =>
+  repayLoan: (
+    id: string,
+    amount: number,
+    moneyAccountId?: string,
+    options?: {
+      periods?: Array<{ periodKey: string; label: string; dueDate?: string; amount?: number }>;
+      paymentDate?: string;
+      reference?: string;
+      notes?: string;
+    }
+  ) =>
     request<BusinessLoan>(`/api/workspace/loans/${encodeURIComponent(id)}/repay`, {
       method: 'POST',
-      body: JSON.stringify({ amount, moneyAccountId }),
+      body: JSON.stringify({
+        amount,
+        moneyAccountId,
+        periods: options?.periods,
+        paymentDate: options?.paymentDate,
+        reference: options?.reference,
+        notes: options?.notes,
+      }),
     }),
+  reverseLoanRepayment: (loanId: string, periodKey: string) =>
+    request<BusinessLoan>(
+      `/api/workspace/loans/${encodeURIComponent(loanId)}/repayments/${encodeURIComponent(periodKey)}`,
+      { method: 'DELETE' }
+    ),
   downloadBackup: () =>
     request<{ exportedAt: string; version: number; state: Record<string, unknown> }>('/api/workspace/backup'),
   restoreBackup: (payload: Record<string, unknown>, password?: string) =>
