@@ -87,6 +87,10 @@ import {
   downloadOfficialReceiptPdf,
 } from '../lib/receiptPdf';
 import {
+  downloadBrandedInvoicePdf,
+  downloadBrandedQuotationPdf,
+} from '../lib/invoicePdf';
+import {
   INDUSTRY_LABELS,
   computeGraLevies,
   exportCsv,
@@ -5169,6 +5173,25 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
           </button>
           <button
             type="button"
+            onClick={() => {
+              void downloadBrandedQuotationPdf({
+                quotation: qt,
+                business: activeBusiness,
+                allBusinesses: workspace?.businesses,
+                customer: cust,
+                issuerName: user?.fullName,
+                issuerRole: user?.role ? user.role.replace(/_/g, ' ').toUpperCase() : undefined,
+              }).catch((err) =>
+                toast((err as Error).message || 'Could not download quotation PDF.', 'error')
+              );
+            }}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground cursor-pointer"
+          >
+            <Download className="size-3.5" />
+            Download PDF
+          </button>
+          <button
+            type="button"
             onClick={() => window.print()}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium cursor-pointer"
           >
@@ -8585,6 +8608,29 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               Edit invoice
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              const biz = (workspace?.businesses || []).find((b) => b.id === inv.businessId) || activeBusiness;
+              const cust = (workspace?.customers || []).find((c) => c.id === inv.customerId);
+              const invPayments = (workspace?.payments || []).filter((p) => p.invoiceId === inv.id);
+              void downloadBrandedInvoicePdf({
+                invoice: inv,
+                business: biz,
+                allBusinesses: workspace?.businesses,
+                customer: cust,
+                payments: invPayments,
+                issuerName: user?.fullName,
+                issuerRole: user?.role ? user.role.replace(/_/g, ' ').toUpperCase() : undefined,
+              }).catch((err) =>
+                toast((err as Error).message || 'Could not download invoice PDF.', 'error')
+              );
+            }}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground cursor-pointer"
+          >
+            <Download className="size-3.5" />
+            Download PDF
+          </button>
           <button
             type="button"
             onClick={() => window.print()}

@@ -5,6 +5,7 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   CreditCard,
+  Download,
   FileSpreadsheet,
   FileText,
   HandCoins,
@@ -25,6 +26,10 @@ import {
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
+import {
+  downloadBrandedInvoicePdf,
+  downloadBrandedQuotationPdf,
+} from '../lib/invoicePdf';
 import {
   LAUNDRY_CARE_TAGS,
   LAUNDRY_ORDER_STATUSES,
@@ -1255,9 +1260,10 @@ export function LaundryQuotationFormPage({ quoteId }: { quoteId?: string }) {
    3. LAUNDRY QUOTATION DETAIL (/sales/quotations/:id)
    ============================================================================ */
 export function LaundryQuotationDetailPage({ quoteId }: { quoteId: string }) {
-  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
   const currency = activeBusiness?.currency || 'GHS';
   const qt = (workspace?.quotations || []).find((q) => q.id === quoteId);
+  const cust = qt ? (workspace?.customers || []).find((c) => c.id === qt.customerId) : undefined;
   const [busy, setBusy] = useState(false);
 
   if (!qt) {
@@ -1316,6 +1322,25 @@ export function LaundryQuotationDetailPage({ quoteId }: { quoteId: string }) {
           Back
         </button>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              void downloadBrandedQuotationPdf({
+                quotation: qt,
+                business: activeBusiness,
+                allBusinesses: workspace?.businesses,
+                customer: cust,
+                issuerName: user?.fullName,
+                issuerRole: user?.role ? user.role.replace(/_/g, ' ').toUpperCase() : undefined,
+              }).catch((err) =>
+                toast((err as Error).message || 'Could not download quotation PDF.', 'error')
+              );
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer"
+          >
+            <Download className="size-3.5" />
+            Download PDF
+          </button>
           <button
             type="button"
             onClick={() => window.print()}
@@ -2262,6 +2287,26 @@ export function LaundryInvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              void downloadBrandedInvoicePdf({
+                invoice: inv,
+                business: activeBusiness,
+                allBusinesses: workspace?.businesses,
+                customer: cust,
+                payments: invPayments,
+                issuerName: user?.fullName,
+                issuerRole: user?.role ? user.role.replace(/_/g, ' ').toUpperCase() : undefined,
+              }).catch((err) =>
+                toast((err as Error).message || 'Could not download invoice PDF.', 'error')
+              );
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 cursor-pointer"
+          >
+            <Download className="size-3.5" />
+            Download PDF
+          </button>
           <button
             type="button"
             onClick={() => window.print()}

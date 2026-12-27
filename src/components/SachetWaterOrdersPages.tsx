@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   CheckCircle2,
+  Download,
   Droplets,
   FileSpreadsheet,
   FileText,
@@ -23,6 +24,10 @@ import {
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { buildBusinessDocPrefix, formatDate, formatMoney } from '../lib/format';
+import {
+  downloadBrandedInvoicePdf,
+  downloadBrandedQuotationPdf,
+} from '../lib/invoicePdf';
 import {
   WATER_SALES_CHANNELS,
   canSetWaterSellingPrice,
@@ -907,9 +912,10 @@ export function WaterQuotationFormPage({ quoteId }: { quoteId?: string }) {
    3. WATER SUPPLY QUOTATION DETAIL (/sales/quotations/:id)
    ============================================================================ */
 export function WaterQuotationDetailPage({ quoteId }: { quoteId: string }) {
-  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, user, navigate, refreshWorkspace, toast } = useApp();
   const currency = activeBusiness?.currency || 'GHS';
   const qt = (workspace?.quotations || []).find((q) => q.id === quoteId);
+  const cust = qt ? (workspace?.customers || []).find((c) => c.id === qt.customerId) : undefined;
   const [busy, setBusy] = useState(false);
 
   if (!qt) {
@@ -1000,8 +1006,27 @@ export function WaterQuotationDetailPage({ quoteId }: { quoteId: string }) {
           </button>
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() => {
+              void downloadBrandedQuotationPdf({
+                quotation: qt,
+                business: activeBusiness,
+                allBusinesses: workspace?.businesses,
+                customer: cust,
+                issuerName: user?.fullName,
+                issuerRole: user?.role ? user.role.replace(/_/g, ' ').toUpperCase() : undefined,
+              }).catch((err) =>
+                toast((err as Error).message || 'Could not download quotation PDF.', 'error')
+              );
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-muted cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5" />
             Print Quote
@@ -1986,6 +2011,7 @@ export function WaterInvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   const canPrice = canSetWaterSellingPrice(user?.role);
 
   const inv = (workspace?.invoices || []).find((i) => i.id === invoiceId);
+  const cust = inv ? (workspace?.customers || []).find((c) => c.id === inv.customerId) : undefined;
   const payments = useMemo(
     () =>
       (workspace?.payments || [])
@@ -2122,8 +2148,28 @@ export function WaterInvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
           )}
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() => {
+              void downloadBrandedInvoicePdf({
+                invoice: inv,
+                business: activeBusiness,
+                allBusinesses: workspace?.businesses,
+                customer: cust,
+                payments,
+                issuerName: user?.fullName,
+                issuerRole: user?.role ? user.role.replace(/_/g, ' ').toUpperCase() : undefined,
+              }).catch((err) =>
+                toast((err as Error).message || 'Could not download invoice PDF.', 'error')
+              );
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-muted cursor-pointer"
           >
             <Printer className="h-3.5 w-3.5" />
             Print Invoice
