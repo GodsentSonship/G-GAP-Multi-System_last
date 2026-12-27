@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { jsPDF } from 'jspdf';
-import { addBusinessLogoToPdf } from '../lib/receiptPdf';
+import { downloadOfficialLetterheadPdf } from '../lib/letterheadPdf';
 import {
   Bar,
   BarChart,
@@ -36,9 +35,11 @@ import {
   Pencil,
   Phone,
   Plus,
+  Save,
   Search,
   Send,
   Share2,
+  ShieldCheck,
   Star,
   Table2,
   Trash2,
@@ -55,8 +56,10 @@ import type {
   ApprenticeshipFormVoucher,
   ApprenticeshipProgramme,
   ApprenticeshipStatus,
+  Business,
   CustomFormQuestion,
   DefaultStaffLoginInfo,
+  GlobalSettings,
   JobApplication,
   JobApplicationStatus,
   LetterTemplate,
@@ -216,127 +219,38 @@ function downloadLetterPdf(
   subject: string,
   body: string,
   filename: string,
-  logoUrl?: string
+  logoUrl?: string,
+  opts?: {
+    business?: Business | null;
+    allBusinesses?: Business[];
+    globalSettings?: Partial<GlobalSettings> | null;
+    letterKindLabel?: string;
+    referenceNo?: string;
+    recipientName?: string;
+    recipientLines?: string[];
+  }
 ) {
-  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
-  const margin = 52;
-  const maxWidth = pageWidth - margin * 2;
+  const fallbackBiz = opts?.business
+    ? opts.business
+    : ({
+        id: 'biz-letter',
+        name: businessName,
+        address: businessSubtitle,
+        logoUrl,
+      } as Business);
 
-  const clean = (s: string) =>
-    String(s || '')
-      .replace(/GH₵\s*/g, 'GHS ')
-      .replace(/₵\s*/g, 'GHS ')
-      .replace(/\u00A0/g, ' ')
-      .replace(/[→⇒]/g, '->')
-      .replace(/[←⇐]/g, '<-')
-      .replace(/[−–—]/g, '-')
-      .replace(/[•·●]/g, '|')
-      .replace(/[“”]/g, '"')
-      .replace(/[‘’]/g, "'")
-      .replace(/…/g, '...')
-      .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '');
-
-  doc.setFillColor(29, 77, 56);
-  doc.rect(0, 0, pageWidth, 8, 'F');
-
-  const logoSize = 46;
-  const hasLogo = addBusinessLogoToPdf(doc, logoUrl, margin, 26, logoSize, {
-    withWhiteTile: false,
-    padding: 0,
+  void downloadOfficialLetterheadPdf({
+    business: fallbackBiz,
+    allBusinesses: opts?.allBusinesses,
+    globalSettings: opts?.globalSettings,
+    letterKindLabel: opts?.letterKindLabel || 'OFFICIAL CORRESPONDENCE',
+    referenceNo: opts?.referenceNo,
+    recipientName: opts?.recipientName,
+    recipientLines: opts?.recipientLines,
+    subject,
+    body,
+    filename,
   });
-  const textX = hasLogo ? margin + logoSize + 12 : margin;
-  const dateLabel = `Date: ${new Date().toISOString().slice(0, 10)}`;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  const dateW = doc.getTextWidth(dateLabel) + 18;
-  const leftMaxW = Math.max(160, pageWidth - margin - dateW - textX);
-
-  doc.setFont('helvetica', 'bold');
-  const titleText = clean(businessName).toUpperCase();
-  const titleFont = doc.getTextWidth(titleText) > leftMaxW * 1.15 ? 13 : 15;
-  doc.setFontSize(titleFont);
-  doc.setTextColor(25, 35, 30);
-  const nameLines = doc.splitTextToSize(titleText, leftMaxW) as string[];
-  let hy = 44;
-  for (const ln of nameLines) {
-    doc.text(ln, textX, hy);
-    hy += titleFont + 3;
-  }
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(100, 110, 105);
-  if (businessSubtitle) {
-    const subLines = doc.splitTextToSize(clean(businessSubtitle), leftMaxW) as string[];
-    hy += 1;
-    for (const ln of subLines) {
-      doc.text(ln, textX, hy);
-      hy += 12.5;
-    }
-  }
-  doc.text(dateLabel, pageWidth - margin, 44, { align: 'right' });
-
-  const dividerY = Math.max(84, hasLogo ? 26 + logoSize + 12 : 76, hy + 8);
-  doc.setDrawColor(210, 218, 214);
-  doc.line(margin, dividerY, pageWidth - margin, dividerY);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.setTextColor(20, 28, 24);
-  const subjectLines = doc.splitTextToSize(clean(subject), maxWidth) as string[];
-  let y = dividerY + 26;
-  for (const ln of subjectLines) {
-    doc.text(ln, margin, y);
-    y += 16;
-  }
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10.5);
-  doc.setTextColor(40, 48, 44);
-  y += 12;
-
-  const paragraphs = clean(body).split(/\r?\n/);
-  for (const para of paragraphs) {
-    if (!para.trim()) {
-      y += 9;
-      continue;
-    }
-    const wrapped = doc.splitTextToSize(para, maxWidth) as string[];
-    for (const line of wrapped) {
-      if (y > pageHeight - 62) {
-        doc.addPage();
-        doc.setFillColor(29, 77, 56);
-        doc.rect(0, 0, pageWidth, 6, 'F');
-        y = 52;
-      }
-      doc.text(line, margin, y);
-      y += 15.5;
-    }
-  }
-
-  const totalPages = doc.getNumberOfPages();
-  for (let p = 1; p <= totalPages; p += 1) {
-    doc.setPage(p);
-    doc.setDrawColor(222, 228, 225);
-    doc.line(margin, pageHeight - 44, pageWidth - margin, pageHeight - 44);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.setTextColor(120, 130, 125);
-    doc.text(
-      `Issued electronically via ${clean(businessName)} HR Portal`,
-      margin,
-      pageHeight - 28
-    );
-    if (totalPages > 1) {
-      doc.text(`Page ${p} of ${totalPages}`, pageWidth - margin, pageHeight - 28, {
-        align: 'right',
-      });
-    }
-  }
-
-  doc.save(filename);
 }
 
 function ModalShell({
@@ -390,7 +304,8 @@ function ModalShell({
 // ============================================================================
 
 export function RecruitmentAdminPage() {
-  const { workspace, activeBusiness, refreshWorkspace, refreshPublic, navigate, toast } = useApp();
+  const { workspace, activeBusiness, user, refreshWorkspace, refreshPublic, navigate, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
 
@@ -594,7 +509,16 @@ export function RecruitmentAdminPage() {
             ? t.category === 'appointment'
             : true
     ) || templates[0];
-    if (defaultTpl) {
+    const tplCategory = defaultTpl?.category;
+    if (tplCategory === 'appointment' && (app.customAppointmentSubject || app.customAppointmentBody)) {
+      if (defaultTpl) setLetterTemplateId(defaultTpl.id);
+      setLetterSubject(app.customAppointmentSubject || defaultTpl?.subject || `Letter of Appointment — ${app.vacancyTitle}`);
+      setLetterBody(app.customAppointmentBody || defaultTpl?.body || '');
+    } else if (tplCategory === 'offer' && (app.customOfferSubject || app.customOfferBody)) {
+      if (defaultTpl) setLetterTemplateId(defaultTpl.id);
+      setLetterSubject(app.customOfferSubject || defaultTpl?.subject || `Offer of Employment — ${app.vacancyTitle}`);
+      setLetterBody(app.customOfferBody || defaultTpl?.body || '');
+    } else if (defaultTpl) {
       applyTemplateToApp(defaultTpl, app, letterStartDate);
     }
     if (!app.reviewed) {
@@ -609,6 +533,16 @@ export function RecruitmentAdminPage() {
 
   const applyTemplateToApp = (tpl: LetterTemplate, app: JobApplication, startDate: string) => {
     setLetterTemplateId(tpl.id);
+    if (tpl.category === 'offer' && (app.customOfferSubject || app.customOfferBody)) {
+      setLetterSubject(app.customOfferSubject || tpl.subject);
+      setLetterBody(app.customOfferBody || tpl.body);
+      return;
+    }
+    if (tpl.category === 'appointment' && (app.customAppointmentSubject || app.customAppointmentBody)) {
+      setLetterSubject(app.customAppointmentSubject || tpl.subject);
+      setLetterBody(app.customAppointmentBody || tpl.body);
+      return;
+    }
     const map: Record<string, string> = {
       candidate_name: app.fullName,
       job_title: app.vacancyTitle,
@@ -623,11 +557,48 @@ export function RecruitmentAdminPage() {
     setLetterBody(fillLetterPlaceholders(tpl.body, map));
   };
 
+  const saveCustomApplicantLetter = async (kind: 'offer' | 'appointment') => {
+    if (!selectedApp || !isCeo) return;
+    setBusy(true);
+    try {
+      const payload =
+        kind === 'appointment'
+          ? {
+              customAppointmentSubject: letterSubject,
+              customAppointmentBody: letterBody,
+            }
+          : {
+              customOfferSubject: letterSubject,
+              customOfferBody: letterBody,
+            };
+      await api.updateJobApplication(selectedApp.id, payload);
+      await refreshWorkspace();
+      toast(
+        kind === 'appointment'
+          ? 'Employment / Appointment letter saved.'
+          : 'Offer letter saved.'
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not save letter.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const moveStage = async (appId: string, status: JobApplicationStatus) => {
     try {
-      await api.updateJobApplication(appId, { status, reviewed: true });
+      const res = (await api.updateJobApplication(appId, {
+        status,
+        reviewed: true,
+      })) as JobApplication & { smsNotification?: { ok: boolean; detail: string } | null };
       await refreshWorkspace();
-      toast(`Moved applicant to ${RECRUIT_STAGES.find((s) => s.id === status)?.shortLabel || status}`);
+      const stageLabel = RECRUIT_STAGES.find((s) => s.id === status)?.shortLabel || status;
+      const smsNote = res?.smsNotification
+        ? res.smsNotification.ok
+          ? ' · SMS sent to applicant'
+          : ' · SMS not sent (check SMS settings)'
+        : '';
+      toast(`Moved applicant to ${stageLabel}${smsNote}`);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to update stage', 'error');
     }
@@ -673,16 +644,18 @@ export function RecruitmentAdminPage() {
     if (!selectedApp || !letterSubject.trim() || !letterBody.trim()) return;
     setBusy(true);
     try {
+      const letterType =
+        templates.find((t) => t.id === letterTemplateId)?.category === 'appointment'
+          ? 'appointment'
+          : 'offer';
       const letter = await api.createHrLetter({
         businessId: bizId,
         recipientName: selectedApp.fullName,
         recipientEmail: selectedApp.email,
-        kind:
-          templates.find((t) => t.id === letterTemplateId)?.category === 'appointment'
-            ? 'appointment'
-            : 'offer',
-        position: selectedApp.vacancyTitle,
-        monthlySalary: selectedApp.offeredSalary || selectedApp.expectedSalary || 0,
+        recipientPhone: selectedApp.phone,
+        letterType,
+        roleTitle: selectedApp.vacancyTitle,
+        salaryGhs: selectedApp.offeredSalary || selectedApp.expectedSalary || 0,
         startDate: letterStartDate,
         body: `${letterSubject}\n\n${letterBody}`,
       });
@@ -2259,95 +2232,148 @@ export function RecruitmentAdminPage() {
               </form>
             )}
 
-            {detailTab === 'letter' && (
-              <div className="space-y-3.5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Template</label>
-                    <select
-                      value={letterTemplateId}
-                      onChange={(e) => {
-                        const tpl = templates.find((t) => t.id === e.target.value);
-                        if (tpl) applyTemplateToApp(tpl, selectedApp, letterStartDate);
-                      }}
-                      className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
-                    >
-                      {templates.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name} ({t.category})
-                        </option>
-                      ))}
-                    </select>
+            {detailTab === 'letter' && (() => {
+              const activeTpl = templates.find((t) => t.id === letterTemplateId);
+              const isOfferOrAppointment =
+                activeTpl?.category === 'offer' || activeTpl?.category === 'appointment' || !activeTpl;
+              const activeKind: 'offer' | 'appointment' =
+                activeTpl?.category === 'appointment' ? 'appointment' : 'offer';
+              const letterLocked = isOfferOrAppointment && !isCeo;
+
+              return (
+                <div className="space-y-3.5">
+                  <div className="rounded-lg border border-primary/20 bg-primary/[0.04] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                      <ShieldCheck className="size-3.5 text-primary" />
+                      {isCeo
+                        ? 'CEO Editing Mode — changes download on your official Business Letterhead with Signature & Stamp.'
+                        : 'Offer & employment letters can only be edited by the CEO. You can preview and download the letterhead PDF.'}
+                    </span>
+                    {selectedApp.letterUpdatedAt && (
+                      <span className="text-[11px] text-muted-foreground">
+                        Saved {formatDateTime(selectedApp.letterUpdatedAt)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Template</label>
+                      <select
+                        value={letterTemplateId}
+                        onChange={(e) => {
+                          const tpl = templates.find((t) => t.id === e.target.value);
+                          if (tpl) applyTemplateToApp(tpl, selectedApp, letterStartDate);
+                        }}
+                        className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+                      >
+                        {templates.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} ({t.category})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Proposed start date</label>
+                      <input
+                        type="date"
+                        disabled={letterLocked}
+                        value={letterStartDate}
+                        onChange={(e) => {
+                          setLetterStartDate(e.target.value);
+                          const tpl = templates.find((t) => t.id === letterTemplateId);
+                          if (tpl) applyTemplateToApp(tpl, selectedApp, e.target.value);
+                        }}
+                        className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm disabled:opacity-60"
+                      />
+                    </div>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold mb-1">Proposed start date</label>
+                    <label className="block text-xs font-semibold mb-1">Subject</label>
                     <input
-                      type="date"
-                      value={letterStartDate}
-                      onChange={(e) => {
-                        setLetterStartDate(e.target.value);
-                        const tpl = templates.find((t) => t.id === letterTemplateId);
-                        if (tpl) applyTemplateToApp(tpl, selectedApp, e.target.value);
-                      }}
-                      className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+                      disabled={letterLocked}
+                      value={letterSubject}
+                      onChange={(e) => setLetterSubject(e.target.value)}
+                      className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm disabled:opacity-60"
                     />
                   </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Letter content</label>
+                    <textarea
+                      rows={10}
+                      disabled={letterLocked}
+                      value={letterBody}
+                      onChange={(e) => setLetterBody(e.target.value)}
+                      className="w-full rounded-sm border border-border bg-background p-3 text-xs font-mono leading-relaxed disabled:opacity-60"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void copyLink(`${letterSubject}\n\n${letterBody}`, 'Letter text')}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-sm border border-border px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+                    >
+                      <Copy className="size-3.5" />
+                      Copy text
+                    </button>
+                    {isCeo && isOfferOrAppointment && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void saveCustomApplicantLetter(activeKind)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-sm border border-primary/40 bg-primary/10 px-3 text-xs font-semibold text-primary hover:bg-primary/15 disabled:opacity-60 cursor-pointer"
+                      >
+                        <Save className="size-3.5" />
+                        Save {activeKind === 'appointment' ? 'Employment' : 'Offer'} Letter
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadLetterPdf(
+                          activeBusiness?.name || "G'GAP Group",
+                          [activeBusiness?.address, activeBusiness?.phone].filter(Boolean).join(' · '),
+                          letterSubject,
+                          letterBody,
+                          `${selectedApp.fullName.replace(/\s+/g, '_')}_${activeKind}_letter.pdf`,
+                          activeBusiness?.logoUrl,
+                          {
+                            business: activeBusiness,
+                            allBusinesses: workspace?.businesses,
+                            globalSettings: workspace?.settings,
+                            letterKindLabel:
+                              activeKind === 'appointment'
+                                ? 'LETTER OF APPOINTMENT'
+                                : 'OFFER OF EMPLOYMENT',
+                            referenceNo: selectedApp.id.toUpperCase(),
+                            recipientName: selectedApp.fullName,
+                            recipientLines: [
+                              selectedApp.vacancyTitle,
+                              selectedApp.residentialAddress || '',
+                              selectedApp.phone,
+                              selectedApp.email,
+                            ].filter(Boolean),
+                          }
+                        )
+                      }
+                      className="inline-flex h-9 items-center gap-1.5 rounded-sm border border-border px-3 text-xs font-semibold hover:bg-secondary cursor-pointer"
+                    >
+                      <Download className="size-3.5" />
+                      Download Letterhead PDF
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void sendHrLetter()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-sm bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Send className="size-3.5" />
+                      Issue offer link
+                    </button>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1">Subject</label>
-                  <input
-                    value={letterSubject}
-                    onChange={(e) => setLetterSubject(e.target.value)}
-                    className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1">Letter content</label>
-                  <textarea
-                    rows={9}
-                    value={letterBody}
-                    onChange={(e) => setLetterBody(e.target.value)}
-                    className="w-full rounded-sm border border-border bg-background p-3 text-xs font-mono leading-relaxed"
-                  />
-                </div>
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void copyLink(`${letterSubject}\n\n${letterBody}`, 'Letter text')}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-sm border border-border px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
-                  >
-                    <Copy className="size-3.5" />
-                    Copy text
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadLetterPdf(
-                        activeBusiness?.name || "G'GAP Group",
-                        [activeBusiness?.address, activeBusiness?.phone].filter(Boolean).join(' · '),
-                        letterSubject,
-                        letterBody,
-                        `${selectedApp.fullName.replace(/\s+/g, '_')}_letter.pdf`,
-                        activeBusiness?.logoUrl
-                      )
-                    }
-                    className="inline-flex h-9 items-center gap-1.5 rounded-sm border border-border px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
-                  >
-                    <Download className="size-3.5" />
-                    Download PDF
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void sendHrLetter()}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-sm bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60 cursor-pointer"
-                  >
-                    <Send className="size-3.5" />
-                    Issue offer link
-                  </button>
-                </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </ModalShell>
       )}
@@ -2915,7 +2941,14 @@ export function RecruitmentAdminPage() {
                         subj,
                         body,
                         `${previewTemplate.name.replace(/\s+/g, '_')}_sample.pdf`,
-                        activeBusiness?.logoUrl
+                        activeBusiness?.logoUrl,
+                        {
+                          business: activeBusiness,
+                          allBusinesses: workspace?.businesses,
+                          globalSettings: workspace?.settings,
+                          letterKindLabel: `${previewTemplate.category.toUpperCase()} LETTER (SAMPLE)`,
+                          recipientName: 'Ama Mensah',
+                        }
                       )
                     }
                     className="inline-flex h-9 items-center gap-1.5 rounded-sm bg-primary px-4 text-xs font-semibold text-primary-foreground cursor-pointer"
@@ -3656,7 +3689,16 @@ export function ApprenticeshipAdminPage() {
       `OFFER OF APPRENTICESHIP ADMISSION — ${app.programmeTitle.toUpperCase()}`,
       body,
       `Admission_${app.accessCode}_${app.fullName.replace(/\s+/g, '_')}.pdf`,
-      activeBusiness?.logoUrl
+      activeBusiness?.logoUrl,
+      {
+        business: activeBusiness,
+        allBusinesses: workspace?.businesses,
+        globalSettings: workspace?.settings,
+        letterKindLabel: 'ADMISSION OFFER LETTER',
+        referenceNo: app.accessCode,
+        recipientName: app.fullName,
+        recipientLines: [app.programmeTitle, app.phone, app.email].filter(Boolean),
+      }
     );
   };
 

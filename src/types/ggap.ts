@@ -208,6 +208,10 @@ export interface Business {
   name: string;
   tradingName: string;
   logoUrl?: string;
+  signatureUrl?: string;
+  stampUrl?: string;
+  signatoryName?: string;
+  signatoryTitle?: string;
   industry: IndustryKey;
   registrationNumber: string;
   taxId: string;
@@ -1156,6 +1160,12 @@ export interface JobApplication {
   answers?: Record<string, string>;
   questionSnapshot?: { section: string; prompt: string; answer: string }[];
   hiredEmployeeId?: string;
+  customOfferSubject?: string;
+  customOfferBody?: string;
+  customAppointmentSubject?: string;
+  customAppointmentBody?: string;
+  letterUpdatedAt?: string;
+  letterUpdatedBy?: string;
   submittedAt: string;
 }
 
@@ -1668,6 +1678,10 @@ export interface GlobalSettings {
   ghanaPostGps: string;
   logoUrl?: string;
   logoUpdatedAt?: string;
+  signatureUrl?: string;
+  stampUrl?: string;
+  signatoryName?: string;
+  signatoryTitle?: string;
   publicAppOrigin?: string;
   website?: WebsiteContentConfig;
 }

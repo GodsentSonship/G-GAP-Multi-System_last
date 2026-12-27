@@ -14,6 +14,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { OfficialSignatureStampSection } from './OfficialStampSignatureUploader';
 import { api } from '../lib/api';
 import { ROLE_LABELS, formatDateTime, formatMoney } from '../lib/format';
 import { compressImageToAvatarDataUrl } from '../lib/catalog';
@@ -1927,6 +1928,10 @@ export function GlobalSettingsPage() {
     address: s?.address || 'Ekumfi Essarkyir, Central Region, Ghana',
     ghanaPostGps: s?.ghanaPostGps || 'CF-1003-1003',
     logoUrl: s?.logoUrl || '',
+    signatureUrl: s?.signatureUrl || '',
+    stampUrl: s?.stampUrl || '',
+    signatoryName: s?.signatoryName || '',
+    signatoryTitle: s?.signatoryTitle || '',
   });
   const [websiteDraft, setWebsiteDraft] = useState<WebsiteContentConfig>(() =>
     mergeWebsiteContent(s?.website)
@@ -1955,6 +1960,10 @@ export function GlobalSettingsPage() {
       address: s.address || 'Ekumfi Essarkyir, Central Region, Ghana',
       ghanaPostGps: s.ghanaPostGps || 'CF-1003-1003',
       logoUrl: s.logoUrl || '',
+      signatureUrl: s.signatureUrl || '',
+      stampUrl: s.stampUrl || '',
+      signatoryName: s.signatoryName || '',
+      signatoryTitle: s.signatoryTitle || '',
     });
     setWebsiteDraft(mergeWebsiteContent(s.website));
   }, [s]);
@@ -2194,6 +2203,17 @@ export function GlobalSettingsPage() {
             )}
           </div>
         </div>
+
+        <OfficialSignatureStampSection
+          signatureUrl={form.signatureUrl}
+          stampUrl={form.stampUrl}
+          signatoryName={form.signatoryName}
+          signatoryTitle={form.signatoryTitle}
+          canEdit={isCeo}
+          scopeLabel="all businesses (default fallback)"
+          onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+          onError={(msg) => toast(msg, 'error')}
+        />
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <label className="block space-y-1 text-sm">

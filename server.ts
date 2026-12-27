@@ -1228,6 +1228,10 @@ function sanitizeBusinessForPublic(biz: Business): Partial<Business> {
     name: biz.name,
     tradingName: biz.tradingName,
     logoUrl: biz.logoUrl,
+    signatureUrl: biz.signatureUrl,
+    stampUrl: biz.stampUrl,
+    signatoryName: biz.signatoryName,
+    signatoryTitle: biz.signatoryTitle,
     industry: biz.industry,
     phone: biz.phone,
     email: biz.email,
@@ -1978,6 +1982,100 @@ function buildApprenticeshipStageEmail(
   const text = `${paragraphs.join('\n\n')}\n\n${details.map((d) => `${d.label}: ${d.value}`).join('\n')}\n\n— ${orgName}`;
   const html = renderBrandedEmailHtml({ orgName, heading, paragraphs, details });
   return { subject, text, html };
+}
+
+function buildJobStageSms(
+  orgName: string,
+  appRec: {
+    id: string;
+    fullName: string;
+    vacancyTitle: string;
+    status: string;
+    interviewDate?: string;
+    interviewTime?: string;
+    interviewLocation?: string;
+    offeredSalary?: number;
+  },
+  extra?: { staffNumber?: string; loginEmail?: string }
+): string {
+  const first = (appRec.fullName || 'Applicant').trim().split(/\s+/)[0];
+  switch (appRec.status) {
+    case 'submitted':
+      return `${orgName}: Dear ${first}, your application for ${appRec.vacancyTitle} (Ref: ${appRec.id}) has been received. We will notify you by SMS at each stage.`;
+    case 'shortlisted':
+      return `${orgName}: Congratulations ${first}! You have been SHORTLISTED for the ${appRec.vacancyTitle} role. Our HR team will contact you shortly with interview details.`;
+    case 'interview': {
+      const when = [appRec.interviewDate, appRec.interviewTime].filter(Boolean).join(' at ');
+      const where = appRec.interviewLocation ? ` Venue: ${appRec.interviewLocation}.` : '';
+      return `${orgName}: Dear ${first}, you are invited for an INTERVIEW for ${appRec.vacancyTitle}${when ? ` on ${when}` : ''}.${where} Please bring your ID & certificates.`;
+    }
+    case 'offer': {
+      const pay =
+        appRec.offeredSalary && appRec.offeredSalary > 0
+          ? ` Offered salary: GHS ${appRec.offeredSalary.toFixed(2)}.`
+          : '';
+      return `${orgName}: Congratulations ${first}! We are pleased to extend a JOB OFFER for ${appRec.vacancyTitle}.${pay} Check your email/HR office for your official offer letter.`;
+    }
+    case 'hired': {
+      const staff = extra?.staffNumber ? ` Staff No: ${extra.staffNumber}.` : '';
+      return `${orgName}: Welcome aboard, ${first}! You are officially HIRED as ${appRec.vacancyTitle}.${staff} Contact HR for onboarding details.`;
+    }
+    case 'declined':
+      return `${orgName}: Dear ${first}, thank you for applying for ${appRec.vacancyTitle}. After careful review, we are unable to proceed with your application at this time. We wish you the best.`;
+    default:
+      return `${orgName}: Dear ${first}, your application for ${appRec.vacancyTitle} has moved to stage: ${appRec.status.replace(/_/g, ' ').toUpperCase()}.`;
+  }
+}
+
+function buildApprenticeshipStageSms(
+  orgName: string,
+  rec: {
+    id: string;
+    fullName: string;
+    programmeTitle: string;
+    accessCode: string;
+    status: string;
+    startDate?: string;
+    mentorName?: string;
+  },
+  extra?: { staffNumber?: string; reason?: string }
+): string {
+  const first = (rec.fullName || 'Applicant').trim().split(/\s+/)[0];
+  if (extra?.reason === 'payment_verified') {
+    return `${orgName}: Dear ${first}, your payment for the ${rec.programmeTitle} apprenticeship (Code: ${rec.accessCode}) is verified. Thank you.`;
+  }
+  switch (rec.status) {
+    case 'pending':
+      return `${orgName}: Dear ${first}, your apprenticeship application for ${rec.programmeTitle} is received. Access Code: ${rec.accessCode}. We will SMS you on every update.`;
+    case 'admitted':
+      return `${orgName}: Congratulations ${first}! You are ADMITTED to the ${rec.programmeTitle} apprenticeship (Code: ${rec.accessCode})${rec.startDate ? `. Start: ${rec.startDate}` : ''}.`;
+    case 'in_training':
+      return `${orgName}: Welcome to training, ${first}! You are enrolled in ${rec.programmeTitle}${extra?.staffNumber ? ` (ID: ${extra.staffNumber})` : ''}.`;
+    case 'waitlisted':
+      return `${orgName}: Dear ${first}, your ${rec.programmeTitle} application (Code: ${rec.accessCode}) is on the waitlist. We will notify you if a slot opens.`;
+    case 'graduated':
+      return `${orgName}: Congratulations ${first}! You have successfully GRADUATED from the ${rec.programmeTitle} apprenticeship programme.`;
+    case 'declined':
+      return `${orgName}: Dear ${first}, thank you for applying to ${rec.programmeTitle}. Unfortunately, we cannot offer admission in this intake.`;
+    default:
+      return `${orgName}: Dear ${first}, your ${rec.programmeTitle} application status is now ${rec.status.replace(/_/g, ' ').toUpperCase()}.`;
+  }
+}
+
+async function sendApplicantProgressSms(
+  db: DatabaseState,
+  opts: { businessId: string; phone?: string; message: string }
+): Promise<{ ok: boolean; detail: string; recipient?: string } | null> {
+  const phone = String(opts.phone || '').trim();
+  if (!phone) return null;
+  const biz = db.businesses.find((x) => x.id === opts.businessId) || db.businesses[0];
+  if (!biz) return { ok: false, detail: 'Business not found for SMS.' };
+  try {
+    const result = await sendSmsViaGateway(biz, phone, opts.message);
+    return { ok: result.ok, detail: result.detail, recipient: result.recipient };
+  } catch (err) {
+    return { ok: false, detail: err instanceof Error ? err.message : 'SMS send failed.' };
+  }
 }
 
 async function sendSmsViaGateway(
@@ -2874,9 +2972,19 @@ async function startServer() {
         ...mail,
       });
     }
+    const smsNotification = await sendApplicantProgressSms(db, {
+      businessId: vacancy.businessId,
+      phone: appRecord.phone,
+      message: buildJobStageSms(orgName, appRecord),
+    });
     saveDb(db);
     const { cvFileData: _cvBlob, ...safeAppRecord } = appRecord;
-    res.status(201).json({ ...safeAppRecord, hasCvFile: Boolean(_cvBlob), emailNotification });
+    res.status(201).json({
+      ...safeAppRecord,
+      hasCvFile: Boolean(_cvBlob),
+      emailNotification,
+      smsNotification,
+    });
   });
 
   const VOUCHER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -3481,8 +3589,13 @@ async function startServer() {
         ...mail,
       });
     }
+    const smsNotification = await sendApplicantProgressSms(db, {
+      businessId: prog.businessId,
+      phone: record.phone,
+      message: buildApprenticeshipStageSms(orgName, record),
+    });
     saveDb(db);
-    res.status(201).json({ ...record, emailNotification });
+    res.status(201).json({ ...record, emailNotification, smsNotification });
   });
 
   app.get('/api/public/apprenticeship/lookup/:code', publicSubmitRateLimiter, (req, res) => {
@@ -5948,6 +6061,37 @@ async function startServer() {
         return;
       }
       biz.logoUrl = cleanLogo || undefined;
+    }
+    if (
+      body.signatureUrl !== undefined ||
+      body.stampUrl !== undefined ||
+      body.signatoryName !== undefined ||
+      body.signatoryTitle !== undefined
+    ) {
+      if (user.role !== 'ceo') {
+        res.status(403).json({
+          error: 'Only the CEO / Administrator can upload or change the official Signature and Company Stamp.',
+        });
+        return;
+      }
+      if (body.signatureUrl !== undefined) {
+        const cleanSig = sanitizeBusinessLogoDataUrl(body.signatureUrl);
+        if (cleanSig === undefined) {
+          res.status(400).json({ error: 'Invalid signature image. Please upload a PNG, JPG, or WebP file under 1.5MB.' });
+          return;
+        }
+        biz.signatureUrl = cleanSig || undefined;
+      }
+      if (body.stampUrl !== undefined) {
+        const cleanStamp = sanitizeBusinessLogoDataUrl(body.stampUrl);
+        if (cleanStamp === undefined) {
+          res.status(400).json({ error: 'Invalid company stamp image. Please upload a PNG, JPG, or WebP file under 1.5MB.' });
+          return;
+        }
+        biz.stampUrl = cleanStamp || undefined;
+      }
+      if (body.signatoryName !== undefined) biz.signatoryName = String(body.signatoryName).trim();
+      if (body.signatoryTitle !== undefined) biz.signatoryTitle = String(body.signatoryTitle).trim();
     }
     if (body.registrationNumber !== undefined) biz.registrationNumber = String(body.registrationNumber).trim();
     if (body.taxId !== undefined) biz.taxId = String(body.taxId).trim();
@@ -18195,6 +18339,24 @@ async function startServer() {
         db.settings.logoUpdatedAt = String(Date.now());
       }
     }
+    if (b.signatureUrl !== undefined) {
+      const cleanSig = sanitizeBusinessLogoDataUrl(b.signatureUrl);
+      if (cleanSig === undefined) {
+        res.status(400).json({ error: 'CEO signature must be a valid PNG, JPG, or WebP image (max 1.5MB).' });
+        return;
+      }
+      db.settings.signatureUrl = cleanSig || '';
+    }
+    if (b.stampUrl !== undefined) {
+      const cleanStamp = sanitizeBusinessLogoDataUrl(b.stampUrl);
+      if (cleanStamp === undefined) {
+        res.status(400).json({ error: 'Company stamp must be a valid PNG, JPG, or WebP image (max 1.5MB).' });
+        return;
+      }
+      db.settings.stampUrl = cleanStamp || '';
+    }
+    if (b.signatoryName !== undefined) db.settings.signatoryName = String(b.signatoryName).trim();
+    if (b.signatoryTitle !== undefined) db.settings.signatoryTitle = String(b.signatoryTitle).trim();
     if (b.website !== undefined && typeof b.website === 'object' && b.website !== null) {
       const merged = mergeWebsiteContent({
         ...mergeWebsiteContent(db.settings?.website),
@@ -18609,7 +18771,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/workspace/job-applications', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/workspace/job-applications', requireAuth, async (req: AuthedRequest, res) => {
     const db = getDb();
     const b = (req.body || {}) as Record<string, unknown>;
     const fullName = String(b.fullName || '').trim();
@@ -18643,8 +18805,14 @@ async function startServer() {
     };
     db.jobApplications.unshift(record);
     appendAudit(db, req.authUser!, 'added job applicant', record.fullName, record.vacancyTitle);
+    const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
+    const smsNotification = await sendApplicantProgressSms(db, {
+      businessId: bizId,
+      phone: record.phone,
+      message: buildJobStageSms(orgName, record),
+    });
     saveDb(db);
-    res.status(201).json(record);
+    res.status(201).json({ ...record, smsNotification });
   });
 
   app.patch('/api/workspace/job-applications/:id', requireAuth, async (req: AuthedRequest, res) => {
@@ -18673,25 +18841,56 @@ async function startServer() {
     if (b.interviewNotes !== undefined) appRec.interviewNotes = String(b.interviewNotes || '');
     if (b.qualifications !== undefined) appRec.qualifications = String(b.qualifications || '');
     if (b.coverNote !== undefined) appRec.coverNote = String(b.coverNote || '');
+
+    // CEO-only persistent Offer & Employment/Appointment letter editing
+    const editingLetters =
+      b.customOfferSubject !== undefined ||
+      b.customOfferBody !== undefined ||
+      b.customAppointmentSubject !== undefined ||
+      b.customAppointmentBody !== undefined;
+    if (editingLetters) {
+      if (req.authUser!.role !== 'ceo') {
+        res.status(403).json({ error: 'Only the CEO / Administrator can edit offer and employment letters.' });
+        return;
+      }
+      if (b.customOfferSubject !== undefined) appRec.customOfferSubject = String(b.customOfferSubject || '');
+      if (b.customOfferBody !== undefined) appRec.customOfferBody = String(b.customOfferBody || '');
+      if (b.customAppointmentSubject !== undefined) appRec.customAppointmentSubject = String(b.customAppointmentSubject || '');
+      if (b.customAppointmentBody !== undefined) appRec.customAppointmentBody = String(b.customAppointmentBody || '');
+      appRec.letterUpdatedAt = new Date().toISOString();
+      appRec.letterUpdatedBy = req.authUser!.fullName;
+      appendAudit(db, req.authUser!, 'edited offer/employment letter', appRec.fullName, appRec.vacancyTitle);
+    }
+
     appendAudit(db, req.authUser!, 'updated job applicant', appRec.fullName, appRec.status);
 
     let emailNotification: EmailNotificationLog | null = null;
-    if (appRec.status !== prevStatus && appRec.email) {
+    let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
+    if (appRec.status !== prevStatus) {
       const bizId = vac?.businessId || db.businesses[0]?.id || '';
       const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
-      const mail = buildJobStageEmail(orgName, appRec);
-      emailNotification = await sendApplicantProgressEmail(db, {
-        businessId: bizId,
-        to: appRec.email,
-        applicantName: appRec.fullName,
-        scope: 'recruitment',
-        applicationId: appRec.id,
-        stage: appRec.status,
-        ...mail,
-      });
+      if (appRec.email) {
+        const mail = buildJobStageEmail(orgName, appRec);
+        emailNotification = await sendApplicantProgressEmail(db, {
+          businessId: bizId,
+          to: appRec.email,
+          applicantName: appRec.fullName,
+          scope: 'recruitment',
+          applicationId: appRec.id,
+          stage: appRec.status,
+          ...mail,
+        });
+      }
+      if (appRec.phone) {
+        smsNotification = await sendApplicantProgressSms(db, {
+          businessId: bizId,
+          phone: appRec.phone,
+          message: buildJobStageSms(orgName, appRec),
+        });
+      }
     }
     saveDb(db);
-    res.json({ ...appRec, emailNotification });
+    res.json({ ...appRec, emailNotification, smsNotification });
   });
 
   app.delete('/api/workspace/job-applications/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -18784,8 +18983,9 @@ async function startServer() {
       `${employee.jobTitle} · GHS ${employee.basicSalary.toFixed(2)} · login ${defaultLogin.email}`
     );
     let emailNotification: EmailNotificationLog | null = null;
+    let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
+    const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
     if (appRec.email) {
-      const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
       const mail = buildJobStageEmail(
         orgName,
         { ...appRec, status: 'hired' },
@@ -18801,8 +19001,15 @@ async function startServer() {
         ...mail,
       });
     }
+    if (appRec.phone) {
+      smsNotification = await sendApplicantProgressSms(db, {
+        businessId: bizId,
+        phone: appRec.phone,
+        message: buildJobStageSms(orgName, { ...appRec, status: 'hired' }, { staffNumber: employee.staffNumber }),
+      });
+    }
     saveDb(db);
-    res.status(201).json({ application: appRec, employee, defaultLogin, emailNotification });
+    res.status(201).json({ application: appRec, employee, defaultLogin, emailNotification, smsNotification });
   });
 
   app.post('/api/workspace/vacancies', requireAuth, (req: AuthedRequest, res) => {
@@ -19446,28 +19653,42 @@ async function startServer() {
     appendAudit(db, req.authUser!, 'updated apprentice application', rec.fullName, rec.status);
 
     let emailNotification: EmailNotificationLog | null = null;
+    let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
     const statusChanged = rec.status !== prevStatus;
     const paymentJustVerified = rec.paymentStatus === 'verified' && prevPayment !== 'verified';
-    if ((statusChanged || paymentJustVerified) && rec.email) {
+    if (statusChanged || paymentJustVerified) {
       const bizId = prog?.businessId || db.businesses[0]?.id || '';
       const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
-      const mail = buildApprenticeshipStageEmail(
-        orgName,
-        rec,
-        !statusChanged && paymentJustVerified ? { reason: 'payment_verified' } : undefined
-      );
-      emailNotification = await sendApplicantProgressEmail(db, {
-        businessId: bizId,
-        to: rec.email,
-        applicantName: rec.fullName,
-        scope: 'apprenticeship',
-        applicationId: rec.id,
-        stage: statusChanged ? rec.status : 'payment_verified',
-        ...mail,
-      });
+      if (rec.email) {
+        const mail = buildApprenticeshipStageEmail(
+          orgName,
+          rec,
+          !statusChanged && paymentJustVerified ? { reason: 'payment_verified' } : undefined
+        );
+        emailNotification = await sendApplicantProgressEmail(db, {
+          businessId: bizId,
+          to: rec.email,
+          applicantName: rec.fullName,
+          scope: 'apprenticeship',
+          applicationId: rec.id,
+          stage: statusChanged ? rec.status : 'payment_verified',
+          ...mail,
+        });
+      }
+      if (rec.phone) {
+        smsNotification = await sendApplicantProgressSms(db, {
+          businessId: bizId,
+          phone: rec.phone,
+          message: buildApprenticeshipStageSms(
+            orgName,
+            rec,
+            !statusChanged && paymentJustVerified ? { reason: 'payment_verified' } : undefined
+          ),
+        });
+      }
     }
     saveDb(db);
-    res.json({ ...rec, emailNotification });
+    res.json({ ...rec, emailNotification, smsNotification });
   });
 
   app.delete('/api/workspace/apprenticeship-applications/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -19548,8 +19769,9 @@ async function startServer() {
       `${employee.staffNumber} · login ${defaultLogin.email}`
     );
     let emailNotification: EmailNotificationLog | null = null;
+    let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
+    const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
     if (rec.email) {
-      const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
       const mail = buildApprenticeshipStageEmail(orgName, rec, {
         staffNumber: employee.staffNumber,
         loginEmail: defaultLogin.email,
@@ -19564,8 +19786,15 @@ async function startServer() {
         ...mail,
       });
     }
+    if (rec.phone) {
+      smsNotification = await sendApplicantProgressSms(db, {
+        businessId: bizId,
+        phone: rec.phone,
+        message: buildApprenticeshipStageSms(orgName, rec, { staffNumber: employee.staffNumber }),
+      });
+    }
     saveDb(db);
-    res.status(201).json({ application: rec, employee, defaultLogin, emailNotification });
+    res.status(201).json({ application: rec, employee, defaultLogin, emailNotification, smsNotification });
   });
 
   app.post('/api/workspace/loans', requireAuth, (req: AuthedRequest, res) => {
@@ -24690,6 +24919,29 @@ async function startServer() {
     appendAudit(db, req.authUser!, `issued ${letter.letterType} letter`, letter.recipientName, letter.roleTitle);
     saveDb(db);
     res.status(201).json(letter);
+  });
+
+  app.patch('/api/workspace/hr/letters/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can edit offer and employment letters.' });
+      return;
+    }
+    const letter = db.hrLetters.find((l) => l.id === req.params.id);
+    if (!letter) {
+      res.status(404).json({ error: 'HR letter not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, letter.businessId, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    if (b.letterType === 'offer' || b.letterType === 'appointment') letter.letterType = b.letterType;
+    if (b.roleTitle !== undefined && String(b.roleTitle).trim()) letter.roleTitle = String(b.roleTitle).trim();
+    if (b.salaryGhs !== undefined) letter.salaryGhs = Math.max(0, Number(b.salaryGhs || 0));
+    if (b.startDate !== undefined) letter.startDate = String(b.startDate || '').trim();
+    if (b.body !== undefined) letter.body = String(b.body || '').trim();
+    appendAudit(db, req.authUser!, `edited ${letter.letterType} letter`, letter.recipientName, letter.roleTitle);
+    saveDb(db);
+    res.json(letter);
   });
 
   app.post('/api/workspace/hr/resignations', requireAuth, (req: AuthedRequest, res) => {

@@ -36,6 +36,7 @@ import {
   isLargeFormatCategory,
 } from '../lib/catalog';
 import { downloadOfficialReceiptPdf } from '../lib/receiptPdf';
+import { downloadOfficialLetterheadPdf } from '../lib/letterheadPdf';
 import { INDUSTRY_LABELS, formatDate, formatMoney } from '../lib/format';
 import type {
   ApprenticeshipApplication,
@@ -1239,6 +1240,37 @@ export function PublicReceiptPage({ id }: { id: string }) {
                 </div>
               </div>
 
+              {(data.business?.signatureUrl || data.business?.stampUrl || data.business?.signatoryName) && (
+                <div className="flex justify-end pt-2">
+                  <div className="inline-flex flex-col items-center">
+                    <div className="flex items-end gap-2 h-14 mb-1">
+                      {data.business?.signatureUrl && (
+                        <img
+                          src={data.business.signatureUrl}
+                          alt="Authorized signature"
+                          className="h-12 max-w-[140px] object-contain"
+                        />
+                      )}
+                      {data.business?.stampUrl && (
+                        <img
+                          src={data.business.stampUrl}
+                          alt="Company stamp"
+                          className="h-14 w-14 object-contain opacity-90"
+                        />
+                      )}
+                    </div>
+                    <div className="w-48 border-t border-foreground/60 pt-1 text-center">
+                      <p className="text-xs font-bold text-foreground">
+                        {data.business?.signatoryName || 'Authorized Signatory'}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {data.business?.signatoryTitle || data.business?.name}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="no-print flex flex-wrap justify-between gap-2 border-t border-border pt-4">
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -1539,15 +1571,78 @@ export function PublicOfferPage({ token }: { token: string }) {
 
             <div className="whitespace-pre-line text-sm leading-7 text-foreground">{data.letter.body}</div>
 
+            {(data.business?.signatureUrl || data.business?.stampUrl || data.business?.signatoryName) && (
+              <div className="pt-4">
+                <div className="relative inline-flex flex-col items-start min-w-[200px]">
+                  <div className="relative flex items-end h-16 gap-3 mb-1">
+                    {data.business?.signatureUrl && (
+                      <img
+                        src={data.business.signatureUrl}
+                        alt="Authorized signature"
+                        className="h-14 max-w-[160px] object-contain"
+                      />
+                    )}
+                    {data.business?.stampUrl && (
+                      <img
+                        src={data.business.stampUrl}
+                        alt="Company stamp"
+                        className="h-16 w-16 object-contain opacity-90"
+                      />
+                    )}
+                  </div>
+                  <div className="w-52 border-t border-foreground/70 pt-1">
+                    <p className="text-xs font-bold text-foreground">
+                      {data.business?.signatoryName || 'Authorized Signatory'}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {data.business?.signatoryTitle || data.business?.name}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-border px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
-              >
-                <Printer className="size-4" />
-                Print letter
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void downloadOfficialLetterheadPdf({
+                      business: data.business,
+                      letterKindLabel:
+                        data.letter.letterType === 'appointment'
+                          ? 'LETTER OF APPOINTMENT'
+                          : 'OFFER OF EMPLOYMENT',
+                      referenceNo: data.letter.id.toUpperCase(),
+                      date: data.letter.createdAt?.slice(0, 10),
+                      recipientName: data.letter.recipientName,
+                      recipientLines: [
+                        data.letter.roleTitle,
+                        data.letter.recipientPhone,
+                        data.letter.recipientEmail,
+                      ].filter(Boolean) as string[],
+                      subject:
+                        data.letter.letterType === 'appointment'
+                          ? `LETTER OF APPOINTMENT — ${data.letter.roleTitle.toUpperCase()}`
+                          : `OFFER OF EMPLOYMENT — ${data.letter.roleTitle.toUpperCase()}`,
+                      body: data.letter.body,
+                      filename: `${data.letter.recipientName.replace(/\s+/g, '_')}_${data.letter.letterType}_letter.pdf`,
+                    }).catch((err) => toast((err as Error).message, 'error'));
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:opacity-95 cursor-pointer"
+                >
+                  <Download className="size-4" />
+                  Download Letterhead PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-border px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+                >
+                  <Printer className="size-4" />
+                  Print letter
+                </button>
+              </div>
               {data.letter.status === 'pending' && (
                 <div className="flex gap-2">
                   <button

@@ -2231,6 +2231,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  updateHrLetter: (id: string, body: Record<string, unknown>) =>
+    request<HrLetter>(`/api/workspace/hr/letters/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   createResignation: (body: Record<string, unknown>) =>
     request<ResignationRecord>('/api/workspace/hr/resignations', {
       method: 'POST',

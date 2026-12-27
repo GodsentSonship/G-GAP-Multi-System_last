@@ -47,6 +47,7 @@ import { COLD_STORE_OPERATING_COST_PRESET } from '../lib/coldStoreConfig';
 import { WAREHOUSE_OPERATING_COST_PRESET } from '../lib/warehouseConfig';
 import { WATER_OPERATING_COST_PRESET } from '../lib/sachetWaterConfig';
 import { getBusinessTheme } from '../lib/businessThemes';
+import { OfficialSignatureStampSection } from './OfficialStampSignatureUploader';
 import {
   ColdStoreDashboard,
   GeneralBusinessDashboard,
@@ -3977,6 +3978,10 @@ function EditBusinessForm({
     name: business.name,
     tradingName: business.tradingName,
     logoUrl: business.logoUrl || '',
+    signatureUrl: business.signatureUrl || '',
+    stampUrl: business.stampUrl || '',
+    signatoryName: business.signatoryName || '',
+    signatoryTitle: business.signatoryTitle || '',
     slogan: business.slogan,
     phone: business.phone,
     email: business.email || '',
@@ -4005,7 +4010,7 @@ function EditBusinessForm({
 
   useEffect(() => {
     setForm(buildForm());
-  }, [business.id, business.logoUrl]);
+  }, [business.id, business.logoUrl, business.signatureUrl, business.stampUrl]);
 
   async function performSave() {
     setSaving(true);
@@ -4014,6 +4019,14 @@ function EditBusinessForm({
         name: form.name,
         tradingName: form.tradingName,
         logoUrl: form.logoUrl,
+        ...(isCeo
+          ? {
+              signatureUrl: form.signatureUrl,
+              stampUrl: form.stampUrl,
+              signatoryName: form.signatoryName,
+              signatoryTitle: form.signatoryTitle,
+            }
+          : {}),
         slogan: form.slogan,
         phone: form.phone,
         email: form.email,
@@ -4073,6 +4086,16 @@ function EditBusinessForm({
           businessName={form.name}
           disabled={readOnly}
           onChange={(next) => setForm({ ...form, logoUrl: next })}
+          onError={(msg) => toast(msg, 'error')}
+        />
+        <OfficialSignatureStampSection
+          signatureUrl={form.signatureUrl}
+          stampUrl={form.stampUrl}
+          signatoryName={form.signatoryName}
+          signatoryTitle={form.signatoryTitle}
+          canEdit={isCeo && !readOnly}
+          scopeLabel={form.name || 'this business'}
+          onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
           onError={(msg) => toast(msg, 'error')}
         />
         <div className="grid gap-4 sm:grid-cols-2">

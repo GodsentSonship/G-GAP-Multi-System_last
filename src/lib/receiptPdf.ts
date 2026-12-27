@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import type { Business, Invoice, Payment } from '../types/ggap';
 import { formatDate, formatMoney } from './format';
+import { drawSignatureAndStampOnPdf, preparePdfImageAsset } from './pdfAssets';
 
 /**
  * Normalizes Unicode glyphs unsupported by jsPDF's built-in WinAnsi Helvetica font
@@ -423,6 +424,58 @@ export async function downloadOfficialReceiptPdf(opts: {
       y += 4;
     });
     y += 4;
+  }
+
+  // Authorized CEO Signature & Company Stamp block
+  try {
+    const [sigAsset, stampAsset] = await Promise.all([
+      preparePdfImageAsset(business?.signatureUrl, { maxDim: 640 }),
+      preparePdfImageAsset(business?.stampUrl, { maxDim: 640 }),
+    ]);
+    if (sigAsset || stampAsset || business?.signatoryName) {
+      const sigBlockTop = y + 4;
+      const boxH = 38;
+      if (sigBlockTop + 32 + boxH > pageH - 12) {
+        doc.addPage();
+        y = drawBrandHeader() + 10;
+      }
+      const sigLineY = Math.max(y + 20, pageH - 38 - 28);
+      const sigCenterX = pageW - margin - 32;
+      drawSignatureAndStampOnPdf(doc, {
+        signature: sigAsset,
+        stamp: stampAsset,
+        lineCenterX: sigCenterX,
+        lineY: sigLineY,
+        lineWidth: 52,
+        sigMaxW: 38,
+        sigMaxH: 14,
+        stampMaxSize: 24,
+      });
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.3);
+      doc.line(sigCenterX - 26, sigLineY, sigCenterX + 26, sigLineY);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(24, 24, 27);
+      doc.text(
+        sanitizePdfText(business?.signatoryName || business?.name || 'Authorized Signatory'),
+        sigCenterX,
+        sigLineY + 4,
+        { align: 'center' }
+      );
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        sanitizePdfText(business?.signatoryTitle || 'Authorized Signatory'),
+        sigCenterX,
+        sigLineY + 7.5,
+        { align: 'center' }
+      );
+      y = sigLineY + 10;
+    }
+  } catch {
+    // Skip safely if image load fails
   }
 
   // QR codes for receipt verification & customer service rating

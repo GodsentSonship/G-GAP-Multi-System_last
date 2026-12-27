@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import type { Business, Customer, Invoice, Payment, Quotation } from '../types/ggap';
 import { formatDate, formatMoney, getBusinessAbbreviation } from './format';
+import { drawSignatureAndStampOnPdf, preparePdfImageAsset } from './pdfAssets';
 import { sanitizePdfText } from './receiptPdf';
 
 /* ============================================================================
@@ -518,7 +519,11 @@ async function renderBrandedDocumentPdf(payload: BrandedDocPayload): Promise<voi
   const currency = business?.currency || 'GHS';
   const theme = resolveBusinessInvoiceTheme(business, allBusinesses);
   const abbr = getBusinessAbbreviation(business?.id || '', allBusinesses || (business ? [business] : []));
-  const logo = await prepareLogoAssets(business?.logoUrl);
+  const [logo, signature, stamp] = await Promise.all([
+    prepareLogoAssets(business?.logoUrl),
+    preparePdfImageAsset(business?.signatureUrl, { maxDim: 640 }),
+    preparePdfImageAsset(business?.stampUrl, { maxDim: 640 }),
+  ]);
   const meta = extractWaterMeta(payload.notes);
 
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
@@ -1161,10 +1166,21 @@ async function renderBrandedDocumentPdf(payload: BrandedDocPayload): Promise<voi
   }
 
   // --- SIGNATORY (RIGHT) & THANK YOU MESSAGE (LEFT) ---
-  const signAreaY = Math.max(cursorY + summaryBoxH + 16, pmy + 12, pageH - 64);
+  const signAreaY = Math.max(cursorY + summaryBoxH + 22, pmy + 16, pageH - 58);
 
-  // Authorized Signatory (right)
+  // Authorized Signatory (right) with CEO Signature & Company Stamp
   const sigCenterX = pageW - marginX - 30;
+  drawSignatureAndStampOnPdf(doc, {
+    signature,
+    stamp,
+    lineCenterX: sigCenterX,
+    lineY: signAreaY,
+    lineWidth: 52,
+    sigMaxW: 40,
+    sigMaxH: 15,
+    stampMaxSize: 25,
+  });
+
   doc.setDrawColor(130, 136, 146);
   doc.setLineWidth(0.35);
   doc.line(sigCenterX - 26, signAreaY, sigCenterX + 26, signAreaY);
@@ -1172,7 +1188,13 @@ async function renderBrandedDocumentPdf(payload: BrandedDocPayload): Promise<voi
   doc.setFontSize(9.5);
   doc.setTextColor(...theme.dark);
   doc.text(
-    sanitizePdfText(payload.issuerName || business?.tradingName || business?.name || 'Authorized Signatory'),
+    sanitizePdfText(
+      business?.signatoryName ||
+        payload.issuerName ||
+        business?.tradingName ||
+        business?.name ||
+        'Authorized Signatory'
+    ),
     sigCenterX,
     signAreaY + 5,
     { align: 'center' }
@@ -1181,7 +1203,7 @@ async function renderBrandedDocumentPdf(payload: BrandedDocPayload): Promise<voi
   doc.setFontSize(7.8);
   doc.setTextColor(95, 100, 110);
   doc.text(
-    sanitizePdfText(payload.issuerRole || 'Authorized Signatory'),
+    sanitizePdfText(business?.signatoryTitle || payload.issuerRole || 'Authorized Signatory'),
     sigCenterX,
     signAreaY + 9,
     { align: 'center' }
