@@ -114,6 +114,27 @@ import {
   getRequiredPermissionForPath,
 } from './lib/permissions';
 import { InitializingScreen } from './components/InitializingScreen';
+import { isLaundryBusiness } from './lib/laundryConfig';
+import {
+  LaundryCustomersPage,
+  LaundryItemsPage,
+  LaundryNewSamplePriceListPage,
+  LaundrySamplePriceDetailPage,
+  LaundrySamplePricesListPage,
+  LaundrySuppliersPage,
+} from './components/LaundrySalesPages';
+import {
+  LaundryDebtorsPage,
+  LaundryInvoiceDetailPage,
+  LaundryInvoiceFormPage,
+  LaundryInvoicesPage,
+  LaundryMessagesPage,
+  LaundryPaymentsPage,
+  LaundryQuotationDetailPage,
+  LaundryQuotationFormPage,
+  LaundryQuotationsPage,
+  LaundryStatementsPage,
+} from './components/LaundryOrdersPages';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authLoading, workspaceLoading, workspace, activeBusiness, path, navigate } = useApp();
@@ -201,7 +222,8 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 function AppRouter() {
-  const { path } = useApp();
+  const { path, activeBusiness } = useApp();
+  const isLaundry = isLaundryBusiness(activeBusiness);
 
   // Public Corporate Website & Customer Self-Service Routes
   if (path === '/') return <HomePage />;
@@ -281,40 +303,70 @@ function AppRouter() {
       return <BusinessDetailPage businessId={bizId} initialTab={tabParam} />;
     }
 
-    // Sales
-    if (path === '/sales/customers') return <CustomersPage />;
-    if (path === '/sales/suppliers') return <SuppliersPage />;
-    if (path === '/sales/items') return <ItemsPage />;
-    if (path === '/sales/sample-prices') return <SamplePricesListPage />;
-    if (path === '/sales/sample-prices/new') return <NewSamplePriceListPage />;
+    // Sales (dedicated Laundry Service suite; Printing Services & others remain untouched)
+    if (path === '/sales/customers') return isLaundry ? <LaundryCustomersPage /> : <CustomersPage />;
+    if (path === '/sales/suppliers') return isLaundry ? <LaundrySuppliersPage /> : <SuppliersPage />;
+    if (path === '/sales/items') return isLaundry ? <LaundryItemsPage /> : <ItemsPage />;
+    if (path === '/sales/sample-prices') {
+      return isLaundry ? <LaundrySamplePricesListPage /> : <SamplePricesListPage />;
+    }
+    if (path === '/sales/sample-prices/new') {
+      return isLaundry ? <LaundryNewSamplePriceListPage /> : <NewSamplePriceListPage />;
+    }
     if (path.startsWith('/sales/sample-prices/')) {
       const sampleId = path.replace('/sales/sample-prices/', '');
-      return <SamplePriceDetailPage sampleId={sampleId} />;
+      return isLaundry ? (
+        <LaundrySamplePriceDetailPage sampleId={sampleId} />
+      ) : (
+        <SamplePriceDetailPage sampleId={sampleId} />
+      );
     }
-    if (path === '/sales/quotations') return <QuotationsPage />;
-    if (path === '/sales/quotations/new') return <NewQuotationPage />;
+    if (path === '/sales/quotations') return isLaundry ? <LaundryQuotationsPage /> : <QuotationsPage />;
+    if (path === '/sales/quotations/new') {
+      return isLaundry ? <LaundryQuotationFormPage /> : <NewQuotationPage />;
+    }
     if (path.startsWith('/sales/quotations/')) {
       const rest = path.replace('/sales/quotations/', '');
       if (rest.endsWith('/edit')) {
         const quoteId = rest.slice(0, -'/edit'.length);
-        return <EditQuotationPage quoteId={quoteId} />;
+        return isLaundry ? (
+          <LaundryQuotationFormPage quoteId={quoteId} />
+        ) : (
+          <EditQuotationPage quoteId={quoteId} />
+        );
       }
-      return <QuotationDetailPage quoteId={rest} />;
+      return isLaundry ? (
+        <LaundryQuotationDetailPage quoteId={rest} />
+      ) : (
+        <QuotationDetailPage quoteId={rest} />
+      );
     }
-    if (path === '/sales/invoices') return <InvoicesPage />;
-    if (path === '/sales/invoices/new') return <NewInvoicePage />;
+    if (path === '/sales/invoices') return isLaundry ? <LaundryInvoicesPage /> : <InvoicesPage />;
+    if (path === '/sales/invoices/new') {
+      return isLaundry ? <LaundryInvoiceFormPage /> : <NewInvoicePage />;
+    }
     if (path.startsWith('/sales/invoices/')) {
       const rest = path.replace('/sales/invoices/', '');
       if (rest.endsWith('/edit')) {
         const invId = rest.slice(0, -'/edit'.length);
-        return <EditInvoicePage invoiceId={invId} />;
+        return isLaundry ? (
+          <LaundryInvoiceFormPage invoiceId={invId} />
+        ) : (
+          <EditInvoicePage invoiceId={invId} />
+        );
       }
-      return <InvoiceDetailPage invoiceId={rest} />;
+      return isLaundry ? (
+        <LaundryInvoiceDetailPage invoiceId={rest} />
+      ) : (
+        <InvoiceDetailPage invoiceId={rest} />
+      );
     }
-    if (path === '/sales/payments') return <PaymentsPage />;
-    if (path === '/sales/debtors') return <DebtorsPage />;
-    if (path === '/sales/statements') return <StatementsPage />;
-    if (path === '/sales/messages' || path === '/message-center') return <CustomerMessagesPage />;
+    if (path === '/sales/payments') return isLaundry ? <LaundryPaymentsPage /> : <PaymentsPage />;
+    if (path === '/sales/debtors') return isLaundry ? <LaundryDebtorsPage /> : <DebtorsPage />;
+    if (path === '/sales/statements') return isLaundry ? <LaundryStatementsPage /> : <StatementsPage />;
+    if (path === '/sales/messages' || path === '/message-center') {
+      return isLaundry ? <LaundryMessagesPage /> : <CustomerMessagesPage />;
+    }
 
     // Inventory & Operations
     if (path === '/industry/print-jobs') return <PrintJobsPage />;

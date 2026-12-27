@@ -230,6 +230,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   const isMomo = activeBusiness?.industry === 'mobile_money_services';
   const isPrinting = activeBusiness?.industry === 'printing_press';
+  const isLaundry = activeBusiness?.industry === 'laundry';
 
   const isCeo = user?.role === 'ceo';
   const topItems: NavItem[] = [
@@ -293,15 +294,15 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           label: 'Sales',
           icon: ShoppingCart,
           items: [
-            { to: '/sales/customers', label: 'Customers', icon: Contact },
-            { to: '/sales/suppliers', label: 'Suppliers', icon: Truck },
-            { to: '/sales/items', label: 'Products & Services', icon: Package },
-            { to: '/sales/sample-prices', label: 'Send Sample Prices', icon: Send },
-            { to: '/sales/quotations', label: 'Quotations', icon: FilePenLine },
-            { to: '/sales/invoices', label: 'Invoices', icon: FileSpreadsheet },
+            { to: '/sales/customers', label: isLaundry ? 'Clients' : 'Customers', icon: Contact },
+            { to: '/sales/suppliers', label: isLaundry ? 'Laundry Suppliers' : 'Suppliers', icon: Truck },
+            { to: '/sales/items', label: isLaundry ? 'Services & Rates' : 'Products & Services', icon: Package },
+            { to: '/sales/sample-prices', label: isLaundry ? 'Send Rate Cards' : 'Send Sample Prices', icon: Send },
+            { to: '/sales/quotations', label: isLaundry ? 'Laundry Quotes' : 'Quotations', icon: FilePenLine },
+            { to: '/sales/invoices', label: isLaundry ? 'Order Tickets' : 'Invoices', icon: FileSpreadsheet },
             { to: '/sales/payments', label: 'Payments', icon: Receipt },
-            { to: '/sales/debtors', label: 'Debtors', icon: HandCoins },
-            { to: '/sales/statements', label: 'Statements', icon: NotebookPen },
+            { to: '/sales/debtors', label: isLaundry ? 'Debtors & Recovery' : 'Debtors', icon: HandCoins },
+            { to: '/sales/statements', label: isLaundry ? 'Client Statements' : 'Statements', icon: NotebookPen },
             { to: '/sales/messages', label: 'Message Center', icon: MessageSquare },
           ],
         },
