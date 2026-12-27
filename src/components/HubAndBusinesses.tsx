@@ -44,6 +44,14 @@ import { INDUSTRY_LABELS, formatDateTime, formatMoney, safeExternalUrl } from '.
 import { LAUNDRY_OPERATING_COST_PRESET } from '../lib/laundryConfig';
 import { COLD_STORE_OPERATING_COST_PRESET } from '../lib/coldStoreConfig';
 import { WAREHOUSE_OPERATING_COST_PRESET } from '../lib/warehouseConfig';
+import { getBusinessTheme } from '../lib/businessThemes';
+import {
+  ColdStoreDashboard,
+  GeneralBusinessDashboard,
+  LaundryDashboard,
+  MomoDashboard,
+  WarehouseDashboard,
+} from './BusinessDashboards';
 import type {
   Business,
   BusinessPaymentSettings,
@@ -972,8 +980,11 @@ export function BusinessesListPage() {
               .filter((i) => i.businessId === biz.id)
               .reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
             const extUrl = safeExternalUrl(biz.website);
+            const cardTheme = getBusinessTheme(biz.industry);
             return (
-              <div key={biz.id} className="rounded-xl border border-border bg-card p-5 space-y-3">
+              <div key={biz.id} className="rounded-xl border border-border bg-card overflow-hidden flex flex-col">
+                <div className={`h-1.5 w-full ${cardTheme.stripeClass}`} />
+                <div className="p-5 space-y-3 flex-1 flex flex-col">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3 min-w-0">
                     {biz.logoUrl && (
@@ -986,7 +997,9 @@ export function BusinessesListPage() {
                       </div>
                     )}
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-primary">{INDUSTRY_LABELS[biz.industry]}</p>
+                      <p className={`text-xs font-semibold ${cardTheme.kickerClass}`}>
+                        {INDUSTRY_LABELS[biz.industry]}
+                      </p>
                       <h2 className="truncate text-lg font-semibold">{biz.name}</h2>
                       <p className="text-xs text-muted-foreground">
                         {biz.address || 'Ekumfi'} · TIN {biz.taxId || '—'}
@@ -1060,6 +1073,7 @@ export function BusinessesListPage() {
                       Delete
                     </button>
                   )}
+                </div>
                 </div>
               </div>
             );
@@ -1434,6 +1448,7 @@ export function BusinessDetailPage({
   const totalCashFlow = receiptsDisplay + expensesDisplay;
   const receiptsShare = totalCashFlow > 0 ? receiptsDisplay / totalCashFlow : 0;
 
+  const bizTheme = getBusinessTheme(biz.industry);
   const HeaderIcon =
     biz.industry === 'printing_press'
       ? Printer
@@ -1514,13 +1529,13 @@ export function BusinessDetailPage({
                 />
               </div>
             ) : (
-              <div className="grid size-14 sm:size-16 shrink-0 place-items-center rounded-2xl bg-primary text-primary-foreground shadow-xs">
+              <div className={`grid size-14 sm:size-16 shrink-0 place-items-center rounded-2xl shadow-xs ${bizTheme.accentBg}`}>
                 <HeaderIcon className="size-7" />
               </div>
             )}
             <div className="space-y-1 min-w-0">
-              <span className="inline-block text-xs font-bold uppercase tracking-wider text-primary">
-                {INDUSTRY_LABELS[biz.industry]}
+              <span className={`inline-block text-xs font-bold uppercase tracking-wider ${bizTheme.kickerClass}`}>
+                {INDUSTRY_LABELS[biz.industry]} · {bizTheme.heroLabel}
               </span>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
                 {biz.name}
@@ -1618,8 +1633,8 @@ export function BusinessDetailPage({
           </div>
         </div>
 
-        {/* Bold Horizontal Accent Bar */}
-        <div className="h-[3px] w-full rounded-full bg-primary" />
+        {/* Bold Horizontal Accent Bar — themed per business industry */}
+        <div className={`h-[3px] w-full rounded-full ${bizTheme.stripeClass}`} />
       </div>
 
       {/* Tab Navigation — staff only see Overview, Branches & Departments */}
@@ -1633,7 +1648,15 @@ export function BusinessDetailPage({
               ? [
                   { id: 'accounts' as BusinessTabId, label: `Bank & MoMo (${moneyAccounts.length})` },
                   { id: 'loans' as BusinessTabId, label: `Loans (${loans.length})` },
-                  { id: 'production' as BusinessTabId, label: biz.industry === 'laundry' ? 'Operating cost' : 'Production cost' },
+                  {
+                    id: 'production' as BusinessTabId,
+                    label:
+                      biz.industry === 'laundry' ||
+                      biz.industry === 'cold_store' ||
+                      biz.industry === 'construction_warehouse'
+                        ? 'Operating cost'
+                        : 'Production cost',
+                  },
                   { id: 'settings' as BusinessTabId, label: 'Settings' },
                   { id: 'sms' as BusinessTabId, label: 'SMS & WhatsApp' },
                   { id: 'payment' as BusinessTabId, label: 'Payment settings' },
@@ -1648,7 +1671,7 @@ export function BusinessDetailPage({
             onClick={() => selectTab(t.id)}
             className={`whitespace-nowrap shrink-0 rounded-md px-3.5 py-2 text-xs sm:text-sm transition-colors cursor-pointer ${
               tab === t.id
-                ? 'bg-card text-foreground font-semibold border-b-2 border-primary shadow-xs'
+                ? `bg-card text-foreground font-semibold border-b-2 ${bizTheme.tabActiveBorder} shadow-xs`
                 : 'text-muted-foreground hover:text-foreground hover:bg-card/50 border-b-2 border-transparent font-medium'
             }`}
           >
@@ -1657,24 +1680,90 @@ export function BusinessDetailPage({
         ))}
       </div>
 
-      {/* TAB 1: OVERVIEW */}
+      {/* TAB 1: OVERVIEW — Distinct Dashboard & Palette Per Business Industry */}
       {tab === 'overview' && (
         <div className="space-y-6">
           {isCeo ? (
+            biz.industry === 'laundry' ? (
+              <LaundryDashboard
+                biz={biz}
+                invoices={invoices}
+                payments={payments}
+                expenses={expenses}
+                invoicedThisMonth={invoicedThisMonth}
+                receiptsThisMonth={receiptsThisMonth}
+                expensesThisMonth={expensesThisMonth}
+                owed={owed}
+                debtors={debtors}
+                navigate={navigate}
+              />
+            ) : biz.industry === 'cold_store' ? (
+              <ColdStoreDashboard
+                biz={biz}
+                invoices={invoices}
+                payments={payments}
+                expenses={expenses}
+                invoicedThisMonth={invoicedThisMonth}
+                receiptsThisMonth={receiptsThisMonth}
+                expensesThisMonth={expensesThisMonth}
+                owed={owed}
+                debtors={debtors}
+                navigate={navigate}
+              />
+            ) : biz.industry === 'construction_warehouse' ? (
+              <WarehouseDashboard
+                biz={biz}
+                invoices={invoices}
+                payments={payments}
+                expenses={expenses}
+                invoicedThisMonth={invoicedThisMonth}
+                receiptsThisMonth={receiptsThisMonth}
+                expensesThisMonth={expensesThisMonth}
+                owed={owed}
+                debtors={debtors}
+                navigate={navigate}
+              />
+            ) : biz.industry === 'mobile_money_services' ? (
+              <MomoDashboard
+                biz={biz}
+                invoices={invoices}
+                payments={payments}
+                expenses={expenses}
+                invoicedThisMonth={invoicedThisMonth}
+                receiptsThisMonth={receiptsThisMonth}
+                expensesThisMonth={expensesThisMonth}
+                owed={owed}
+                debtors={debtors}
+                navigate={navigate}
+              />
+            ) : biz.industry !== 'printing_press' ? (
+              <GeneralBusinessDashboard
+                biz={biz}
+                invoices={invoices}
+                payments={payments}
+                expenses={expenses}
+                invoicedThisMonth={invoicedThisMonth}
+                receiptsThisMonth={receiptsThisMonth}
+                expensesThisMonth={expensesThisMonth}
+                owed={owed}
+                debtors={debtors}
+                navigate={navigate}
+              />
+            ) : (
             <>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 {[
                   {
                     label: 'Outstanding',
                     value: formatMoney(owed, biz.currency),
-                    sub: biz.industry === 'laundry' ? `${debtors.length} unpaid order tickets` : `${debtors.length} unpaid invoices`,
+                    sub: `${debtors.length} unpaid invoices`,
                     icon: HandCoins,
                     danger: owed > 0,
                   },
                   {
-                    label: biz.industry === 'laundry' ? 'Billed this month' : 'Invoiced this month',
+                    label: 'Invoiced this month',
                     value: formatMoney(invoicedThisMonth, biz.currency),
-                    sub: biz.industry === 'laundry' ? 'all issued order tickets' : 'all sent invoices',
+                    sub: 'all sent invoices',
                     icon: FileSpreadsheet,
                     danger: false,
                   },
@@ -1827,6 +1916,7 @@ export function BusinessDetailPage({
                 </div>
               </div>
             </>
+            )
           ) : (
             /* Staff View: ONLY Debtors Balance, Branches & Departments */
             <div className="grid gap-4 sm:grid-cols-3">

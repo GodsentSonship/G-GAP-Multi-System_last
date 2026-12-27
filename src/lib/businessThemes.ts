@@ -1,0 +1,258 @@
+import type { IndustryKey } from '../types/ggap';
+
+export interface BusinessThemeTokens {
+  id: string;
+  label: string;
+  /** Top accent bar & card stripe class */
+  stripeClass: string;
+  /** Solid button / icon tile class */
+  accentBg: string;
+  accentText: string;
+  /** Text accent for section kickers & highlights */
+  kickerClass: string;
+  /** Soft tinted surface for subtle secondary sections */
+  softSurface: string;
+  /** Active tab bottom border class */
+  tabActiveBorder: string;
+  /** Light hex dot/bar reference for inline SVG fills */
+  chartPrimary: string;
+  chartSecondary: string;
+  /** Header hero styling for distinct page feel */
+  heroLabel: string;
+  /** Distinct card border tint */
+  cardHighlightBorder: string;
+}
+
+export const BUSINESS_THEME_BY_INDUSTRY: Record<IndustryKey, BusinessThemeTokens> = {
+  printing_press: {
+    id: 'printing_press',
+    label: 'Forest Green Studio',
+    stripeClass: 'bg-primary',
+    accentBg: 'bg-primary text-primary-foreground',
+    accentText: 'text-primary',
+    kickerClass: 'text-primary',
+    softSurface: 'bg-primary/5 border-primary/20',
+    tabActiveBorder: 'border-primary',
+    chartPrimary: '#166534',
+    chartSecondary: '#65a30d',
+    heroLabel: 'Print Studio',
+    cardHighlightBorder: 'border-primary/25',
+  },
+  laundry: {
+    id: 'laundry',
+    label: 'Fresh Teal Care',
+    stripeClass: 'bg-teal-600 dark:bg-teal-500',
+    accentBg: 'bg-teal-600 text-white hover:bg-teal-700',
+    accentText: 'text-teal-700 dark:text-teal-300',
+    kickerClass: 'text-teal-700 dark:text-teal-400',
+    softSurface: 'bg-teal-50/70 dark:bg-teal-950/30 border-teal-200 dark:border-teal-800/60',
+    tabActiveBorder: 'border-teal-600 dark:border-teal-400',
+    chartPrimary: '#0d9488',
+    chartSecondary: '#0891b2',
+    heroLabel: 'Garment Care Counter',
+    cardHighlightBorder: 'border-teal-200 dark:border-teal-800/60',
+  },
+  cold_store: {
+    id: 'cold_store',
+    label: 'Arctic Navy & Ice',
+    stripeClass: 'bg-sky-700 dark:bg-sky-500',
+    accentBg: 'bg-sky-700 text-white hover:bg-sky-800',
+    accentText: 'text-sky-700 dark:text-sky-300',
+    kickerClass: 'text-sky-700 dark:text-sky-400',
+    softSurface: 'bg-sky-50/70 dark:bg-sky-950/30 border-sky-200 dark:border-sky-800/60',
+    tabActiveBorder: 'border-sky-700 dark:border-sky-400',
+    chartPrimary: '#0369a1',
+    chartSecondary: '#0284c7',
+    heroLabel: 'Cold-Chain Control Console',
+    cardHighlightBorder: 'border-sky-200 dark:border-sky-800/60',
+  },
+  construction_warehouse: {
+    id: 'construction_warehouse',
+    label: 'Industrial Amber & Steel',
+    stripeClass: 'bg-amber-600 dark:bg-amber-500',
+    accentBg: 'bg-amber-600 text-white hover:bg-amber-700',
+    accentText: 'text-amber-700 dark:text-amber-400',
+    kickerClass: 'text-amber-700 dark:text-amber-400',
+    softSurface: 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/60',
+    tabActiveBorder: 'border-amber-600 dark:border-amber-400',
+    chartPrimary: '#b45309',
+    chartSecondary: '#57534e',
+    heroLabel: 'Yard & Logistics Command',
+    cardHighlightBorder: 'border-amber-200 dark:border-amber-800/60',
+  },
+  mobile_money_services: {
+    id: 'mobile_money_services',
+    label: 'Royal Indigo & Violet',
+    stripeClass: 'bg-indigo-700 dark:bg-indigo-500',
+    accentBg: 'bg-indigo-700 text-white hover:bg-indigo-800',
+    accentText: 'text-indigo-700 dark:text-indigo-300',
+    kickerClass: 'text-indigo-700 dark:text-indigo-400',
+    softSurface: 'bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800/60',
+    tabActiveBorder: 'border-indigo-700 dark:border-indigo-400',
+    chartPrimary: '#4338ca',
+    chartSecondary: '#7c3aed',
+    heroLabel: 'Digital Float Desk',
+    cardHighlightBorder: 'border-indigo-200 dark:border-indigo-800/60',
+  },
+  car_wash_base: {
+    id: 'car_wash_base',
+    label: 'Ocean Slate',
+    stripeClass: 'bg-cyan-700 dark:bg-cyan-500',
+    accentBg: 'bg-cyan-700 text-white hover:bg-cyan-800',
+    accentText: 'text-cyan-700 dark:text-cyan-300',
+    kickerClass: 'text-cyan-700 dark:text-cyan-400',
+    softSurface: 'bg-cyan-50/70 dark:bg-cyan-950/25 border-cyan-200 dark:border-cyan-800/60',
+    tabActiveBorder: 'border-cyan-700 dark:border-cyan-400',
+    chartPrimary: '#0e7490',
+    chartSecondary: '#334155',
+    heroLabel: 'Bay Operations',
+    cardHighlightBorder: 'border-cyan-200 dark:border-cyan-800/60',
+  },
+  barbering_shop: {
+    id: 'barbering_shop',
+    label: 'Charcoal & Bronze',
+    stripeClass: 'bg-stone-800 dark:bg-stone-500',
+    accentBg: 'bg-stone-800 text-white hover:bg-stone-900',
+    accentText: 'text-stone-700 dark:text-stone-300',
+    kickerClass: 'text-stone-700 dark:text-stone-400',
+    softSurface: 'bg-stone-100/70 dark:bg-stone-900/40 border-stone-200 dark:border-stone-700',
+    tabActiveBorder: 'border-stone-800 dark:border-stone-400',
+    chartPrimary: '#292524',
+    chartSecondary: '#a16207',
+    heroLabel: 'Studio Chair Desk',
+    cardHighlightBorder: 'border-stone-300 dark:border-stone-700',
+  },
+  mini_pub_game_centre: {
+    id: 'mini_pub_game_centre',
+    label: 'Burgundy Lounge',
+    stripeClass: 'bg-rose-700 dark:bg-rose-500',
+    accentBg: 'bg-rose-700 text-white hover:bg-rose-800',
+    accentText: 'text-rose-700 dark:text-rose-300',
+    kickerClass: 'text-rose-700 dark:text-rose-400',
+    softSurface: 'bg-rose-50/70 dark:bg-rose-950/25 border-rose-200 dark:border-rose-800/60',
+    tabActiveBorder: 'border-rose-700 dark:border-rose-400',
+    chartPrimary: '#be123c',
+    chartSecondary: '#475569',
+    heroLabel: 'Lounge & Bar Overview',
+    cardHighlightBorder: 'border-rose-200 dark:border-rose-800/60',
+  },
+  farming: {
+    id: 'farming',
+    label: 'Harvest Olive',
+    stripeClass: 'bg-lime-700 dark:bg-lime-500',
+    accentBg: 'bg-lime-700 text-white hover:bg-lime-800',
+    accentText: 'text-lime-700 dark:text-lime-300',
+    kickerClass: 'text-lime-700 dark:text-lime-400',
+    softSurface: 'bg-lime-50/70 dark:bg-lime-950/25 border-lime-200 dark:border-lime-800/60',
+    tabActiveBorder: 'border-lime-700 dark:border-lime-400',
+    chartPrimary: '#4d7c0f',
+    chartSecondary: '#854d0e',
+    heroLabel: 'Farm & Produce Brief',
+    cardHighlightBorder: 'border-lime-200 dark:border-lime-800/60',
+  },
+  retail: {
+    id: 'retail',
+    label: 'Cobalt Retail',
+    stripeClass: 'bg-blue-700 dark:bg-blue-500',
+    accentBg: 'bg-blue-700 text-white hover:bg-blue-800',
+    accentText: 'text-blue-700 dark:text-blue-300',
+    kickerClass: 'text-blue-700 dark:text-blue-400',
+    softSurface: 'bg-blue-50/70 dark:bg-blue-950/25 border-blue-200 dark:border-blue-800/60',
+    tabActiveBorder: 'border-blue-700 dark:border-blue-400',
+    chartPrimary: '#1d4ed8',
+    chartSecondary: '#475569',
+    heroLabel: 'Retail Counter Brief',
+    cardHighlightBorder: 'border-blue-200 dark:border-blue-800/60',
+  },
+  real_estate: {
+    id: 'real_estate',
+    label: 'Navy Estate',
+    stripeClass: 'bg-slate-800 dark:bg-slate-400',
+    accentBg: 'bg-slate-800 text-white hover:bg-slate-900',
+    accentText: 'text-slate-800 dark:text-slate-200',
+    kickerClass: 'text-slate-700 dark:text-slate-400',
+    softSurface: 'bg-slate-100/70 dark:bg-slate-900/40 border-slate-200 dark:border-slate-700',
+    tabActiveBorder: 'border-slate-800 dark:border-slate-300',
+    chartPrimary: '#1e293b',
+    chartSecondary: '#64748b',
+    heroLabel: 'Property Portfolio',
+    cardHighlightBorder: 'border-slate-300 dark:border-slate-700',
+  },
+  restaurant: {
+    id: 'restaurant',
+    label: 'Spice Crimson',
+    stripeClass: 'bg-orange-700 dark:bg-orange-500',
+    accentBg: 'bg-orange-700 text-white hover:bg-orange-800',
+    accentText: 'text-orange-700 dark:text-orange-300',
+    kickerClass: 'text-orange-700 dark:text-orange-400',
+    softSurface: 'bg-orange-50/70 dark:bg-orange-950/25 border-orange-200 dark:border-orange-800/60',
+    tabActiveBorder: 'border-orange-700 dark:border-orange-400',
+    chartPrimary: '#c2410c',
+    chartSecondary: '#475569',
+    heroLabel: 'Kitchen & Dining Brief',
+    cardHighlightBorder: 'border-orange-200 dark:border-orange-800/60',
+  },
+  construction: {
+    id: 'construction',
+    label: 'Steel & Ochre',
+    stripeClass: 'bg-yellow-700 dark:bg-yellow-500',
+    accentBg: 'bg-yellow-700 text-white hover:bg-yellow-800',
+    accentText: 'text-yellow-700 dark:text-yellow-300',
+    kickerClass: 'text-yellow-700 dark:text-yellow-400',
+    softSurface: 'bg-yellow-50/70 dark:bg-yellow-950/25 border-yellow-200 dark:border-yellow-800/60',
+    tabActiveBorder: 'border-yellow-700 dark:border-yellow-400',
+    chartPrimary: '#a16207',
+    chartSecondary: '#44403c',
+    heroLabel: 'Project Sites Brief',
+    cardHighlightBorder: 'border-yellow-200 dark:border-yellow-800/60',
+  },
+  transport: {
+    id: 'transport',
+    label: 'Transit Blue-Grey',
+    stripeClass: 'bg-slate-700 dark:bg-sky-500',
+    accentBg: 'bg-slate-700 text-white hover:bg-slate-800',
+    accentText: 'text-slate-700 dark:text-slate-300',
+    kickerClass: 'text-slate-700 dark:text-slate-400',
+    softSurface: 'bg-slate-100/70 dark:bg-slate-900/40 border-slate-200 dark:border-slate-700',
+    tabActiveBorder: 'border-slate-700 dark:border-slate-400',
+    chartPrimary: '#334155',
+    chartSecondary: '#0284c7',
+    heroLabel: 'Fleet & Dispatch Brief',
+    cardHighlightBorder: 'border-slate-300 dark:border-slate-700',
+  },
+  professional_services: {
+    id: 'professional_services',
+    label: 'Executive Slate',
+    stripeClass: 'bg-slate-800 dark:bg-slate-400',
+    accentBg: 'bg-slate-800 text-white hover:bg-slate-900',
+    accentText: 'text-slate-800 dark:text-slate-200',
+    kickerClass: 'text-slate-700 dark:text-slate-400',
+    softSurface: 'bg-slate-100/70 dark:bg-slate-900/40 border-slate-200 dark:border-slate-700',
+    tabActiveBorder: 'border-slate-800 dark:border-slate-300',
+    chartPrimary: '#1e293b',
+    chartSecondary: '#475569',
+    heroLabel: 'Advisory Practice Brief',
+    cardHighlightBorder: 'border-slate-300 dark:border-slate-700',
+  },
+  other: {
+    id: 'other',
+    label: 'Slate Brief',
+    stripeClass: 'bg-slate-700 dark:bg-slate-500',
+    accentBg: 'bg-slate-700 text-white hover:bg-slate-800',
+    accentText: 'text-slate-700 dark:text-slate-300',
+    kickerClass: 'text-slate-700 dark:text-slate-400',
+    softSurface: 'bg-slate-100/70 dark:bg-slate-900/40 border-slate-200 dark:border-slate-700',
+    tabActiveBorder: 'border-slate-700 dark:border-slate-400',
+    chartPrimary: '#334155',
+    chartSecondary: '#64748b',
+    heroLabel: 'Business Overview',
+    cardHighlightBorder: 'border-slate-300 dark:border-slate-700',
+  },
+};
+
+export function getBusinessTheme(industry?: IndustryKey | string | null): BusinessThemeTokens {
+  if (!industry) return BUSINESS_THEME_BY_INDUSTRY.other;
+  return (
+    BUSINESS_THEME_BY_INDUSTRY[industry as IndustryKey] || BUSINESS_THEME_BY_INDUSTRY.other
+  );
+}
