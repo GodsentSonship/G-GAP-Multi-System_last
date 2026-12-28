@@ -5421,7 +5421,11 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
               <span>{formatMoney(subtotal, currency)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Discount</span>
+              <span className="text-muted-foreground">
+                {qt.discountType === 'percent' && Number(qt.discountValue || 0) > 0
+                  ? `Discount (${qt.discountValue}%)`
+                  : 'Discount'}
+              </span>
               <span>- {formatMoney(discountTotal, currency)}</span>
             </div>
             {qt.leviesApplied && (
@@ -5926,6 +5930,14 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
       ),
     [activeBusiness?.taxSettings?.customTaxes]
   );
+  const [discountType, setDiscountType] = useState<'flat' | 'percent'>('flat');
+  const [discountInput, setDiscountInput] = useState<string>('0');
+  const [applyTaxes, setApplyTaxes] = useState<boolean>(() => {
+    const ts = activeBusiness?.taxSettings;
+    const hasStatutory = Boolean(ts?.leviesEnabled || ts?.vatEnabled);
+    const hasDefaultCustom = (ts?.customTaxes || []).some((t) => t.active && t.applyByDefault !== false);
+    return hasStatutory || hasDefaultCustom;
+  });
   const [selectedCustomTaxIds, setSelectedCustomTaxIds] = useState<string[]>(() =>
     (activeBusiness?.taxSettings?.customTaxes || [])
       .filter((t) => t.active && t.applyByDefault !== false)
@@ -5937,13 +5949,14 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     if (isEditing || hydratedId) return;
     if (customTaxesBizSynced !== bizId) {
       setCustomTaxesBizSynced(bizId);
-      setSelectedCustomTaxIds(
-        (activeBusiness?.taxSettings?.customTaxes || [])
-          .filter((t) => t.active && t.applyByDefault !== false)
-          .map((t) => t.id)
-      );
+      const ts = activeBusiness?.taxSettings;
+      const defaultCustomIds = (ts?.customTaxes || [])
+        .filter((t) => t.active && t.applyByDefault !== false)
+        .map((t) => t.id);
+      setSelectedCustomTaxIds(defaultCustomIds);
+      setApplyTaxes(Boolean(ts?.leviesEnabled || ts?.vatEnabled || defaultCustomIds.length > 0));
     }
-  }, [bizId, customTaxesBizSynced, isEditing, hydratedId, activeBusiness?.taxSettings?.customTaxes]);
+  }, [bizId, customTaxesBizSynced, isEditing, hydratedId, activeBusiness?.taxSettings]);
 
   useEffect(() => {
     if (moneyAccounts.length === 0) return;
@@ -6029,7 +6042,26 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     setDeliveryDate(existingDoc.deliveryDate || '');
     setArtworkStatus(existingDoc.artworkStatus || 'Not specified');
     setNotes(existingDoc.notes || '');
-    setSelectedCustomTaxIds((existingDoc.customTaxes || []).map((t) => t.id));
+    const legacyLineDiscSum = (existingDoc.lines || []).reduce((s, l) => s + Math.max(0, Number(l.discount || 0)), 0);
+    if (existingDoc.discountType === 'percent' || existingDoc.discountType === 'flat') {
+      setDiscountType(existingDoc.discountType);
+      setDiscountInput(String(Math.max(0, Number(existingDoc.discountValue ?? 0))));
+    } else if (Number(existingDoc.discountTotal || 0) > 0) {
+      setDiscountType('flat');
+      setDiscountInput(String(Math.round(Number(existingDoc.discountTotal) * 100) / 100));
+    } else if (legacyLineDiscSum > 0) {
+      setDiscountType('flat');
+      setDiscountInput(String(Math.round(legacyLineDiscSum * 100) / 100));
+    } else {
+      setDiscountType('flat');
+      setDiscountInput('0');
+    }
+    const docCustomIds = (existingDoc.customTaxes || []).map((t) => t.id);
+    setSelectedCustomTaxIds(docCustomIds);
+    const hasDocTaxes = Boolean(
+      existingDoc.leviesApplied || existingDoc.vatApplied || docCustomIds.length > 0
+    );
+    setApplyTaxes(existingDoc.applyTaxes !== undefined ? Boolean(existingDoc.applyTaxes) : hasDocTaxes);
     if (!isInvoice) {
       const st = (existingDoc as Quotation).status;
       if (st === 'draft' || st === 'sent' || st === 'accepted' || st === 'declined') {
@@ -6064,8 +6096,8 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
               quantity: Math.max(1, Number(l.quantity || 1)),
               quantityInput: String(Math.max(1, Number(l.quantity || 1))),
               unitPrice: Math.max(0, Number(l.unitPrice || 0)),
-              discount: Math.max(0, Number(l.discount || 0)),
-              taxRate: Math.max(0, Number(l.taxRate || 0)),
+              discount: 0,
+              taxRate: 0,
               material: l.material || 'flexy',
               lfMaterial: inferredSub ? subCategoryToMaterial(inferredSub) : l.material === 'sav' ? 'sav' : 'banner',
               dimUnit: 'ft',
@@ -6283,7 +6315,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
       dimUnit: isLF ? itm.dimensionUnit || 'ft' : undefined,
       widthFt: isLF && itm.length ? itm.length : lines[idx]?.widthFt,
       heightFt: isLF && itm.breadth ? itm.breadth : lines[idx]?.heightFt,
-      taxRate: itm.taxRate || 0,
+      taxRate: 0,
       calcOpen: isLF ? lines[idx]?.calcOpen : false,
     });
   }
@@ -6321,27 +6353,23 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     const subtotal = Math.round(
       lines.reduce((s, l) => s + Math.max(0, Number(l.quantity ?? 0)) * Math.max(0, Number(l.unitPrice || 0)), 0) * 100
     ) / 100;
-    const discountTotal = Math.round(
-      lines.reduce((s, l) => {
-        const gross = Math.max(0, Number(l.quantity ?? 0)) * Math.max(0, Number(l.unitPrice || 0));
-        return s + Math.min(gross, Math.max(0, Number(l.discount || 0)));
-      }, 0) * 100
-    ) / 100;
-    const lineTaxTotal = Math.round(
-      lines.reduce((s, l) => {
-        const gross = Math.max(0, Number(l.quantity ?? 0)) * Math.max(0, Number(l.unitPrice || 0));
-        const disc = Math.min(gross, Math.max(0, Number(l.discount || 0)));
-        const net = Math.max(0, gross - disc);
-        return s + net * (Math.max(0, Number(l.taxRate || 0)) / 100);
-      }, 0) * 100
-    ) / 100;
-    const gra = computeGraLevies(Math.max(0, subtotal - discountTotal), activeBusiness?.taxSettings, {
+    const rawDiscNum = Math.max(0, Number(discountInput || 0));
+    const safeDiscNum = Number.isFinite(rawDiscNum) ? rawDiscNum : 0;
+    const discountValue = discountType === 'percent' ? Math.min(100, safeDiscNum) : safeDiscNum;
+    const discountTotal =
+      discountType === 'percent'
+        ? Math.round(subtotal * (discountValue / 100) * 100) / 100
+        : Math.min(subtotal, Math.round(discountValue * 100) / 100);
+    const taxableBase = Math.max(0, Math.round((subtotal - discountTotal) * 100) / 100);
+    const gra = computeGraLevies(taxableBase, activeBusiness?.taxSettings, {
       selectedCustomTaxIds,
+      applyTaxes,
     });
-    const taxTotal = Math.round((lineTaxTotal + gra.totalGraTax) * 100) / 100;
-    const grandTotal = Math.round(Math.max(0, subtotal - discountTotal + taxTotal) * 100) / 100;
-    return { subtotal, discountTotal, lineTaxTotal, gra, taxTotal, grandTotal };
-  }, [lines, activeBusiness?.taxSettings, selectedCustomTaxIds]);
+    const lineTaxTotal = 0;
+    const taxTotal = applyTaxes ? Math.round(gra.totalGraTax * 100) / 100 : 0;
+    const grandTotal = Math.round(Math.max(0, taxableBase + taxTotal) * 100) / 100;
+    return { subtotal, discountValue, discountTotal, lineTaxTotal, gra, taxTotal, grandTotal };
+  }, [lines, discountType, discountInput, activeBusiness?.taxSettings, selectedCustomTaxIds, applyTaxes]);
 
   const selectedCustomer =
     customerId === 'walk-in' || customerId === 'new-inline'
@@ -6616,8 +6644,8 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           description: l.description.trim() || subject.trim(),
           quantity: isInvoice ? Math.max(0, Number(l.quantity ?? 0)) : Math.max(1, Number(l.quantity || 1)),
           unitPrice: Math.max(0, Number(l.unitPrice || 0)),
-          discount: Math.max(0, Number(l.discount || 0)),
-          taxRate: Math.max(0, Number(l.taxRate || 0)),
+          discount: 0,
+          taxRate: 0,
           material: hasDims ? (subCategoryToMaterial(subCategory) === 'sav' ? 'sav' : 'flexy') : undefined,
           widthFt: hasDims ? (dimUnit === 'inches' ? Math.round(((l.widthFt || 0) / 12) * 100) / 100 : l.widthFt) : undefined,
           heightFt: hasDims ? (dimUnit === 'inches' ? Math.round(((l.heightFt || 0) / 12) * 100) / 100 : l.heightFt) : undefined,
@@ -6672,7 +6700,10 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
             ...(targetStatus === 'draft' || targetStatus === 'sent' ? { status: targetStatus } : {}),
             notes,
             overrideDebtLimit,
-            selectedCustomTaxIds,
+            discountType,
+            discountValue: totals.discountValue,
+            applyTaxes,
+            selectedCustomTaxIds: applyTaxes ? selectedCustomTaxIds : [],
             lines: cleanLines,
           });
           await refreshWorkspace();
@@ -6694,7 +6725,10 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
             expiryDate: endDate,
             status: targetStatus === 'draft' || targetStatus === 'sent' ? targetStatus : quoteStatusEdit,
             notes,
-            selectedCustomTaxIds,
+            discountType,
+            discountValue: totals.discountValue,
+            applyTaxes,
+            selectedCustomTaxIds: applyTaxes ? selectedCustomTaxIds : [],
             lines: cleanLines,
           });
           await refreshWorkspace();
@@ -6721,7 +6755,10 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           notes,
           overrideDebtLimit,
           applyCustomerCredit: true,
-          selectedCustomTaxIds,
+          discountType,
+          discountValue: totals.discountValue,
+          applyTaxes,
+          selectedCustomTaxIds: applyTaxes ? selectedCustomTaxIds : [],
           lines: cleanLines,
           ...(resolvedStatus !== 'draft' && recordDeposit && depositNow > 0
             ? {
@@ -6781,7 +6818,10 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           expiryDate: endDate,
           status: resolvedStatus,
           notes,
-          selectedCustomTaxIds,
+          discountType,
+          discountValue: totals.discountValue,
+          applyTaxes,
+          selectedCustomTaxIds: applyTaxes ? selectedCustomTaxIds : [],
           lines: cleanLines,
         });
         await refreshWorkspace();
@@ -7180,8 +7220,6 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                     <th className="px-3 py-3 text-left min-w-[320px]">Item details</th>
                     <th className="px-3 py-3 text-left w-28">{vocab.qtyCol}</th>
                     <th className="px-3 py-3 text-left w-32">{vocab.priceCol}</th>
-                    <th className="px-3 py-3 text-left w-24">Discount</th>
-                    <th className="px-3 py-3 text-left w-20">Tax %</th>
                     <th className="px-3 py-3 text-right w-32">Amount</th>
                     <th className="px-2 py-3 w-10" />
                   </tr>
@@ -7482,26 +7520,6 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                           min={0}
                           value={line.unitPrice}
                           onChange={(e) => updateLine(idx, { unitPrice: Number(e.target.value || 0) })}
-                          className="h-9 w-full rounded-md border border-input bg-background px-2 text-right text-sm tabular-nums"
-                        />
-                      </td>
-                      <td className="p-3 border-r border-border/60">
-                        <input
-                          type="number"
-                          step="0.01"
-                          min={0}
-                          value={line.discount ?? 0}
-                          onChange={(e) => updateLine(idx, { discount: Number(e.target.value || 0) })}
-                          className="h-9 w-full rounded-md border border-input bg-background px-2 text-right text-sm tabular-nums"
-                        />
-                      </td>
-                      <td className="p-3 border-r border-border/60">
-                        <input
-                          type="number"
-                          step="0.1"
-                          min={0}
-                          value={line.taxRate ?? 0}
-                          onChange={(e) => updateLine(idx, { taxRate: Number(e.target.value || 0) })}
                           className="h-9 w-full rounded-md border border-input bg-background px-2 text-right text-sm tabular-nums"
                         />
                       </td>
@@ -7810,28 +7828,6 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                         className="h-10 w-full rounded-md border border-input bg-background px-2.5 text-sm tabular-nums"
                       />
                     </label>
-                    <label className="text-xs space-y-1">
-                      <span className="text-muted-foreground">DISCOUNT</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        value={line.discount ?? 0}
-                        onChange={(e) => updateLine(idx, { discount: Number(e.target.value || 0) })}
-                        className="h-10 w-full rounded-md border border-input bg-background px-2.5 text-sm tabular-nums"
-                      />
-                    </label>
-                    <label className="text-xs space-y-1">
-                      <span className="text-muted-foreground">TAX %</span>
-                      <input
-                        type="number"
-                        step="0.1"
-                        min={0}
-                        value={line.taxRate ?? 0}
-                        onChange={(e) => updateLine(idx, { taxRate: Number(e.target.value || 0) })}
-                        className="h-10 w-full rounded-md border border-input bg-background px-2.5 text-sm tabular-nums"
-                      />
-                    </label>
                   </div>
                   <div className="flex justify-between items-center pt-1 border-t border-border/60 text-sm">
                     <span className="text-muted-foreground">Line Amount</span>
@@ -7855,6 +7851,96 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           {/* Notes / Options & Totals */}
           <div className="grid gap-6 lg:grid-cols-12 border-t border-border/60 pt-5">
             <div className="lg:col-span-7 space-y-4">
+              <div className="rounded-lg border border-border bg-secondary/20 p-4 space-y-3">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-foreground">Discount</span>
+                    {totals.discountTotal > 0 && (
+                      <span className="text-xs font-medium text-destructive tabular-nums">
+                        - {formatMoney(totals.discountTotal, currency)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Discount type"
+                      value={discountType}
+                      onChange={(e) => {
+                        const nextType = e.target.value === 'percent' ? 'percent' : 'flat';
+                        setDiscountType(nextType);
+                        if (nextType === 'percent' && Number(discountInput || 0) > 100) {
+                          setDiscountInput('100');
+                        }
+                      }}
+                      className="h-9 rounded-md border border-input bg-background px-2.5 text-sm"
+                    >
+                      <option value="flat">Flat rate ({currency})</option>
+                      <option value="percent">Percentage (%)</option>
+                    </select>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      aria-label={discountType === 'percent' ? 'Discount percentage' : 'Discount amount'}
+                      placeholder={discountType === 'percent' ? '0' : '0.00'}
+                      value={discountInput}
+                      onFocus={() => {
+                        if (discountInput === '0' || discountInput === '0.00') {
+                          setDiscountInput('');
+                        }
+                      }}
+                      onChange={(e) => {
+                        const cleaned = e.target.value.replace(/[^\d.]/g, '');
+                        const parts = cleaned.split('.');
+                        const normalized =
+                          parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
+                        if (discountType === 'percent' && normalized !== '' && Number(normalized) > 100) {
+                          setDiscountInput('100');
+                        } else {
+                          setDiscountInput(normalized);
+                        }
+                      }}
+                      onBlur={() => {
+                        const trimmed = discountInput.trim();
+                        if (!trimmed || !Number.isFinite(Number(trimmed))) {
+                          setDiscountInput('0');
+                        } else {
+                          const clamped =
+                            discountType === 'percent'
+                              ? Math.min(100, Math.max(0, Number(trimmed)))
+                              : Math.max(0, Number(trimmed));
+                          setDiscountInput(String(clamped));
+                        }
+                      }}
+                      className="h-9 w-36 rounded-md border border-input bg-background px-2.5 text-sm text-right tabular-nums"
+                    />
+                    <span className="text-xs text-muted-foreground">
+                      {discountType === 'percent' ? '%' : currency}
+                    </span>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 pt-2.5 border-t border-border/60 text-sm font-medium cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={applyTaxes}
+                    onChange={(e) => {
+                      const nextChecked = e.target.checked;
+                      setApplyTaxes(nextChecked);
+                      if (nextChecked && selectedCustomTaxIds.length === 0 && activeCustomTaxRules.length > 0) {
+                        const defaults = activeCustomTaxRules
+                          .filter((t) => t.applyByDefault !== false)
+                          .map((t) => t.id);
+                        setSelectedCustomTaxIds(
+                          defaults.length > 0 ? defaults : activeCustomTaxRules.map((t) => t.id)
+                        );
+                      }
+                    }}
+                    className="size-4 accent-primary"
+                  />
+                  <span>Apply taxes</span>
+                </label>
+              </div>
+
               <div className="space-y-1.5">
                 <label className="block text-sm font-medium">Notes / Payment instructions</label>
                 <textarea
@@ -7994,89 +8080,79 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
             </div>
 
             <div className="lg:col-span-5 space-y-4">
-              {activeCustomTaxRules.length > 0 && (
-                <div className="rounded-lg border border-border bg-secondary/20 px-3 py-2.5 space-y-2">
-                  <div className="text-xs font-medium text-foreground">Applicable Taxes</div>
-                  <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                    {activeCustomTaxRules.map((rule) => {
-                      const checked = selectedCustomTaxIds.includes(rule.id);
-                      return (
-                        <label
-                          key={rule.id}
-                          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              const nextChecked = e.target.checked;
-                              setSelectedCustomTaxIds((prev) =>
-                                nextChecked
-                                  ? Array.from(new Set([...prev, rule.id]))
-                                  : prev.filter((id) => id !== rule.id)
-                              );
-                            }}
-                            className="size-3.5 accent-primary"
-                          />
-                          <span className={checked ? 'text-foreground font-medium' : ''}>
-                            {rule.name} ({rule.rate}%)
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
               <div className="space-y-2.5 text-sm tabular-nums">
                 <div className="flex items-center justify-between px-2">
                   <span className="font-medium">Sub Total</span>
                   <span className="font-semibold">{formatMoney(totals.subtotal, currency)}</span>
                 </div>
                 <div className="flex items-center justify-between px-2 text-muted-foreground">
-                  <span>Discount</span>
+                  <span>
+                    {discountType === 'percent' && totals.discountValue > 0
+                      ? `Discount (${totals.discountValue}%)`
+                      : 'Discount'}
+                  </span>
                   <span>- {formatMoney(totals.discountTotal, currency)}</span>
                 </div>
-                {totals.gra.leviesApplied && (
-                  <>
-                    <div className="flex items-center justify-between px-2 text-muted-foreground">
-                      <span>NHIL ({totals.gra.nhilRate}%)</span>
-                      <span>{formatMoney(totals.gra.nhilAmount, currency)}</span>
-                    </div>
-                    <div className="flex items-center justify-between px-2 text-muted-foreground">
-                      <span>GETFund ({totals.gra.getfundRate}%)</span>
-                      <span>{formatMoney(totals.gra.getfundAmount, currency)}</span>
-                    </div>
-                    <div className="flex items-center justify-between px-2 text-muted-foreground">
-                      <span>COVID-19 Levy ({totals.gra.covidRate}%)</span>
-                      <span>{formatMoney(totals.gra.covidAmount, currency)}</span>
-                    </div>
-                  </>
-                )}
-                {totals.gra.vatApplied && (
-                  <div className="flex items-center justify-between px-2 text-muted-foreground">
-                    <span>VAT ({totals.gra.vatRate}%)</span>
-                    <span>{formatMoney(totals.gra.vatAmount, currency)}</span>
-                  </div>
-                )}
-                {totals.gra.customTaxes.map((ct) => (
-                  <div key={ct.id} className="flex items-center justify-between px-2 text-muted-foreground">
-                    <span>
-                      {ct.name} ({ct.rate}%)
-                    </span>
-                    <span>{formatMoney(ct.amount, currency)}</span>
-                  </div>
-                ))}
-                {totals.gra.leviesApplied || totals.gra.vatApplied || totals.gra.customTaxes.length > 0 ? (
-                  totals.lineTaxTotal > 0 ? (
-                    <div className="flex items-center justify-between px-2 text-muted-foreground">
-                      <span>Item Tax</span>
-                      <span>{formatMoney(totals.lineTaxTotal, currency)}</span>
-                    </div>
-                  ) : null
-                ) : (
-                  <div className="flex items-center justify-between px-2 text-muted-foreground">
-                    <span>Tax</span>
-                    <span>{formatMoney(totals.taxTotal, currency)}</span>
+                {applyTaxes && (
+                  <div className="space-y-1.5 border-t border-border/60 pt-2">
+                    {totals.gra.leviesApplied && (
+                      <>
+                        <div className="flex items-center justify-between px-2 text-muted-foreground">
+                          <span>NHIL ({totals.gra.nhilRate}%)</span>
+                          <span>{formatMoney(totals.gra.nhilAmount, currency)}</span>
+                        </div>
+                        <div className="flex items-center justify-between px-2 text-muted-foreground">
+                          <span>GETFund ({totals.gra.getfundRate}%)</span>
+                          <span>{formatMoney(totals.gra.getfundAmount, currency)}</span>
+                        </div>
+                        <div className="flex items-center justify-between px-2 text-muted-foreground">
+                          <span>COVID-19 Levy ({totals.gra.covidRate}%)</span>
+                          <span>{formatMoney(totals.gra.covidAmount, currency)}</span>
+                        </div>
+                      </>
+                    )}
+                    {totals.gra.vatApplied && (
+                      <div className="flex items-center justify-between px-2 text-muted-foreground">
+                        <span>VAT ({totals.gra.vatRate}%)</span>
+                        <span>{formatMoney(totals.gra.vatAmount, currency)}</span>
+                      </div>
+                    )}
+                    {activeCustomTaxRules.map((rule) => {
+                      const checked = selectedCustomTaxIds.includes(rule.id);
+                      const applied = totals.gra.customTaxes.find((ct) => ct.id === rule.id);
+                      return (
+                        <div key={rule.id} className="flex items-center justify-between gap-2 px-2 text-muted-foreground">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const nextChecked = e.target.checked;
+                                setSelectedCustomTaxIds((prev) =>
+                                  nextChecked
+                                    ? Array.from(new Set([...prev, rule.id]))
+                                    : prev.filter((id) => id !== rule.id)
+                                );
+                              }}
+                              className="size-3.5 accent-primary"
+                            />
+                            <span className={checked ? 'text-foreground' : 'line-through opacity-70'}>
+                              {rule.name} ({rule.rate}%)
+                            </span>
+                          </label>
+                          <span className={checked ? 'text-foreground' : 'opacity-60'}>
+                            {formatMoney(checked ? (applied?.amount ?? 0) : 0, currency)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {!totals.gra.leviesApplied &&
+                      !totals.gra.vatApplied &&
+                      activeCustomTaxRules.length === 0 && (
+                        <div className="px-2 text-xs text-muted-foreground">
+                          No taxes are configured yet. The CEO can add taxes under Taxes.
+                        </div>
+                      )}
                   </div>
                 )}
                 <div className="flex items-center justify-between rounded-lg border border-primary/25 bg-primary/5 px-4 py-3 text-base font-bold">
@@ -9017,7 +9093,11 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               <span>{formatMoney(inv.subtotal, currency)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Discount</span>
+              <span className="text-muted-foreground">
+                {inv.discountType === 'percent' && Number(inv.discountValue || 0) > 0
+                  ? `Discount (${inv.discountValue}%)`
+                  : 'Discount'}
+              </span>
               <span>- {formatMoney(discountTotal, currency)}</span>
             </div>
             {inv.leviesApplied && (

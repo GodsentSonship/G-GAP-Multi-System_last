@@ -10926,11 +10926,50 @@ async function startServer() {
     return { lines, subtotal, discountTotal, taxAmount, total };
   }
 
+  function computeDocumentDiscount(
+    subtotal: number,
+    body: Record<string, unknown>,
+    lineDiscountSum: number
+  ): { discountType?: 'flat' | 'percent'; discountValue?: number; discountTotal: number } {
+    const rawType = body?.discountType;
+    if (rawType === 'percent' || rawType === 'flat') {
+      const rawVal = Math.max(0, Number(body?.discountValue ?? 0));
+      const safeVal = Number.isFinite(rawVal) ? rawVal : 0;
+      if (rawType === 'percent') {
+        const pct = Math.min(100, safeVal);
+        const discountTotal = Math.round(Math.max(0, subtotal) * (pct / 100) * 100) / 100;
+        return { discountType: 'percent', discountValue: pct, discountTotal };
+      }
+      const flat = Math.min(Math.max(0, subtotal), Math.round(safeVal * 100) / 100);
+      return { discountType: 'flat', discountValue: Math.round(safeVal * 100) / 100, discountTotal: flat };
+    }
+    return { discountTotal: Math.max(0, Math.round(lineDiscountSum * 100) / 100) };
+  }
+
   function computeBusinessGraTax(
     taxableBase: number,
     biz?: Business | null,
-    selectedCustomTaxIds?: string[] | null
+    selectedCustomTaxIds?: string[] | null,
+    applyTaxes?: boolean
   ) {
+    if (applyTaxes === false) {
+      return {
+        leviesApplied: false,
+        vatApplied: false,
+        nhilRate: 0,
+        getfundRate: 0,
+        covidRate: 0,
+        vatRate: 0,
+        nhilAmount: 0,
+        getfundAmount: 0,
+        covidAmount: 0,
+        vatAmount: 0,
+        leviesTotal: 0,
+        customTaxes: [] as Array<{ id: string; name: string; rate: number; amount: number }>,
+        customTaxTotal: 0,
+        totalGraTax: 0,
+      };
+    }
     const base = Math.max(0, Math.round(Number(taxableBase || 0) * 100) / 100);
     const ts = biz?.taxSettings;
     const leviesEnabled = Boolean(ts?.leviesEnabled);
@@ -11033,12 +11072,15 @@ async function startServer() {
       ? db.branches.find((b) => b.id === req.body.branchId && b.businessId === req.body.businessId)
       : undefined;
     const qtBiz = db.businesses.find((b) => b.id === req.body.businessId);
-    const qtNetBase = Math.max(0, Math.round((normalized.subtotal - normalized.discountTotal) * 100) / 100);
+    const qtDisc = computeDocumentDiscount(normalized.subtotal, req.body || {}, normalized.discountTotal);
+    const qtNetBase = Math.max(0, Math.round((normalized.subtotal - qtDisc.discountTotal) * 100) / 100);
+    const qtApplyTaxes = req.body.applyTaxes !== undefined ? Boolean(req.body.applyTaxes) : undefined;
     const qtSelectedCustomTaxIds = Array.isArray(req.body.selectedCustomTaxIds)
       ? (req.body.selectedCustomTaxIds as unknown[]).map((x) => String(x))
       : null;
-    const qtGra = computeBusinessGraTax(qtNetBase, qtBiz, qtSelectedCustomTaxIds);
-    const qtTaxAmount = Math.round((normalized.taxAmount + qtGra.totalGraTax) * 100) / 100;
+    const qtGra = computeBusinessGraTax(qtNetBase, qtBiz, qtSelectedCustomTaxIds, qtApplyTaxes);
+    const qtLineTax = qtApplyTaxes === false ? 0 : normalized.taxAmount;
+    const qtTaxAmount = Math.round((qtLineTax + qtGra.totalGraTax) * 100) / 100;
     const qtTotal = Math.round((qtNetBase + qtTaxAmount) * 100) / 100;
     const status = req.body.status === 'draft' || req.body.status === 'accepted' ? req.body.status : 'sent';
     const qt = {
@@ -11062,7 +11104,9 @@ async function startServer() {
       expiryDate: req.body.expiryDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
       lines: normalized.lines,
       subtotal: normalized.subtotal,
-      discountTotal: normalized.discountTotal,
+      ...(qtDisc.discountType ? { discountType: qtDisc.discountType, discountValue: qtDisc.discountValue } : {}),
+      discountTotal: qtDisc.discountTotal,
+      ...(qtApplyTaxes !== undefined ? { applyTaxes: qtApplyTaxes } : {}),
       taxAmount: qtTaxAmount,
       ...(qtGra.leviesApplied || qtGra.vatApplied
         ? {
@@ -11175,16 +11219,31 @@ async function startServer() {
         );
       }
       const qtBiz = db.businesses.find((bz) => bz.id === qt.businessId);
-      const qtNetBase = Math.max(0, Math.round((normalized.subtotal - normalized.discountTotal) * 100) / 100);
+      const qtDisc = computeDocumentDiscount(normalized.subtotal, b || {}, normalized.discountTotal);
+      const qtNetBase = Math.max(0, Math.round((normalized.subtotal - qtDisc.discountTotal) * 100) / 100);
+      const qtApplyTaxes = b.applyTaxes !== undefined ? Boolean(b.applyTaxes) : undefined;
       const qtSelectedCustomTaxIds = Array.isArray(b.selectedCustomTaxIds)
         ? (b.selectedCustomTaxIds as unknown[]).map((x) => String(x))
         : null;
-      const qtGra = computeBusinessGraTax(qtNetBase, qtBiz, qtSelectedCustomTaxIds);
-      const qtTaxAmount = Math.round((normalized.taxAmount + qtGra.totalGraTax) * 100) / 100;
+      const qtGra = computeBusinessGraTax(qtNetBase, qtBiz, qtSelectedCustomTaxIds, qtApplyTaxes);
+      const qtLineTax = qtApplyTaxes === false ? 0 : normalized.taxAmount;
+      const qtTaxAmount = Math.round((qtLineTax + qtGra.totalGraTax) * 100) / 100;
       const qtTotal = Math.round((qtNetBase + qtTaxAmount) * 100) / 100;
       qt.lines = normalized.lines;
       qt.subtotal = normalized.subtotal;
-      qt.discountTotal = normalized.discountTotal;
+      if (qtDisc.discountType) {
+        qt.discountType = qtDisc.discountType;
+        qt.discountValue = qtDisc.discountValue;
+      } else {
+        delete qt.discountType;
+        delete qt.discountValue;
+      }
+      qt.discountTotal = qtDisc.discountTotal;
+      if (qtApplyTaxes !== undefined) {
+        qt.applyTaxes = qtApplyTaxes;
+      } else {
+        delete qt.applyTaxes;
+      }
       qt.taxAmount = qtTaxAmount;
       qt.total = qtTotal;
       if (qtGra.leviesApplied || qtGra.vatApplied) {
@@ -11663,7 +11722,9 @@ async function startServer() {
       dueDate: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10),
       lines: qt.lines,
       subtotal,
+      ...(qt.discountType ? { discountType: qt.discountType, discountValue: qt.discountValue } : {}),
       discountTotal,
+      ...(qt.applyTaxes !== undefined ? { applyTaxes: Boolean(qt.applyTaxes) } : {}),
       taxAmount,
       ...(qt.leviesApplied !== undefined ? { leviesApplied: Boolean(qt.leviesApplied) } : {}),
       ...(qt.vatApplied !== undefined ? { vatApplied: Boolean(qt.vatApplied) } : {}),
@@ -11804,13 +11865,17 @@ async function startServer() {
     }
     const pricingTier = (req.body.pricingTier === 'designer' ? 'designer' : 'standard') as 'standard' | 'designer';
     const biz = db.businesses.find((b) => b.id === req.body.businessId);
-    const { lines, subtotal, discountTotal } = normalized;
+    const { lines, subtotal } = normalized;
+    const invDisc = computeDocumentDiscount(subtotal, req.body || {}, normalized.discountTotal);
+    const discountTotal = invDisc.discountTotal;
     const netRevenue = Math.max(0, Math.round((subtotal - discountTotal) * 100) / 100);
+    const invApplyTaxes = req.body.applyTaxes !== undefined ? Boolean(req.body.applyTaxes) : undefined;
     const invSelectedCustomTaxIds = Array.isArray(req.body.selectedCustomTaxIds)
       ? (req.body.selectedCustomTaxIds as unknown[]).map((x) => String(x))
       : null;
-    const invGra = computeBusinessGraTax(netRevenue, biz, invSelectedCustomTaxIds);
-    const taxAmount = Math.round((normalized.taxAmount + invGra.totalGraTax) * 100) / 100;
+    const invGra = computeBusinessGraTax(netRevenue, biz, invSelectedCustomTaxIds, invApplyTaxes);
+    const invLineTax = invApplyTaxes === false ? 0 : normalized.taxAmount;
+    const taxAmount = Math.round((invLineTax + invGra.totalGraTax) * 100) / 100;
     const total = Math.round((netRevenue + taxAmount) * 100) / 100;
     const isDraft = req.body.status === 'draft';
     const existingCust =
@@ -11913,7 +11978,9 @@ async function startServer() {
       dueDate: req.body.dueDate || defaultDue,
       lines,
       subtotal,
+      ...(invDisc.discountType ? { discountType: invDisc.discountType, discountValue: invDisc.discountValue } : {}),
       discountTotal,
+      ...(invApplyTaxes !== undefined ? { applyTaxes: invApplyTaxes } : {}),
       taxAmount,
       ...(invGra.leviesApplied || invGra.vatApplied
         ? {
@@ -12273,7 +12340,10 @@ async function startServer() {
     let nextLinesCalc: {
       lines: any[];
       subtotal: number;
+      discountType?: 'flat' | 'percent';
+      discountValue?: number;
       discountTotal: number;
+      applyTaxes?: boolean;
       taxAmount: number;
       gra: ReturnType<typeof computeBusinessGraTax>;
       total: number;
@@ -12288,17 +12358,23 @@ async function startServer() {
         res.status(400).json({ error: 'Add at least one line item.' });
         return;
       }
-      const newNetRevenue = Math.max(0, Math.round((normalized.subtotal - normalized.discountTotal) * 100) / 100);
+      const invDisc = computeDocumentDiscount(normalized.subtotal, b || {}, normalized.discountTotal);
+      const newNetRevenue = Math.max(0, Math.round((normalized.subtotal - invDisc.discountTotal) * 100) / 100);
+      const invApplyTaxes = b.applyTaxes !== undefined ? Boolean(b.applyTaxes) : undefined;
       const invSelectedCustomTaxIds = Array.isArray(b.selectedCustomTaxIds)
         ? (b.selectedCustomTaxIds as unknown[]).map((x) => String(x))
         : null;
-      const invGra = computeBusinessGraTax(newNetRevenue, biz, invSelectedCustomTaxIds);
-      const newTaxAmount = Math.round((normalized.taxAmount + invGra.totalGraTax) * 100) / 100;
+      const invGra = computeBusinessGraTax(newNetRevenue, biz, invSelectedCustomTaxIds, invApplyTaxes);
+      const invLineTax = invApplyTaxes === false ? 0 : normalized.taxAmount;
+      const newTaxAmount = Math.round((invLineTax + invGra.totalGraTax) * 100) / 100;
       const newTotal = Math.round((newNetRevenue + newTaxAmount) * 100) / 100;
       nextLinesCalc = {
         lines: normalized.lines,
         subtotal: normalized.subtotal,
-        discountTotal: normalized.discountTotal,
+        discountType: invDisc.discountType,
+        discountValue: invDisc.discountValue,
+        discountTotal: invDisc.discountTotal,
+        applyTaxes: invApplyTaxes,
         taxAmount: newTaxAmount,
         gra: invGra,
         total: newTotal,
@@ -12393,7 +12469,19 @@ async function startServer() {
       }
       inv.lines = nextLinesCalc.lines;
       inv.subtotal = nextLinesCalc.subtotal;
+      if (nextLinesCalc.discountType) {
+        inv.discountType = nextLinesCalc.discountType;
+        inv.discountValue = nextLinesCalc.discountValue;
+      } else {
+        delete inv.discountType;
+        delete inv.discountValue;
+      }
       inv.discountTotal = nextLinesCalc.discountTotal;
+      if (nextLinesCalc.applyTaxes !== undefined) {
+        inv.applyTaxes = nextLinesCalc.applyTaxes;
+      } else {
+        delete inv.applyTaxes;
+      }
       inv.taxAmount = nextLinesCalc.taxAmount;
       inv.total = nextLinesCalc.total;
       const g = nextLinesCalc.gra;

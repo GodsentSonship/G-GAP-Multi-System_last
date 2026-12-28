@@ -496,6 +496,8 @@ interface BrandedDocPayload {
   pricingTier?: string;
   lines: Invoice['lines'];
   subtotal: number;
+  discountType?: 'flat' | 'percent';
+  discountValue?: number;
   discountTotal: number;
   nhilAmount: number;
   getfundAmount: number;
@@ -1020,8 +1022,12 @@ async function renderBrandedDocumentPdf(payload: BrandedDocPayload): Promise<voi
     bold: true,
   });
   if (payload.discountTotal > 0.009) {
+    const discLabel =
+      payload.discountType === 'percent' && Number(payload.discountValue || 0) > 0
+        ? `Discount (${payload.discountValue}%):`
+        : 'Discount:';
     sumRows.push({
-      label: 'Discount:',
+      label: discLabel,
       value: `-${formatMoney(payload.discountTotal, currency)}`,
       color: [185, 28, 28],
     });
@@ -1299,6 +1305,8 @@ export async function downloadBrandedInvoicePdf(opts: {
     pricingTier: invoice.pricingTier,
     lines: invoice.lines || [],
     subtotal,
+    discountType: invoice.discountType,
+    discountValue: invoice.discountValue,
     discountTotal,
     nhilAmount: Number(invoice.nhilAmount || 0),
     getfundAmount: Number(invoice.getfundAmount || 0),
@@ -1351,6 +1359,8 @@ export async function downloadBrandedQuotationPdf(opts: {
     pricingTier: quotation.pricingTier,
     lines: quotation.lines || [],
     subtotal,
+    discountType: quotation.discountType,
+    discountValue: quotation.discountValue,
     discountTotal,
     nhilAmount: Number(quotation.nhilAmount || 0),
     getfundAmount: Number(quotation.getfundAmount || 0),

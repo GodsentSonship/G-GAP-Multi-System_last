@@ -2222,7 +2222,11 @@ export function PublicQuotationPage({ quoteId }: { quoteId: string }) {
                   </div>
                   {discountTotal > 0 && (
                     <div className="flex justify-between">
-                      <span className="text-muted-foreground">Discount</span>
+                      <span className="text-muted-foreground">
+                        {qt.discountType === 'percent' && Number(qt.discountValue || 0) > 0
+                          ? `Discount (${qt.discountValue}%)`
+                          : 'Discount'}
+                      </span>
                       <span>- {formatMoney(discountTotal, currency)}</span>
                     </div>
                   )}

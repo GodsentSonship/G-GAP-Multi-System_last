@@ -454,7 +454,10 @@ export interface Invoice {
   dueDate: string;
   lines: InvoiceLine[];
   subtotal: number;
+  discountType?: 'flat' | 'percent';
+  discountValue?: number;
   discountTotal?: number;
+  applyTaxes?: boolean;
   taxAmount: number;
   leviesApplied?: boolean;
   vatApplied?: boolean;
@@ -509,7 +512,10 @@ export interface Quotation {
   expiryDate: string;
   lines: InvoiceLine[];
   subtotal?: number;
+  discountType?: 'flat' | 'percent';
+  discountValue?: number;
   discountTotal?: number;
+  applyTaxes?: boolean;
   taxAmount?: number;
   leviesApplied?: boolean;
   vatApplied?: boolean;

@@ -153,8 +153,26 @@ export interface ComputedGraLevies {
 export function computeGraLevies(
   taxableBase: number,
   taxSettings?: BusinessTaxSettings | null,
-  options?: { selectedCustomTaxIds?: string[] | null }
+  options?: { selectedCustomTaxIds?: string[] | null; applyTaxes?: boolean }
 ): ComputedGraLevies {
+  if (options?.applyTaxes === false) {
+    return {
+      leviesApplied: false,
+      vatApplied: false,
+      nhilRate: 0,
+      getfundRate: 0,
+      covidRate: 0,
+      vatRate: 0,
+      nhilAmount: 0,
+      getfundAmount: 0,
+      covidAmount: 0,
+      leviesTotal: 0,
+      vatAmount: 0,
+      customTaxes: [],
+      customTaxTotal: 0,
+      totalGraTax: 0,
+    };
+  }
   const base = Math.max(0, Math.round(Number(taxableBase || 0) * 100) / 100);
   const leviesApplied = Boolean(taxSettings?.leviesEnabled);
   const vatApplied = Boolean(taxSettings?.vatEnabled);
