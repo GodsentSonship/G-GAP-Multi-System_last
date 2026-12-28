@@ -38,6 +38,7 @@ interface RankedCustomerRow {
   invoiceCount: number;
   paymentCount: number;
   sharePct: number;
+  isFullyPaid: boolean;
   matchedTier: CustomerRewardRange | null;
   amountToQualify: number | null;
 }
@@ -359,45 +360,58 @@ export function TopCustomersPerformanceCard({
       periodTotalInvoiced += amt;
     }
 
-    const baseTotal = periodTotalPaid > 0 ? periodTotalPaid : periodTotalInvoiced;
     const lowestMin =
       activePeriodRanges.length > 0
         ? Math.min(...activePeriodRanges.map((r) => r.minAmount))
         : null;
 
-    const allRanked: RankedCustomerRow[] = Array.from(agg.values())
-      .sort(
-        (a, b) =>
-          b.totalPaid - a.totalPaid ||
-          b.totalInvoiced - a.totalInvoiced ||
-          b.invoiceCount - a.invoiceCount
-      )
-      .map((r) => {
-        const roundedPaid = Math.round(r.totalPaid * 100) / 100;
-        const roundedInvoiced = Math.round(r.totalInvoiced * 100) / 100;
-        const metricVal = periodTotalPaid > 0 ? roundedPaid : roundedInvoiced;
-        const matchedTier = matchRewardTier(metricVal, activePeriodRanges);
-        const amountToQualify =
-          !matchedTier && lowestMin !== null && metricVal < lowestMin
-            ? Math.round((lowestMin - metricVal) * 100) / 100
-            : null;
-        return {
-          key: r.key,
-          customerId: r.customerId,
-          customerName: r.customerName,
-          phone: r.phone,
-          businessNames: Array.from(r.bizSet),
-          totalPaid: roundedPaid,
-          totalInvoiced: roundedInvoiced,
-          metricVal,
-          outstandingAllTime: Math.round((outstandingByKey.get(r.key) || 0) * 100) / 100,
-          invoiceCount: r.invoiceCount,
-          paymentCount: r.paymentCount,
-          sharePct: baseTotal > 0 ? Math.round((metricVal / baseTotal) * 1000) / 10 : 0,
-          matchedTier,
-          amountToQualify,
-        };
+    // Only consider customers with verified payments > 0 in the selected period.
+    // Never fall back to invoiced totals.
+    const eligibleRows: RankedCustomerRow[] = [];
+    for (const r of agg.values()) {
+      const roundedPaid = Math.round(r.totalPaid * 100) / 100;
+      if (roundedPaid <= 0) continue;
+
+      const roundedInvoiced = Math.round(r.totalInvoiced * 100) / 100;
+      const outstanding = Math.round((outstandingByKey.get(r.key) || 0) * 100) / 100;
+      const isFullyPaid = outstanding <= 0.01;
+      const matchedTier = matchRewardTier(roundedPaid, activePeriodRanges);
+
+      // If the customer has NOT paid in full, only show them if their actual
+      // part payment falls within an active CEO reward limit range.
+      if (!isFullyPaid && matchedTier === null) continue;
+
+      const amountToQualify =
+        !matchedTier && lowestMin !== null && roundedPaid < lowestMin
+          ? Math.round((lowestMin - roundedPaid) * 100) / 100
+          : null;
+
+      eligibleRows.push({
+        key: r.key,
+        customerId: r.customerId,
+        customerName: r.customerName,
+        phone: r.phone,
+        businessNames: Array.from(r.bizSet),
+        totalPaid: roundedPaid,
+        totalInvoiced: roundedInvoiced,
+        metricVal: roundedPaid,
+        outstandingAllTime: outstanding,
+        invoiceCount: r.invoiceCount,
+        paymentCount: r.paymentCount,
+        sharePct:
+          periodTotalPaid > 0 ? Math.round((roundedPaid / periodTotalPaid) * 1000) / 10 : 0,
+        isFullyPaid,
+        matchedTier,
+        amountToQualify,
       });
+    }
+
+    const allRanked = eligibleRows.sort(
+      (a, b) =>
+        b.totalPaid - a.totalPaid ||
+        b.paymentCount - a.paymentCount ||
+        b.invoiceCount - a.invoiceCount
+    );
 
     const top5 = allRanked.slice(0, 5);
     const qualifying = allRanked.filter((r) => r.matchedTier !== null);
@@ -412,9 +426,8 @@ export function TopCustomersPerformanceCard({
       periodTotalInvoiced,
       top5Paid,
       top5Share,
-      totalActiveCustomers: agg.size,
+      totalActiveCustomers: allRanked.length,
       maxMetric: Math.max(1, ...allRanked.map((r) => r.metricVal)),
-      usingInvoicedFallback: periodTotalPaid <= 0 && periodTotalInvoiced > 0,
     };
   }, [businesses, customers, invoices, payments, bounds, bizFilter, activePeriodRanges]);
 
@@ -455,7 +468,7 @@ export function TopCustomersPerformanceCard({
             Customers Performance — Top 5 &amp; Reward Qualifiers
           </h2>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Highest-paying customers for <strong>{bounds.label}</strong> matched against CEO reward limits.
+            Paid customers for <strong>{bounds.label}</strong> — fully paid jobs, plus part payments that meet a CEO reward limit.
           </p>
         </div>
 
@@ -596,8 +609,8 @@ export function TopCustomersPerformanceCard({
                 Configure {periodTitle} Customer Reward Limits
               </h3>
               <p className="text-[11px] text-muted-foreground">
-                Any customer whose {stats.usingInvoicedFallback ? 'invoiced total' : 'verified payments'} for the{' '}
-                <strong>{period}</strong> falls within a limit range qualifies for that reward. Leave Max blank for &ldquo;and above&rdquo;.
+                Ranked strictly by <strong>verified payments received</strong> in the{' '}
+                <strong>{period}</strong>. Unpaid customers are excluded; part payments qualify only if the paid amount falls within a range. Leave Max blank for &ldquo;and above&rdquo;.
               </p>
             </div>
             <button
@@ -764,8 +777,8 @@ export function TopCustomersPerformanceCard({
           </div>
           <div className="text-[11px] text-muted-foreground">
             {activePeriodRanges.length > 0
-              ? `of ${stats.totalActiveCustomers} active customers meet limit`
-              : `${stats.totalActiveCustomers} active buying customers`}
+              ? `of ${stats.totalActiveCustomers} eligible paid customers`
+              : `${stats.totalActiveCustomers} fully paid customers`}
           </div>
         </div>
       </div>
@@ -776,13 +789,11 @@ export function TopCustomersPerformanceCard({
           <Users className="size-8 text-muted-foreground/45 mb-2" />
           <p className="text-sm font-medium text-foreground">
             {viewMode === 'qualifying' && activePeriodRanges.length > 0
-              ? `No customers have reached a ${period} reward limit yet`
-              : `No customer sales recorded for this ${period} yet`}
+              ? `No customers have paid enough to reach a ${period} reward limit yet`
+              : `No fully paid customers (or qualifying part payments) for this ${period} yet`}
           </p>
           <p className="text-xs text-muted-foreground mt-0.5">
-            {viewMode === 'qualifying' && activePeriodRanges.length > 0
-              ? 'Switch back to Top 5 to see how close current customers are to qualifying.'
-              : 'Switch between Week, Quarter, and Year to compare top-performing customers.'}
+            Unpaid balances are excluded — only verified payments received are counted.
           </p>
         </div>
       ) : (
@@ -842,10 +853,14 @@ export function TopCustomersPerformanceCard({
                             #{idx + 1}
                           </span>
                         )}
-                        {row.outstandingAllTime <= 0.01 && row.totalPaid > 0 && (
+                        {row.isFullyPaid ? (
                           <span className="inline-flex items-center gap-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                             <CheckCircle2 className="size-3" />
-                            Zero debt
+                            Fully paid
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                            Part payment counted
                           </span>
                         )}
                       </div>
@@ -871,14 +886,17 @@ export function TopCustomersPerformanceCard({
                   <div className="flex flex-wrap items-center gap-4">
                     <div className="text-right">
                       <div className="text-sm font-bold tabular-nums text-primary">
-                        {formatMoney(row.totalPaid, currency)}
+                        {formatMoney(row.totalPaid, currency)}{' '}
+                        <span className="text-[10px] font-medium text-muted-foreground">
+                          {row.isFullyPaid ? 'paid' : 'part paid'}
+                        </span>
                       </div>
                       <div className="text-[11px] text-muted-foreground tabular-nums">
-                        Invoiced {formatMoney(row.totalInvoiced, currency)} · {row.sharePct}% share
+                        {row.sharePct}% of period paid
                       </div>
-                      {row.outstandingAllTime > 0.01 && (
-                        <div className="text-[10px] font-medium text-destructive tabular-nums">
-                          Owes {formatMoney(row.outstandingAllTime, currency)}
+                      {!row.isFullyPaid && (
+                        <div className="text-[10px] font-medium text-amber-700 dark:text-amber-300 tabular-nums">
+                          Balance unpaid: {formatMoney(row.outstandingAllTime, currency)} (excluded)
                         </div>
                       )}
                     </div>
