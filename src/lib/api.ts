@@ -26,6 +26,8 @@ import type {
   EmailNotificationLog,
   Employee,
   ExpenseRecord,
+  FiscalPeriodClosePreview,
+  FiscalPeriodClosingRecord,
   FixedAsset,
   FreeApprenticeshipGrant,
   GlobalSettings,
@@ -140,6 +142,7 @@ export interface WorkspaceData {
   momoJournal: MomoJournalEntry[];
   journalEntries: JournalEntry[];
   archivedJournalEntries?: JournalEntry[];
+  fiscalPeriodClosings?: FiscalPeriodClosingRecord[];
   employees: Employee[];
   payrollRuns: PayrollRun[];
   payePayments?: PayePaymentRecord[];
@@ -467,10 +470,17 @@ export const api = {
     }),
   getPublicOffer: (token: string) =>
     request<{ letter: HrLetter; business?: Business }>(`/api/public/offer/${encodeURIComponent(token)}`),
-  respondPublicOffer: (token: string, decision: 'accepted' | 'declined') =>
+  respondPublicOffer: (
+    token: string,
+    decision: 'accepted' | 'declined' | 'accepted_with_conditions',
+    conditionText?: string
+  ) =>
     request<HrLetter>(`/api/public/offer/${encodeURIComponent(token)}/respond`, {
       method: 'POST',
-      body: JSON.stringify({ decision }),
+      body: JSON.stringify({
+        decision,
+        ...(conditionText !== undefined ? { conditionText } : {}),
+      }),
     }),
   getPublicQuotation: (id: string) =>
     request<{ quotation: Quotation; business?: Business }>(`/api/public/quotation/${encodeURIComponent(id)}`),
@@ -2227,7 +2237,12 @@ export const api = {
       body: JSON.stringify({ status }),
     }),
   createHrLetter: (body: Record<string, unknown>) =>
-    request<HrLetter>('/api/workspace/hr/letters', {
+    request<
+      HrLetter & {
+        publicUrl?: string;
+        smsNotification?: { ok: boolean; detail: string; recipient?: string } | null;
+      }
+    >('/api/workspace/hr/letters', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -2265,4 +2280,40 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  previewFiscalPeriodClose: (body: {
+    businessId: string;
+    periodType: 'annual' | 'period';
+    periodLabel: string;
+    startDate: string;
+    endDate: string;
+    nextPeriodLabel: string;
+    nextPeriodStartDate: string;
+  }) =>
+    request<FiscalPeriodClosePreview>('/api/workspace/fiscal-periods/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  closeFiscalPeriod: (body: {
+    businessId: string;
+    periodType: 'annual' | 'period';
+    periodLabel: string;
+    startDate: string;
+    endDate: string;
+    nextPeriodLabel: string;
+    nextPeriodStartDate: string;
+    notes?: string;
+    autoPostUnposted?: boolean;
+    acknowledgeCritical?: boolean;
+  }) =>
+    request<FiscalPeriodClosingRecord>('/api/workspace/fiscal-periods/close', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reopenFiscalPeriod: (id: string, reason: string) =>
+    request<FiscalPeriodClosingRecord>(`/api/workspace/fiscal-periods/${encodeURIComponent(id)}/reopen`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  getFiscalPeriodReport: (id: string) =>
+    request<FiscalPeriodClosingRecord>(`/api/workspace/fiscal-periods/${encodeURIComponent(id)}`),
 };

@@ -1164,6 +1164,8 @@ export interface JobApplication {
   customOfferBody?: string;
   customAppointmentSubject?: string;
   customAppointmentBody?: string;
+  offerLetterToken?: string;
+  appointmentLetterToken?: string;
   letterUpdatedAt?: string;
   letterUpdatedBy?: string;
   submittedAt: string;
@@ -1750,8 +1752,9 @@ export interface JournalEntry {
   creditAccount: string;
   amount: number;
   memo: string;
-  sourceType?: 'manual' | 'invoice' | 'payment' | 'expense' | 'payroll';
+  sourceType?: 'manual' | 'invoice' | 'payment' | 'expense' | 'payroll' | 'closing' | 'opening_balance';
   sourceId?: string;
+  closedPeriodId?: string;
   recordedBy: string;
   createdAt: string;
   archivedAt?: string;
@@ -1832,6 +1835,7 @@ export interface LeaveRequest {
 export interface HrLetter {
   id: string;
   businessId: string;
+  applicationId?: string;
   token: string;
   letterType: 'offer' | 'appointment' | 'appraisal' | 'warning';
   recipientName: string;
@@ -1841,7 +1845,8 @@ export interface HrLetter {
   salaryGhs: number;
   startDate: string;
   body: string;
-  status: 'pending' | 'accepted' | 'declined';
+  status: 'pending' | 'accepted' | 'accepted_with_conditions' | 'declined';
+  conditionText?: string;
   respondedAt?: string;
   createdAt: string;
 }
@@ -2249,5 +2254,185 @@ export interface WaterSettings {
   updatedBy?: string;
   updatedAt?: string;
 }
+
+export type FiscalPeriodType = 'annual' | 'period';
+export type FiscalPeriodCloseStatus = 'closed' | 'reopened';
+
+export interface FiscalPeriodAccountSnapshot {
+  code: string;
+  name: string;
+  type: LedgerAccount['type'];
+  openingBalance: number;
+  debitTotal: number;
+  creditTotal: number;
+  closingBalance: number;
+  broughtForwardBalance: number;
+  action: 'carried_forward' | 'closed_to_retained_earnings';
+}
+
+export interface FiscalPeriodMoneySnapshot {
+  id: string;
+  name: string;
+  kind: MoneyAccount['kind'];
+  provider: string;
+  accountNumber: string;
+  closingBalance: number;
+  broughtForwardBalance: number;
+}
+
+export interface FiscalPeriodDebtorSnapshot {
+  customerId: string;
+  customerName: string;
+  phone: string;
+  unpaidInvoices: number;
+  balance: number;
+}
+
+export interface FiscalPeriodSupplierSnapshot {
+  supplierId: string;
+  supplierName: string;
+  phone: string;
+  paidAmount: number;
+  unreceivedAmount: number;
+  balance: number;
+}
+
+export interface FiscalPeriodInventorySnapshot {
+  id: string;
+  name: string;
+  sku: string;
+  unit: string;
+  quantityOnHand: number;
+  unitCost: number;
+  totalValue: number;
+}
+
+export interface FiscalPeriodFixedAssetSnapshot {
+  id: string;
+  assetTag: string;
+  name: string;
+  category: string;
+  purchaseCost: number;
+  accumulatedDepreciation: number;
+  netBookValue: number;
+  status: string;
+}
+
+export interface FiscalPeriodLoanSnapshot {
+  id: string;
+  lender: string;
+  loanType: string;
+  principal: number;
+  balanceRemaining: number;
+  status: string;
+}
+
+export interface FiscalPeriodTaxSnapshot {
+  payeLiability: number;
+  payePaid: number;
+  payeOutstanding: number;
+  ssnitLiability: number;
+  ssnitPaid: number;
+  ssnitOutstanding: number;
+}
+
+export interface FiscalPeriodFinancialSummary {
+  totalRevenue: number;
+  totalCollections: number;
+  totalExpenses: number;
+  totalPurchases: number;
+  totalPayrollGross: number;
+  totalPayrollNet: number;
+  totalPaye: number;
+  totalSsnit: number;
+  totalBadDebt: number;
+  grossProfit: number;
+  netProfit: number;
+  profitMarginPct: number;
+  openingCashBankMomo: number;
+  closingCashBankMomo: number;
+  totalReceivables: number;
+  totalPayables: number;
+  totalInventoryValue: number;
+  totalFixedAssetsNet: number;
+  totalAssets: number;
+  totalLoansOutstanding: number;
+  totalTaxOutstanding: number;
+  totalLiabilities: number;
+  totalStaffSavings: number;
+  totalStaffLoans: number;
+  retainedEarningsBefore: number;
+  retainedEarningsAfter: number;
+  totalEquity: number;
+  invoiceCount: number;
+  paymentCount: number;
+  expenseCount: number;
+  payrollRunCount: number;
+  customerCount: number;
+  activeEmployeeCount: number;
+}
+
+export interface FiscalPeriodClosingRecord {
+  id: string;
+  reportRef: string;
+  businessId: string;
+  businessName: string;
+  periodType: FiscalPeriodType;
+  periodLabel: string;
+  startDate: string;
+  endDate: string;
+  nextPeriodLabel: string;
+  nextPeriodStartDate: string;
+  status: FiscalPeriodCloseStatus;
+  closedAt: string;
+  closedBy: string;
+  closedByUserId: string;
+  notes?: string;
+  reopenedAt?: string;
+  reopenedBy?: string;
+  reopenReason?: string;
+  autoPostedJournalsCount: number;
+  closingJournalEntryIds: string[];
+  openingJournalEntryIds: string[];
+  auditReport: AccountAuditReport;
+  financialSummary: FiscalPeriodFinancialSummary;
+  ledgerSnapshots: FiscalPeriodAccountSnapshot[];
+  moneyAccountSnapshots: FiscalPeriodMoneySnapshot[];
+  debtorSnapshots: FiscalPeriodDebtorSnapshot[];
+  supplierSnapshots: FiscalPeriodSupplierSnapshot[];
+  inventorySnapshots: FiscalPeriodInventorySnapshot[];
+  fixedAssetSnapshots: FiscalPeriodFixedAssetSnapshot[];
+  loanSnapshots: FiscalPeriodLoanSnapshot[];
+  taxSnapshots: FiscalPeriodTaxSnapshot;
+}
+
+export interface FiscalPeriodClosePreview {
+  businessId: string;
+  businessName: string;
+  periodType: FiscalPeriodType;
+  periodLabel: string;
+  startDate: string;
+  endDate: string;
+  nextPeriodLabel: string;
+  nextPeriodStartDate: string;
+  unpostedCounts: {
+    invoices: number;
+    payments: number;
+    expenses: number;
+    payrollRuns: number;
+    total: number;
+  };
+  auditReport: AccountAuditReport;
+  financialSummary: FiscalPeriodFinancialSummary;
+  ledgerSnapshots: FiscalPeriodAccountSnapshot[];
+  moneyAccountSnapshots: FiscalPeriodMoneySnapshot[];
+  debtorSnapshots: FiscalPeriodDebtorSnapshot[];
+  supplierSnapshots: FiscalPeriodSupplierSnapshot[];
+  inventorySnapshots: FiscalPeriodInventorySnapshot[];
+  fixedAssetSnapshots: FiscalPeriodFixedAssetSnapshot[];
+  loanSnapshots: FiscalPeriodLoanSnapshot[];
+  taxSnapshots: FiscalPeriodTaxSnapshot;
+}
+
 
 

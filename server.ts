@@ -27,6 +27,7 @@ import {
 import type { DatabaseState } from './server/store.ts';
 import type {
   AccountAuditFinding,
+  AccountAuditReport,
   ApprenticeshipFormVoucher,
   AssetCondition,
   AssetDepreciationMethod,
@@ -51,10 +52,23 @@ import type {
   DailyClosingRecord,
   OpeningCashConfirmation,
   EmailNotificationLog,
+  FiscalPeriodAccountSnapshot,
+  FiscalPeriodClosePreview,
+  FiscalPeriodClosingRecord,
+  FiscalPeriodDebtorSnapshot,
+  FiscalPeriodFinancialSummary,
+  FiscalPeriodFixedAssetSnapshot,
+  FiscalPeriodInventorySnapshot,
+  FiscalPeriodLoanSnapshot,
+  FiscalPeriodMoneySnapshot,
+  FiscalPeriodSupplierSnapshot,
+  FiscalPeriodTaxSnapshot,
+  FiscalPeriodType,
   FixedAsset,
   FixedAssetCategory,
   FormAnswerType,
   FormQuestionSection,
+  HrLetter,
   InsuranceDeductionRecord,
   InsuranceFrequency,
   InsurancePolicy,
@@ -62,6 +76,7 @@ import type {
   InsurancePolicyType,
   InsuranceRelationship,
   Invoice,
+  JobApplication,
   JournalEntry,
   LargeFormatSubCategory,
   LedgerAccount,
@@ -1788,7 +1803,7 @@ function buildJobStageEmail(
     interviewNotes?: string;
     offeredSalary?: number;
   },
-  extra?: { staffNumber?: string; loginEmail?: string }
+  extra?: { staffNumber?: string; loginEmail?: string; letterUrl?: string }
 ): { subject: string; text: string; html: string } {
   const details: { label: string; value: string }[] = [
     { label: 'Position', value: appRec.vacancyTitle },
@@ -1837,10 +1852,15 @@ function buildJobStageEmail(
       paragraphs = [
         `Dear ${appRec.fullName},`,
         `We are delighted to extend an offer for the ${appRec.vacancyTitle} position at ${orgName}.`,
-        'Please contact our HR office to confirm your acceptance and onboarding schedule.',
+        extra?.letterUrl
+          ? `Please read your official offer letter carefully and submit your response (Accept, Reject, or Accept with a Condition) here: ${extra.letterUrl}`
+          : 'Please contact our HR office to confirm your acceptance and onboarding schedule.',
       ];
       if (appRec.offeredSalary && appRec.offeredSalary > 0) {
         details.push({ label: 'Offered Salary', value: `GH₵${appRec.offeredSalary.toFixed(2)}` });
+      }
+      if (extra?.letterUrl) {
+        details.push({ label: 'Offer Letter Link', value: extra.letterUrl });
       }
       break;
     case 'hired':
@@ -1849,10 +1869,13 @@ function buildJobStageEmail(
       paragraphs = [
         `Dear ${appRec.fullName},`,
         `Congratulations! You have officially been hired for the ${appRec.vacancyTitle} role at ${orgName} and added to our staff payroll.`,
-        'Your default staff portal account has been created. Please obtain your temporary password from HR or use the Set Password page with your registered email and phone number.',
+        extra?.letterUrl
+          ? `View and download your official Appointment Letter here: ${extra.letterUrl}`
+          : 'Your default staff portal account has been created. Please obtain your temporary password from HR or use the Set Password page with your registered email and phone number.',
       ];
       if (extra?.staffNumber) details.push({ label: 'Staff Number', value: extra.staffNumber });
       if (extra?.loginEmail) details.push({ label: 'Portal Login Email', value: extra.loginEmail });
+      if (extra?.letterUrl) details.push({ label: 'Appointment Letter', value: extra.letterUrl });
       break;
     case 'declined':
       subject = `Application Outcome: ${appRec.vacancyTitle} — ${orgName}`;
@@ -1996,7 +2019,7 @@ function buildJobStageSms(
     interviewLocation?: string;
     offeredSalary?: number;
   },
-  extra?: { staffNumber?: string; loginEmail?: string }
+  extra?: { staffNumber?: string; loginEmail?: string; letterUrl?: string }
 ): string {
   const first = (appRec.fullName || 'Applicant').trim().split(/\s+/)[0];
   switch (appRec.status) {
@@ -2005,26 +2028,101 @@ function buildJobStageSms(
     case 'shortlisted':
       return `${orgName}: Congratulations ${first}! You have been SHORTLISTED for the ${appRec.vacancyTitle} role. Our HR team will contact you shortly with interview details.`;
     case 'interview': {
-      const when = [appRec.interviewDate, appRec.interviewTime].filter(Boolean).join(' at ');
-      const where = appRec.interviewLocation ? ` Venue: ${appRec.interviewLocation}.` : '';
-      return `${orgName}: Dear ${first}, you are invited for an INTERVIEW for ${appRec.vacancyTitle}${when ? ` on ${when}` : ''}.${where} Please bring your ID & certificates.`;
+      const datePart = appRec.interviewDate ? ` Date: ${appRec.interviewDate}.` : '';
+      const timePart = appRec.interviewTime ? ` Time: ${appRec.interviewTime}.` : '';
+      const venuePart = appRec.interviewLocation ? ` Venue: ${appRec.interviewLocation}.` : '';
+      return `${orgName}: Dear ${first}, you are invited for an INTERVIEW for ${appRec.vacancyTitle}.${datePart}${timePart}${venuePart} Please bring your ID & certificates.`;
     }
     case 'offer': {
       const pay =
         appRec.offeredSalary && appRec.offeredSalary > 0
-          ? ` Offered salary: GHS ${appRec.offeredSalary.toFixed(2)}.`
+          ? ` Salary: GHS ${appRec.offeredSalary.toFixed(2)}.`
           : '';
-      return `${orgName}: Congratulations ${first}! We are pleased to extend a JOB OFFER for ${appRec.vacancyTitle}.${pay} Check your email/HR office for your official offer letter.`;
+      const linkPart = extra?.letterUrl
+        ? ` Please read your offer letter and respond (Accept, Reject, or Accept with a Condition): ${extra.letterUrl}`
+        : ' Check your email/HR office for your official offer letter.';
+      return `${orgName}: Congratulations ${first}! You have a JOB OFFER for ${appRec.vacancyTitle}.${pay}${linkPart}`;
     }
     case 'hired': {
       const staff = extra?.staffNumber ? ` Staff No: ${extra.staffNumber}.` : '';
-      return `${orgName}: Welcome aboard, ${first}! You are officially HIRED as ${appRec.vacancyTitle}.${staff} Contact HR for onboarding details.`;
+      const linkPart = extra?.letterUrl
+        ? ` View & download your appointment letter: ${extra.letterUrl}`
+        : ' Contact HR for onboarding details.';
+      return `${orgName}: Welcome aboard, ${first}! You are officially HIRED as ${appRec.vacancyTitle}.${staff}${linkPart}`;
     }
     case 'declined':
       return `${orgName}: Dear ${first}, thank you for applying for ${appRec.vacancyTitle}. After careful review, we are unable to proceed with your application at this time. We wish you the best.`;
     default:
       return `${orgName}: Dear ${first}, your application for ${appRec.vacancyTitle} has moved to stage: ${appRec.status.replace(/_/g, ' ').toUpperCase()}.`;
   }
+}
+
+function ensureJobHrLetter(
+  db: ReturnType<typeof getDb>,
+  bizId: string,
+  appRec: JobApplication,
+  letterType: 'offer' | 'appointment',
+  req: Request,
+  extra?: { salaryGhs?: number; startDate?: string; staffNumber?: string }
+): { letter: HrLetter; url: string } {
+  const biz = db.businesses.find((x) => x.id === bizId);
+  const orgName = biz?.name || db.settings.groupName || "G'GAP";
+  const linkedToken =
+    letterType === 'offer' ? appRec.offerLetterToken : appRec.appointmentLetterToken;
+  let existing = db.hrLetters.find(
+    (l) =>
+      (linkedToken && l.token === linkedToken) ||
+      (l.applicationId === appRec.id && l.letterType === letterType)
+  );
+  if (!existing) {
+    const token = `ltr-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const salaryGhs = Math.max(
+      0,
+      Number(extra?.salaryGhs ?? appRec.offeredSalary ?? appRec.expectedSalary ?? 0)
+    );
+    const startDate =
+      extra?.startDate || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+    const customSubject =
+      letterType === 'offer' ? appRec.customOfferSubject : appRec.customAppointmentSubject;
+    const customBody =
+      letterType === 'offer' ? appRec.customOfferBody : appRec.customAppointmentBody;
+    const defaultSubject =
+      letterType === 'offer'
+        ? `Offer of Employment — ${appRec.vacancyTitle}`
+        : `Letter of Appointment — ${appRec.vacancyTitle}`;
+    const defaultBody =
+      letterType === 'offer'
+        ? `Dear ${appRec.fullName},\n\nWe are pleased to offer you the position of ${appRec.vacancyTitle} at ${orgName}, with an indicative monthly salary of GHS ${salaryGhs.toFixed(2)}, expected to commence on ${startDate}.\n\nPlease read the terms of this offer carefully and submit your response (Accept, Reject, or Accept with a Condition) using the buttons below.\n\nWe look forward to welcoming you to the team.\n\nSincerely,\nHuman Resources\n${orgName}`
+        : `Dear ${appRec.fullName},\n\nWe are pleased to formally confirm your appointment as ${appRec.vacancyTitle} at ${orgName}${extra?.staffNumber ? ` (Staff No: ${extra.staffNumber})` : ''}, effective ${startDate}, at a monthly basic salary of GHS ${salaryGhs.toFixed(2)}.\n\nPlease keep a copy of this official appointment letter for your records and contact HR for your onboarding schedule.\n\nWelcome to the team!\n\nSincerely,\nHuman Resources\n${orgName}`;
+    const finalSubject = (customSubject || defaultSubject).trim();
+    const finalBody = (customBody || defaultBody).trim();
+    existing = {
+      id: `let-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      businessId: bizId,
+      applicationId: appRec.id,
+      token,
+      letterType,
+      recipientName: appRec.fullName,
+      recipientEmail: appRec.email || '',
+      recipientPhone: appRec.phone || '',
+      roleTitle: appRec.vacancyTitle || 'Staff',
+      salaryGhs,
+      startDate,
+      body: finalBody.toLowerCase().startsWith(finalSubject.toLowerCase())
+        ? finalBody
+        : `${finalSubject}\n\n${finalBody}`,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    db.hrLetters.unshift(existing);
+  }
+  if (letterType === 'offer') {
+    appRec.offerLetterToken = existing.token;
+  } else {
+    appRec.appointmentLetterToken = existing.token;
+  }
+  const baseUrl = getPaymentBaseUrl(biz, req).replace(/\/+$/, '');
+  return { letter: existing, url: `${baseUrl}/offer/${existing.token}` };
 }
 
 function buildApprenticeshipStageSms(
@@ -4641,18 +4739,41 @@ async function startServer() {
       res.status(404).json({ error: 'Offer or appointment letter not found.' });
       return;
     }
-    if (letter.status === 'accepted' || letter.status === 'declined') {
+    if (
+      letter.status === 'accepted' ||
+      letter.status === 'declined' ||
+      letter.status === 'accepted_with_conditions'
+    ) {
       res.status(409).json({ error: 'A response has already been recorded for this letter.' });
       return;
     }
     const rawDecision = String(req.body?.decision || '').trim().toLowerCase();
-    if (rawDecision !== 'accepted' && rawDecision !== 'declined') {
-      res.status(400).json({ error: 'Decision must be either accepted or declined.' });
+    if (
+      rawDecision !== 'accepted' &&
+      rawDecision !== 'declined' &&
+      rawDecision !== 'accepted_with_conditions'
+    ) {
+      res.status(400).json({
+        error: 'Decision must be accepted, declined, or accepted_with_conditions.',
+      });
       return;
+    }
+    if (rawDecision === 'accepted_with_conditions') {
+      const conditionText = String(req.body?.conditionText || '').trim().slice(0, 2000);
+      if (!conditionText) {
+        res.status(400).json({
+          error: 'Please specify your condition(s) before submitting a conditional acceptance.',
+        });
+        return;
+      }
+      letter.conditionText = conditionText;
     }
     letter.status = rawDecision;
     letter.respondedAt = new Date().toISOString();
     saveDb(db);
+    broadcastWorkspaceEvent(db, letter.businessId, 'workspace:updated', {
+      reason: 'offer_response',
+    });
     res.json(letter);
   });
 
@@ -5526,6 +5647,7 @@ async function startServer() {
       momoJournal: byBiz(db.momoJournal),
       journalEntries: byBiz(db.journalEntries),
       archivedJournalEntries: byBiz(db.archivedJournalEntries || []),
+      fiscalPeriodClosings: user.role === 'ceo' ? byBiz(db.fiscalPeriodClosings || []) : [],
       employees: byBiz(db.employees),
       payrollRuns: byBiz(db.payrollRuns),
       payePayments: byBiz(db.payePayments || []),
@@ -18827,6 +18949,29 @@ async function startServer() {
     const prevStatus = appRec.status;
     const b = (req.body || {}) as Record<string, unknown>;
     const allowed = ['submitted', 'shortlisted', 'interview', 'offer', 'hired', 'declined'] as const;
+    const requestedStatus =
+      b.status !== undefined && allowed.includes(b.status as (typeof allowed)[number])
+        ? (b.status as (typeof allowed)[number])
+        : prevStatus;
+    const nextInterviewDate =
+      b.interviewDate !== undefined ? String(b.interviewDate || '').trim() : (appRec.interviewDate || '').trim();
+    const nextInterviewTime =
+      b.interviewTime !== undefined ? String(b.interviewTime || '').trim() : (appRec.interviewTime || '').trim();
+    const nextInterviewLocation =
+      b.interviewLocation !== undefined
+        ? String(b.interviewLocation || '').trim()
+        : (appRec.interviewLocation || '').trim();
+
+    if (requestedStatus === 'interview' && prevStatus !== 'interview') {
+      if (!nextInterviewDate || !nextInterviewTime || !nextInterviewLocation) {
+        res.status(400).json({
+          error:
+            'Interview date, time, and venue are required before moving an applicant to the Interview stage.',
+        });
+        return;
+      }
+    }
+
     if (b.status !== undefined && allowed.includes(b.status as (typeof allowed)[number])) {
       appRec.status = b.status as (typeof allowed)[number];
       if (appRec.status !== 'submitted') appRec.reviewed = true;
@@ -18835,9 +18980,9 @@ async function startServer() {
     if (b.rating !== undefined) appRec.rating = Math.min(5, Math.max(0, Number(b.rating) || 0));
     if (b.expectedSalary !== undefined) appRec.expectedSalary = Math.max(0, Number(b.expectedSalary) || 0);
     if (b.offeredSalary !== undefined) appRec.offeredSalary = Math.max(0, Number(b.offeredSalary) || 0);
-    if (b.interviewDate !== undefined) appRec.interviewDate = String(b.interviewDate || '');
-    if (b.interviewTime !== undefined) appRec.interviewTime = String(b.interviewTime || '');
-    if (b.interviewLocation !== undefined) appRec.interviewLocation = String(b.interviewLocation || '');
+    if (b.interviewDate !== undefined) appRec.interviewDate = nextInterviewDate;
+    if (b.interviewTime !== undefined) appRec.interviewTime = nextInterviewTime;
+    if (b.interviewLocation !== undefined) appRec.interviewLocation = nextInterviewLocation;
     if (b.interviewNotes !== undefined) appRec.interviewNotes = String(b.interviewNotes || '');
     if (b.qualifications !== undefined) appRec.qualifications = String(b.qualifications || '');
     if (b.coverNote !== undefined) appRec.coverNote = String(b.coverNote || '');
@@ -18866,11 +19011,17 @@ async function startServer() {
 
     let emailNotification: EmailNotificationLog | null = null;
     let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
+    let letterUrl: string | undefined;
     if (appRec.status !== prevStatus) {
       const bizId = vac?.businessId || db.businesses[0]?.id || '';
       const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
+      if (appRec.status === 'offer') {
+        letterUrl = ensureJobHrLetter(db, bizId, appRec, 'offer', req).url;
+      } else if (appRec.status === 'hired') {
+        letterUrl = ensureJobHrLetter(db, bizId, appRec, 'appointment', req).url;
+      }
       if (appRec.email) {
-        const mail = buildJobStageEmail(orgName, appRec);
+        const mail = buildJobStageEmail(orgName, appRec, { letterUrl });
         emailNotification = await sendApplicantProgressEmail(db, {
           businessId: bizId,
           to: appRec.email,
@@ -18885,12 +19036,12 @@ async function startServer() {
         smsNotification = await sendApplicantProgressSms(db, {
           businessId: bizId,
           phone: appRec.phone,
-          message: buildJobStageSms(orgName, appRec),
+          message: buildJobStageSms(orgName, appRec, { letterUrl }),
         });
       }
     }
     saveDb(db);
-    res.json({ ...appRec, emailNotification, smsNotification });
+    res.json({ ...appRec, emailNotification, smsNotification, letterUrl });
   });
 
   app.delete('/api/workspace/job-applications/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -18985,11 +19136,16 @@ async function startServer() {
     let emailNotification: EmailNotificationLog | null = null;
     let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
     const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
+    const { url: letterUrl } = ensureJobHrLetter(db, bizId, appRec, 'appointment', req, {
+      salaryGhs: employee.basicSalary,
+      startDate: employee.hireDate,
+      staffNumber: employee.staffNumber,
+    });
     if (appRec.email) {
       const mail = buildJobStageEmail(
         orgName,
         { ...appRec, status: 'hired' },
-        { staffNumber: employee.staffNumber, loginEmail: defaultLogin.email }
+        { staffNumber: employee.staffNumber, loginEmail: defaultLogin.email, letterUrl }
       );
       emailNotification = await sendApplicantProgressEmail(db, {
         businessId: bizId,
@@ -19005,11 +19161,17 @@ async function startServer() {
       smsNotification = await sendApplicantProgressSms(db, {
         businessId: bizId,
         phone: appRec.phone,
-        message: buildJobStageSms(orgName, { ...appRec, status: 'hired' }, { staffNumber: employee.staffNumber }),
+        message: buildJobStageSms(
+          orgName,
+          { ...appRec, status: 'hired' },
+          { staffNumber: employee.staffNumber, letterUrl }
+        ),
       });
     }
     saveDb(db);
-    res.status(201).json({ application: appRec, employee, defaultLogin, emailNotification, smsNotification });
+    res
+      .status(201)
+      .json({ application: appRec, employee, defaultLogin, emailNotification, smsNotification, letterUrl });
   });
 
   app.post('/api/workspace/vacancies', requireAuth, (req: AuthedRequest, res) => {
@@ -23921,11 +24083,11 @@ async function startServer() {
     res.json({ addedCount, accounts: db.ledgerAccounts.filter((a) => a.businessId === businessId) });
   });
 
-  // Build & Post double-entry journals from unposted invoices, payments, expenses, and payroll runs
-  app.post('/api/workspace/ledger/auto-post', requireAuth, (req: AuthedRequest, res) => {
-    const db = getDb();
-    const businessId = String(req.body.businessId || '');
-    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+  function autoPostBusinessJournals(
+    db: ReturnType<typeof getDb>,
+    businessId: string,
+    recordedBy: string
+  ): JournalEntry[] {
     const postedKeys = new Set(
       [...db.journalEntries, ...(db.archivedJournalEntries || [])]
         .filter((j) => j.businessId === businessId && j.sourceType && j.sourceId)
@@ -23934,7 +24096,8 @@ async function startServer() {
 
     const created: JournalEntry[] = [];
     let seq = db.journalEntries.length + 1;
-    const nextNo = () => `JV-2026-${String(seq++).padStart(4, '0')}`;
+    const yearNow = new Date().getUTCFullYear();
+    const nextNo = () => `JV-${yearNow}-${String(seq++).padStart(4, '0')}`;
     const nowIso = new Date().toISOString();
 
     for (const inv of db.invoices.filter((i) => i.businessId === businessId && i.status !== 'draft' && i.total > 0)) {
@@ -23950,7 +24113,7 @@ async function startServer() {
         memo: `Auto-posted invoice ${inv.invoiceNumber} — ${inv.customerName}`,
         sourceType: 'invoice',
         sourceId: inv.id,
-        recordedBy: req.authUser!.fullName,
+        recordedBy,
         createdAt: nowIso,
       });
     }
@@ -23961,8 +24124,8 @@ async function startServer() {
         pay.method === 'cash'
           ? '1000 Cash on hand'
           : pay.method === 'bank_transfer'
-          ? '1020 Bank accounts'
-          : '1030 Mobile money wallets';
+            ? '1020 Bank accounts'
+            : '1030 Mobile money wallets';
       created.push({
         id: `je-pay-${pay.id}-${Date.now()}`,
         businessId,
@@ -23974,7 +24137,7 @@ async function startServer() {
         memo: `Auto-posted receipt ${pay.receiptNumber} (${pay.invoiceNumber}) — ${pay.customerName}`,
         sourceType: 'payment',
         sourceId: pay.id,
-        recordedBy: req.authUser!.fullName,
+        recordedBy,
         createdAt: nowIso,
       });
     }
@@ -23986,11 +24149,12 @@ async function startServer() {
         ma?.kind === 'bank'
           ? '1020 Bank accounts'
           : ma?.kind === 'momo'
-          ? '1030 Mobile money wallets'
-          : '1000 Cash on hand';
-      const dr = exp.source === 'supplier_payment' || exp.source === 'purchase_order'
-        ? '5000 Cost of materials & supplies'
-        : `${exp.accountCode || '6500'} ${exp.category}`;
+            ? '1030 Mobile money wallets'
+            : '1000 Cash on hand';
+      const dr =
+        exp.source === 'supplier_payment' || exp.source === 'purchase_order'
+          ? '5000 Cost of materials & supplies'
+          : `${exp.accountCode || '6500'} ${exp.category}`;
       created.push({
         id: `je-exp-${exp.id}-${Date.now()}`,
         businessId,
@@ -24002,7 +24166,7 @@ async function startServer() {
         memo: `Auto-posted expense: ${exp.vendor} — ${exp.description}`,
         sourceType: 'expense',
         sourceId: exp.id,
-        recordedBy: req.authUser!.fullName,
+        recordedBy,
         createdAt: nowIso,
       });
     }
@@ -24020,37 +24184,44 @@ async function startServer() {
         memo: `Auto-posted payroll ${pr.monthLabel} (${pr.staffCount} staff net pay)`,
         sourceType: 'payroll',
         sourceId: pr.id,
-        recordedBy: req.authUser!.fullName,
+        recordedBy,
         createdAt: nowIso,
       });
     }
 
-    if (created.length > 0) {
-      db.journalEntries.unshift(...created);
-      appendAudit(db, req.authUser!, 'auto-posted journals', `${created.length} entries`, 'Built double-entry journals from invoices, receipts, expenses & payroll');
-      saveDb(db);
-    }
-    res.json({ createdCount: created.length, entries: created });
-  });
+    return created;
+  }
 
-  // Full Accounting System Audit (decision-making report with proposed corrective solutions)
-  app.post('/api/workspace/audit/run', requireAuth, (req: AuthedRequest, res) => {
-    const db = getDb();
-    const businessId = String(req.body.businessId || '');
-    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+  function buildFullSystemAuditReport(
+    db: ReturnType<typeof getDb>,
+    businessId: string,
+    opts?: { periodStart?: string; periodEnd?: string }
+  ): AccountAuditReport {
     const biz = db.businesses.find((b) => b.id === businessId);
     const findings: AccountAuditFinding[] = [];
     const now = Date.now();
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = opts?.periodEnd || new Date().toISOString().slice(0, 10);
+    const inPeriod = (dateStr?: string) => {
+      if (!dateStr) return true;
+      const d = dateStr.slice(0, 10);
+      if (opts?.periodStart && d < opts.periodStart) return false;
+      if (opts?.periodEnd && d > opts.periodEnd) return false;
+      return true;
+    };
 
-    const bizInvoices = db.invoices.filter((i) => i.businessId === businessId);
-    const bizPayments = db.payments.filter((p) => p.businessId === businessId);
-    const bizExpenses = db.expenses.filter((e) => e.businessId === businessId);
+    const bizInvoices = db.invoices.filter((i) => i.businessId === businessId && (!opts?.periodEnd || i.issueDate.slice(0, 10) <= opts.periodEnd));
+    const bizPayments = db.payments.filter((p) => p.businessId === businessId && (!opts?.periodEnd || p.paymentDate.slice(0, 10) <= opts.periodEnd));
+    const bizExpenses = db.expenses.filter((e) => e.businessId === businessId && inPeriod(e.date));
     const bizAccounts = db.moneyAccounts.filter((m) => m.businessId === businessId);
     const bizStock = db.stockItems.filter((s) => s.businessId === businessId);
     const bizJournals = db.journalEntries.filter((j) => j.businessId === businessId);
     const bizReviews = db.serviceReviews.filter((r) => r.businessId === businessId);
     const bizSupPays = (db.supplierPayments || []).filter((p) => p.businessId === businessId);
+    const bizPayroll = db.payrollRuns.filter((r) => r.businessId === businessId && r.status !== 'draft' && inPeriod(r.runDate));
+    const bizPayePaid = (db.payePayments || []).filter((p) => p.businessId === businessId && inPeriod(p.paymentDate));
+    const bizSsnitPaid = (db.ssnitPayments || []).filter((p) => p.businessId === businessId && inPeriod(p.paymentDate));
+    const bizLoans = (db.businessLoans || []).filter((l) => l.businessId === businessId && l.status === 'active');
+    const bizAssets = (db.assets || []).filter((a) => a.businessId === businessId && a.status === 'active');
 
     // 1. Invoice vs Payments reconciliation
     const invPaidSum = Math.round(bizInvoices.reduce((s, i) => s + i.paidAmount, 0) * 100) / 100;
@@ -24110,16 +24281,17 @@ async function startServer() {
     const unpostedInv = bizInvoices.filter((i) => i.status !== 'draft' && i.total > 0 && !postedKeys.has(`invoice:${i.id}`)).length;
     const unpostedPay = bizPayments.filter((p) => p.amount > 0 && !postedKeys.has(`payment:${p.id}`)).length;
     const unpostedExp = bizExpenses.filter((e) => e.amount > 0 && !postedKeys.has(`expense:${e.id}`)).length;
-    const totalUnposted = unpostedInv + unpostedPay + unpostedExp;
+    const unpostedPayroll = bizPayroll.filter((r) => r.totalGross > 0 && !postedKeys.has(`payroll:${r.id}`)).length;
+    const totalUnposted = unpostedInv + unpostedPay + unpostedExp + unpostedPayroll;
     if (totalUnposted > 0) {
       findings.push({
         id: 'audit-unposted',
         severity: 'warning',
         category: 'Journal Posting',
         title: `${totalUnposted} operational record(s) not yet posted to double-entry journal`,
-        detail: `Unposted: ${unpostedInv} invoice(s), ${unpostedPay} payment receipt(s), and ${unpostedExp} expense(s).`,
+        detail: `Unposted: ${unpostedInv} invoice(s), ${unpostedPay} payment receipt(s), ${unpostedExp} expense(s), and ${unpostedPayroll} payroll run(s).`,
         metric: `${totalUnposted} unposted`,
-        solution: 'Go to Ledger & Trial Balance and click "Build & Post Journals" to automatically post balanced debit/credit entries.',
+        solution: 'Enable "Auto-post unposted transactions" when closing the period, or click "Build & Post Journals" in Ledger & Trial Balance.',
       });
     } else {
       findings.push({
@@ -24127,7 +24299,7 @@ async function startServer() {
         severity: 'pass',
         category: 'Journal Posting',
         title: 'All operational records are posted to the journal',
-        detail: 'Every active invoice, receipt, and expense has a matching journal entry.',
+        detail: 'Every active invoice, receipt, expense, and payroll run has a matching journal entry.',
         metric: '100% posted',
         solution: 'No action needed.',
       });
@@ -24156,10 +24328,10 @@ async function startServer() {
         id: 'audit-overdue-debtors',
         severity: overdueAmt > 500 ? 'warning' : 'info',
         category: 'Accounts Receivable',
-        title: `${overdueInv.length} overdue customer invoice(s)`,
+        title: `${overdueInv.length} overdue customer invoice(s) to carry forward`,
         detail: `Total overdue receivables stand at GHS ${overdueAmt.toFixed(2)}.`,
         metric: `GHS ${overdueAmt.toFixed(2)}`,
-        solution: 'Visit the Debtors page to send SMS/WhatsApp reminders with direct Paystack payment links and pause credit above customer debt limits.',
+        solution: 'Visit the Debtors page to send SMS/WhatsApp reminders with direct payment links and assess bad debt provisions if uncollectible.',
       });
     }
 
@@ -24173,7 +24345,7 @@ async function startServer() {
         title: `${lowStock.length} material(s) at or below reorder level`,
         detail: `Affected: ${lowStock.map((s) => `${s.name} (${s.quantityOnHand} ${s.unit})`).join(', ')}.`,
         metric: `${lowStock.length} low`,
-        solution: 'Restock low materials via the Suppliers page (*171# payout) or record a walk-in Purchase Order before production is delayed.',
+        solution: 'Perform a physical year-end stock count and restock low materials before starting the new period.',
       });
     }
 
@@ -24189,9 +24361,74 @@ async function startServer() {
         metric: `${negAcc.length} account(s)`,
         solution: 'Check for unrecorded cash injections, transfer misclassifications, or duplicate expenses in the affected account.',
       });
+    } else {
+      findings.push({
+        id: 'audit-cash-ok',
+        severity: 'pass',
+        category: 'Cash & Liquidity',
+        title: 'All cash, MoMo, and bank accounts are non-negative',
+        detail: `${bizAccounts.length} active money account(s) verified with positive/zero balances ready to carry forward.`,
+        metric: `${bizAccounts.length} verified`,
+        solution: 'No corrective action required.',
+      });
     }
 
-    // 8. Low service reviews (< 3.5 avg)
+    // 8. Statutory Tax Compliance (PAYE & SSNIT)
+    const payeDue = bizPayroll.reduce((s, r) => s + Number(r.totalPaye || 0), 0);
+    const payeRemitted = bizPayePaid.reduce((s, p) => s + Number(p.amount || 0), 0);
+    const payeOut = Math.round(Math.max(0, payeDue - payeRemitted) * 100) / 100;
+    const ssnitDue = bizPayroll.reduce((s, r) => s + Number(r.totalSsnitEmployee || 0) + Number(r.totalSsnitEmployer || 0), 0);
+    const ssnitRemitted = bizSsnitPaid.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+    const ssnitOut = Math.round(Math.max(0, ssnitDue - ssnitRemitted) * 100) / 100;
+    if (payeOut > 1 || ssnitOut > 1) {
+      findings.push({
+        id: 'audit-tax-compliance',
+        severity: 'warning',
+        category: 'Tax & Statutory Compliance',
+        title: 'Unremitted PAYE / SSNIT payroll liabilities carried forward',
+        detail: `PAYE outstanding: GHS ${payeOut.toFixed(2)} · SSNIT outstanding: GHS ${ssnitOut.toFixed(2)}.`,
+        metric: `GHS ${(payeOut + ssnitOut).toFixed(2)} due`,
+        solution: 'Remit outstanding GRA PAYE and SSNIT contributions promptly via Payroll / Taxes to avoid statutory penalties.',
+      });
+    } else if (bizPayroll.length > 0) {
+      findings.push({
+        id: 'audit-tax-ok',
+        severity: 'pass',
+        category: 'Tax & Statutory Compliance',
+        title: 'PAYE and SSNIT statutory obligations are settled',
+        detail: 'All recorded payroll tax and pension obligations match remittances for the period.',
+        metric: 'Compliant',
+        solution: 'Retain remittance receipts with the period closing pack.',
+      });
+    }
+
+    // 9. Active Loans & Fixed Assets review
+    if (bizLoans.length > 0) {
+      const loanTotal = bizLoans.reduce((s, l) => s + Number(l.balanceRemaining || 0), 0);
+      findings.push({
+        id: 'audit-loans',
+        severity: 'info',
+        category: 'Liabilities & Financing',
+        title: `${bizLoans.length} active loan facility(ies) carrying forward`,
+        detail: `Total outstanding loan principal balance: GHS ${loanTotal.toFixed(2)}.`,
+        metric: `GHS ${loanTotal.toFixed(2)}`,
+        solution: 'Verify loan statements against lender schedules before finalizing year-end accounts.',
+      });
+    }
+
+    if (bizAssets.length > 0) {
+      findings.push({
+        id: 'audit-assets-ok',
+        severity: 'pass',
+        category: 'Fixed Assets Register',
+        title: `${bizAssets.length} active fixed asset(s) included in closing valuation`,
+        detail: 'Fixed assets carry forward at Net Book Value (Purchase Cost less Accumulated Depreciation).',
+        metric: `${bizAssets.length} asset(s)`,
+        solution: 'Confirm physical asset tags exist and review maintenance schedules for the new year.',
+      });
+    }
+
+    // 10. Low service reviews (< 3.5 avg)
     const lowRevs = bizReviews.filter((r) => (r.serviceRating + r.qualityRating + r.timelinessRating) / 3 < 3.5);
     if (lowRevs.length > 0) {
       findings.push({
@@ -24205,7 +24442,7 @@ async function startServer() {
       });
     }
 
-    // 9. Draft invoices check
+    // 11. Draft invoices check
     const drafts = bizInvoices.filter((i) => i.status === 'draft');
     if (drafts.length > 0) {
       findings.push({
@@ -24215,7 +24452,7 @@ async function startServer() {
         title: `${drafts.length} unsent draft invoice(s)`,
         detail: 'Draft invoices are excluded from receivables and revenue until finalized.',
         metric: `${drafts.length} draft(s)`,
-        solution: 'Finalize and send completed jobs to customers or void obsolete drafts.',
+        solution: 'Finalize and send completed jobs to customers or void obsolete drafts before closing.',
       });
     }
 
@@ -24227,17 +24464,739 @@ async function startServer() {
     };
     const healthScore = Math.max(20, Math.min(100, 100 - summary.critical * 25 - summary.warning * 10 - summary.info * 3));
 
-    appendAudit(db, req.authUser!, 'ran full account audit', biz?.name || businessId, `Health score ${healthScore}% · ${summary.critical} critical, ${summary.warning} warnings`);
-    saveDb(db);
-
-    res.json({
+    return {
       generatedAt: new Date().toISOString(),
       businessId,
       businessName: biz?.name || 'Business',
       healthScore,
       summary,
       findings,
+    };
+  }
+
+  function computeAssetDepreciationAsOf(asset: FixedAsset, asOfDate: string): {
+    accumulatedDepreciation: number;
+    netBookValue: number;
+  } {
+    const cost = Math.max(0, Number(asset.purchaseCost || 0));
+    const salvage = Math.max(0, Math.min(cost, Number(asset.salvageValue || 0)));
+    const depreciable = Math.max(0, cost - salvage);
+    const lifeYears = Math.max(1, Number(asset.usefulLifeYears || 5));
+    const pMs = Date.parse(`${(asset.purchaseDate || asOfDate).slice(0, 10)}T00:00:00Z`);
+    const eMs = Date.parse(`${asOfDate.slice(0, 10)}T00:00:00Z`);
+    const elapsedYears = Number.isFinite(pMs) && Number.isFinite(eMs) ? Math.max(0, (eMs - pMs) / (365.25 * 86_400_000)) : 0;
+    let accum = 0;
+    if (asset.depreciationMethod === 'declining_balance') {
+      const rate = Math.min(0.6, 2 / lifeYears);
+      accum = cost * (1 - Math.pow(1 - rate, elapsedYears));
+    } else {
+      accum = (depreciable / lifeYears) * elapsedYears;
+    }
+    const clampedAccum = Math.round(Math.min(depreciable, Math.max(0, accum)) * 100) / 100;
+    const nbv = Math.round(Math.max(salvage, cost - clampedAccum) * 100) / 100;
+    return { accumulatedDepreciation: clampedAccum, netBookValue: nbv };
+  }
+
+  function buildBusinessAbbreviation(bizName: string): string {
+    const words = bizName
+      .replace(/[^a-zA-Z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 0 && !['and', 'of', 'the', 'ltd', 'limited', 'ghana', 'enterprise', 'group'].includes(w.toLowerCase()));
+    if (words.length === 0) return 'GG';
+    if (words.length === 1) return words[0].slice(0, 3).toUpperCase();
+    return words.slice(0, 3).map((w) => w[0].toUpperCase()).join('');
+  }
+
+  function buildFiscalPeriodSnapshot(
+    db: ReturnType<typeof getDb>,
+    businessId: string,
+    params: {
+      periodType: FiscalPeriodType;
+      periodLabel: string;
+      startDate: string;
+      endDate: string;
+      nextPeriodLabel: string;
+      nextPeriodStartDate: string;
+    }
+  ): FiscalPeriodClosePreview {
+    const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+    const biz = db.businesses.find((b) => b.id === businessId);
+    const { startDate, endDate } = params;
+    const inPeriod = (dateStr?: string) => {
+      if (!dateStr) return false;
+      const d = dateStr.slice(0, 10);
+      return d >= startDate && d <= endDate;
+    };
+    const upToEnd = (dateStr?: string) => {
+      if (!dateStr) return true;
+      return dateStr.slice(0, 10) <= endDate;
+    };
+
+    const bizInvoicesInPeriod = db.invoices.filter((i) => i.businessId === businessId && i.status !== 'draft' && inPeriod(i.issueDate));
+    const bizInvoicesUpToEnd = db.invoices.filter((i) => i.businessId === businessId && i.status !== 'draft' && upToEnd(i.issueDate));
+    const bizPaymentsInPeriod = db.payments.filter((p) => p.businessId === businessId && inPeriod(p.paymentDate));
+    const bizExpensesInPeriod = db.expenses.filter((e) => e.businessId === businessId && inPeriod(e.date));
+    const bizPayrollInPeriod = db.payrollRuns.filter((r) => r.businessId === businessId && r.status !== 'draft' && inPeriod(r.runDate));
+    const bizPayePaidInPeriod = (db.payePayments || []).filter((p) => p.businessId === businessId && inPeriod(p.paymentDate));
+    const bizSsnitPaidInPeriod = (db.ssnitPayments || []).filter((p) => p.businessId === businessId && inPeriod(p.paymentDate));
+    const bizPurchasesInPeriod = db.purchaseOrders.filter((p) => p.businessId === businessId && inPeriod(p.orderDate));
+    const bizJournals = db.journalEntries.filter((j) => j.businessId === businessId && inPeriod(j.entryDate));
+    const allBizJournals = db.journalEntries.filter((j) => j.businessId === businessId);
+
+    // Unposted counts across period
+    const postedKeys = new Set(
+      [...allBizJournals, ...(db.archivedJournalEntries || []).filter((j) => j.businessId === businessId)]
+        .filter((j) => j.sourceType && j.sourceId)
+        .map((j) => `${j.sourceType}:${j.sourceId}`)
+    );
+    const unpostedInv = bizInvoicesInPeriod.filter((i) => i.total > 0 && !postedKeys.has(`invoice:${i.id}`)).length;
+    const unpostedPay = bizPaymentsInPeriod.filter((p) => p.amount > 0 && !postedKeys.has(`payment:${p.id}`)).length;
+    const unpostedExp = bizExpensesInPeriod.filter((e) => e.amount > 0 && !postedKeys.has(`expense:${e.id}`)).length;
+    const unpostedPayroll = bizPayrollInPeriod.filter((r) => r.totalGross > 0 && !postedKeys.has(`payroll:${r.id}`)).length;
+
+    // Revenue, Expenses, Payroll, P&L
+    const totalRevenue = round2(bizInvoicesInPeriod.reduce((s, i) => s + Number(i.total || 0), 0));
+    const totalCollections = round2(bizPaymentsInPeriod.reduce((s, p) => s + Number(p.amount || 0), 0));
+    const totalPurchases = round2(
+      bizExpensesInPeriod
+        .filter((e) => e.source === 'supplier_payment' || e.source === 'purchase_order' || (e.accountCode || '').startsWith('5'))
+        .reduce((s, e) => s + Number(e.amount || 0), 0) ||
+        bizPurchasesInPeriod.reduce((s, p) => s + Number(p.totalAmount || 0), 0)
+    );
+    const totalExpenses = round2(bizExpensesInPeriod.reduce((s, e) => s + Number(e.amount || 0), 0));
+    const totalPayrollGross = round2(bizPayrollInPeriod.reduce((s, r) => s + Number(r.totalGross || 0), 0));
+    const totalPayrollNet = round2(bizPayrollInPeriod.reduce((s, r) => s + Number(r.totalNet || 0), 0));
+    const totalPaye = round2(bizPayrollInPeriod.reduce((s, r) => s + Number(r.totalPaye || 0), 0));
+    const totalSsnit = round2(
+      bizPayrollInPeriod.reduce((s, r) => s + Number(r.totalSsnitEmployee || 0) + Number(r.totalSsnitEmployer || 0), 0)
+    );
+    const totalBadDebt = round2(
+      bizInvoicesInPeriod.filter((i) => i.status === 'written_off').reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0)
+    );
+    const grossProfit = round2(totalRevenue - totalPurchases);
+    const netProfit = round2(totalRevenue - totalExpenses - totalPayrollGross - totalBadDebt);
+    const profitMarginPct = totalRevenue > 0 ? round2((netProfit / totalRevenue) * 100) : 0;
+
+    // Money accounts closing balances
+    const moneyAccountSnapshots: FiscalPeriodMoneySnapshot[] = db.moneyAccounts
+      .filter((m) => m.businessId === businessId)
+      .map((m) => ({
+        id: m.id,
+        name: m.name,
+        kind: m.kind,
+        provider: m.provider,
+        accountNumber: m.accountNumber,
+        closingBalance: round2(m.balance),
+        broughtForwardBalance: round2(m.balance),
+      }));
+    const closingCashBankMomo = round2(moneyAccountSnapshots.reduce((s, m) => s + m.closingBalance, 0));
+    const openingCashBankMomo = round2(closingCashBankMomo - totalCollections + totalExpenses + totalPayrollNet);
+
+    // Debtors carried forward
+    const debtorMap = new Map<string, FiscalPeriodDebtorSnapshot>();
+    for (const inv of bizInvoicesUpToEnd) {
+      if (inv.status === 'paid' || inv.status === 'written_off') continue;
+      const owed = round2(Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)));
+      if (owed <= 0.01) continue;
+      const key = inv.customerId || inv.customerName;
+      const cust = db.customers.find((c) => c.id === inv.customerId);
+      const cur = debtorMap.get(key) || {
+        customerId: inv.customerId || key,
+        customerName: inv.customerName || cust?.name || 'Customer',
+        phone: cust?.phone || '',
+        unpaidInvoices: 0,
+        balance: 0,
+      };
+      cur.unpaidInvoices += 1;
+      cur.balance = round2(cur.balance + owed);
+      debtorMap.set(key, cur);
+    }
+    const debtorSnapshots = Array.from(debtorMap.values()).sort((a, b) => b.balance - a.balance);
+    const totalReceivables = round2(debtorSnapshots.reduce((s, d) => s + d.balance, 0));
+
+    // Supplier payables / unreceived summary
+    const supplierSnapshots: FiscalPeriodSupplierSnapshot[] = db.suppliers
+      .filter((s) => s.businessId === businessId)
+      .map((sup) => {
+        const pays = (db.supplierPayments || []).filter((p) => p.businessId === businessId && p.supplierId === sup.id && upToEnd(p.paymentDate));
+        const paidAmount = round2(pays.reduce((s, p) => s + Number(p.amount || 0), 0));
+        const unreceivedAmount = round2(pays.filter((p) => !p.inventoryReceived).reduce((s, p) => s + Number(p.amount || 0), 0));
+        return {
+          supplierId: sup.id,
+          supplierName: sup.name,
+          phone: sup.phone || '',
+          paidAmount,
+          unreceivedAmount,
+          balance: unreceivedAmount,
+        };
+      })
+      .filter((s) => s.paidAmount > 0 || s.unreceivedAmount > 0);
+    const totalPayables = round2(supplierSnapshots.reduce((s, x) => s + x.balance, 0));
+
+    // Inventory snapshot
+    const inventorySnapshots: FiscalPeriodInventorySnapshot[] = db.stockItems
+      .filter((s) => s.businessId === businessId)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        sku: s.sku,
+        unit: s.unit,
+        quantityOnHand: round2(s.quantityOnHand),
+        unitCost: round2(s.unitCost),
+        totalValue: round2(s.quantityOnHand * s.unitCost),
+      }));
+    const totalInventoryValue = round2(inventorySnapshots.reduce((s, x) => s + x.totalValue, 0));
+
+    // Fixed assets snapshot
+    const fixedAssetSnapshots: FiscalPeriodFixedAssetSnapshot[] = (db.assets || [])
+      .filter((a) => a.businessId === businessId && a.status !== 'disposed')
+      .map((a) => {
+        const dep = computeAssetDepreciationAsOf(a, endDate);
+        return {
+          id: a.id,
+          assetTag: a.assetTag,
+          name: a.name,
+          category: a.category,
+          purchaseCost: round2(a.purchaseCost),
+          accumulatedDepreciation: dep.accumulatedDepreciation,
+          netBookValue: dep.netBookValue,
+          status: a.status,
+        };
+      });
+    const totalFixedAssetsNet = round2(fixedAssetSnapshots.reduce((s, a) => s + a.netBookValue, 0));
+
+    // Business loans snapshot
+    const loanSnapshots: FiscalPeriodLoanSnapshot[] = (db.businessLoans || [])
+      .filter((l) => l.businessId === businessId && l.balanceRemaining > 0)
+      .map((l) => ({
+        id: l.id,
+        lender: l.lender,
+        loanType: l.loanType || 'working_capital',
+        principal: round2(l.principal),
+        balanceRemaining: round2(l.balanceRemaining),
+        status: l.status,
+      }));
+    const totalLoansOutstanding = round2(loanSnapshots.reduce((s, l) => s + l.balanceRemaining, 0));
+
+    // Tax obligations snapshot (PAYE & SSNIT)
+    const payePaid = round2(bizPayePaidInPeriod.reduce((s, p) => s + Number(p.amount || 0), 0));
+    const ssnitPaid = round2(bizSsnitPaidInPeriod.reduce((s, p) => s + Number(p.totalAmount || 0), 0));
+    const taxSnapshots: FiscalPeriodTaxSnapshot = {
+      payeLiability: totalPaye,
+      payePaid,
+      payeOutstanding: round2(Math.max(0, totalPaye - payePaid)),
+      ssnitLiability: totalSsnit,
+      ssnitPaid,
+      ssnitOutstanding: round2(Math.max(0, totalSsnit - ssnitPaid)),
+    };
+    const totalTaxOutstanding = round2(taxSnapshots.payeOutstanding + taxSnapshots.ssnitOutstanding);
+
+    // Staff savings & loans
+    const bizEmployees = db.employees.filter((e) => e.businessId === businessId);
+    const totalStaffSavings = round2(bizEmployees.reduce((s, e) => s + Number(e.savingsBalance || 0), 0));
+    const totalStaffLoans = round2(bizEmployees.reduce((s, e) => s + Number(e.loanBalance || 0), 0));
+
+    // Ledger snapshots (opening, period DR/CR, closing, carried forward vs closed to Retained Earnings)
+    const extractCode = (label: string) => String(label || '').trim().split(/\s+/)[0] || '';
+    const drByCode = new Map<string, number>();
+    const crByCode = new Map<string, number>();
+    for (const j of bizJournals) {
+      if (j.sourceType === 'closing' || j.sourceType === 'opening_balance') continue;
+      const dc = extractCode(j.debitAccount);
+      const cc = extractCode(j.creditAccount);
+      if (dc) drByCode.set(dc, round2((drByCode.get(dc) || 0) + Number(j.amount || 0)));
+      if (cc) crByCode.set(cc, round2((crByCode.get(cc) || 0) + Number(j.amount || 0)));
+    }
+
+    const ledgerAccounts = db.ledgerAccounts
+      .filter((a) => a.businessId === businessId)
+      .slice()
+      .sort((a, b) => a.code.localeCompare(b.code));
+    const reAcc = ledgerAccounts.find((a) => a.code === '3100');
+    const retainedEarningsBefore = round2(reAcc?.balance || 0);
+
+    // Calculate net income from ledger if available, else fall back to operational netProfit
+    const incomeLedgerTotal = round2(ledgerAccounts.filter((a) => a.type === 'income').reduce((s, a) => s + Number(a.balance || 0), 0));
+    const expenseLedgerTotal = round2(ledgerAccounts.filter((a) => a.type === 'expense').reduce((s, a) => s + Number(a.balance || 0), 0));
+    const hasLedgerPLActivity = Math.abs(incomeLedgerTotal) > 0.01 || Math.abs(expenseLedgerTotal) > 0.01;
+    const profitToRetained = hasLedgerPLActivity ? round2(incomeLedgerTotal - expenseLedgerTotal) : netProfit;
+    const retainedEarningsAfter = round2(retainedEarningsBefore + profitToRetained);
+
+    const ledgerSnapshots: FiscalPeriodAccountSnapshot[] = ledgerAccounts.map((acc) => {
+      const debitTotal = drByCode.get(acc.code) || 0;
+      const creditTotal = crByCode.get(acc.code) || 0;
+      const normalDebit = acc.type === 'asset' || acc.type === 'expense';
+      const closingBalance = round2(acc.balance);
+      const openingBalance = round2(normalDebit ? closingBalance - debitTotal + creditTotal : closingBalance - creditTotal + debitTotal);
+      const isTemporary = acc.type === 'income' || acc.type === 'expense';
+      const broughtForwardBalance =
+        isTemporary
+          ? 0
+          : acc.code === '3100'
+            ? retainedEarningsAfter
+            : closingBalance;
+      return {
+        code: acc.code,
+        name: acc.name,
+        type: acc.type,
+        openingBalance,
+        debitTotal,
+        creditTotal,
+        closingBalance,
+        broughtForwardBalance,
+        action: isTemporary ? 'closed_to_retained_earnings' : 'carried_forward',
+      };
     });
+
+    if (!reAcc) {
+      ledgerSnapshots.push({
+        code: '3100',
+        name: 'Retained earnings',
+        type: 'equity',
+        openingBalance: 0,
+        debitTotal: 0,
+        creditTotal: 0,
+        closingBalance: 0,
+        broughtForwardBalance: retainedEarningsAfter,
+        action: 'carried_forward',
+      });
+      ledgerSnapshots.sort((a, b) => a.code.localeCompare(b.code));
+    }
+
+    const totalAssets = round2(closingCashBankMomo + totalReceivables + totalInventoryValue + totalFixedAssetsNet + totalStaffLoans);
+    const totalLiabilities = round2(totalPayables + totalLoansOutstanding + totalTaxOutstanding + totalStaffSavings);
+    const totalEquity = round2(totalAssets - totalLiabilities);
+
+    const financialSummary: FiscalPeriodFinancialSummary = {
+      totalRevenue,
+      totalCollections,
+      totalExpenses,
+      totalPurchases,
+      totalPayrollGross,
+      totalPayrollNet,
+      totalPaye,
+      totalSsnit,
+      totalBadDebt,
+      grossProfit,
+      netProfit,
+      profitMarginPct,
+      openingCashBankMomo,
+      closingCashBankMomo,
+      totalReceivables,
+      totalPayables,
+      totalInventoryValue,
+      totalFixedAssetsNet,
+      totalAssets,
+      totalLoansOutstanding,
+      totalTaxOutstanding,
+      totalLiabilities,
+      totalStaffSavings,
+      totalStaffLoans,
+      retainedEarningsBefore,
+      retainedEarningsAfter,
+      totalEquity,
+      invoiceCount: bizInvoicesInPeriod.length,
+      paymentCount: bizPaymentsInPeriod.length,
+      expenseCount: bizExpensesInPeriod.length,
+      payrollRunCount: bizPayrollInPeriod.length,
+      customerCount: db.customers.filter((c) => c.businessId === businessId).length,
+      activeEmployeeCount: bizEmployees.filter((e) => e.status === 'active').length,
+    };
+
+    const auditReport = buildFullSystemAuditReport(db, businessId, {
+      periodStart: startDate,
+      periodEnd: endDate,
+    });
+
+    return {
+      businessId,
+      businessName: biz?.name || 'Business',
+      periodType: params.periodType,
+      periodLabel: params.periodLabel,
+      startDate,
+      endDate,
+      nextPeriodLabel: params.nextPeriodLabel,
+      nextPeriodStartDate: params.nextPeriodStartDate,
+      unpostedCounts: {
+        invoices: unpostedInv,
+        payments: unpostedPay,
+        expenses: unpostedExp,
+        payrollRuns: unpostedPayroll,
+        total: unpostedInv + unpostedPay + unpostedExp + unpostedPayroll,
+      },
+      auditReport,
+      financialSummary,
+      ledgerSnapshots,
+      moneyAccountSnapshots,
+      debtorSnapshots,
+      supplierSnapshots,
+      inventorySnapshots,
+      fixedAssetSnapshots,
+      loanSnapshots,
+      taxSnapshots,
+    };
+  }
+
+  // Build & Post double-entry journals from unposted invoices, payments, expenses, and payroll runs
+  app.post('/api/workspace/ledger/auto-post', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const created = autoPostBusinessJournals(db, businessId, req.authUser!.fullName);
+    if (created.length > 0) {
+      db.journalEntries.unshift(...created);
+      appendAudit(db, req.authUser!, 'auto-posted journals', `${created.length} entries`, 'Built double-entry journals from invoices, receipts, expenses & payroll');
+      saveDb(db);
+    }
+    res.json({ createdCount: created.length, entries: created });
+  });
+
+  // Full Accounting System Audit (decision-making report with proposed corrective solutions)
+  app.post('/api/workspace/audit/run', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const biz = db.businesses.find((b) => b.id === businessId);
+    const report = buildFullSystemAuditReport(db, businessId);
+    appendAudit(
+      db,
+      req.authUser!,
+      'ran full account audit',
+      biz?.name || businessId,
+      `Health score ${report.healthScore}% · ${report.summary.critical} critical, ${report.summary.warning} warnings`
+    );
+    saveDb(db);
+    res.json(report);
+  });
+
+  // Accounting Year / Period Close — Preview (CEO-only)
+  app.post('/api/workspace/fiscal-periods/preview', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can preview or close an accounting period.' });
+      return;
+    }
+    const businessId = String(req.body?.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const periodType: FiscalPeriodType = req.body?.periodType === 'period' ? 'period' : 'annual';
+    const startDate = String(req.body?.startDate || '').slice(0, 10);
+    const endDate = String(req.body?.endDate || '').slice(0, 10);
+    const nextPeriodStartDate = String(req.body?.nextPeriodStartDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      res.status(400).json({ error: 'Valid startDate and endDate (YYYY-MM-DD) are required.' });
+      return;
+    }
+    if (startDate > endDate) {
+      res.status(400).json({ error: 'Start date must be on or before end date.' });
+      return;
+    }
+    const periodLabel = String(req.body?.periodLabel || (periodType === 'annual' ? `FY ${endDate.slice(0, 4)}` : `${startDate} to ${endDate}`)).trim();
+    const nextPeriodLabel = String(req.body?.nextPeriodLabel || `FY ${nextPeriodStartDate.slice(0, 4) || Number(endDate.slice(0, 4)) + 1}`).trim();
+    const preview = buildFiscalPeriodSnapshot(db, businessId, {
+      periodType,
+      periodLabel,
+      startDate,
+      endDate,
+      nextPeriodLabel,
+      nextPeriodStartDate: /^\d{4}-\d{2}-\d{2}$/.test(nextPeriodStartDate) ? nextPeriodStartDate : endDate,
+    });
+    res.json(preview);
+  });
+
+  // Accounting Year / Period Close — Execute Close, Bring Balances Forward & Start New Year (CEO-only)
+  app.post('/api/workspace/fiscal-periods/close', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can close an accounting year or period.' });
+      return;
+    }
+    const businessId = String(req.body?.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const biz = db.businesses.find((b) => b.id === businessId);
+    if (!biz) {
+      res.status(404).json({ error: 'Business not found.' });
+      return;
+    }
+    const periodType: FiscalPeriodType = req.body?.periodType === 'period' ? 'period' : 'annual';
+    const startDate = String(req.body?.startDate || '').slice(0, 10);
+    const endDate = String(req.body?.endDate || '').slice(0, 10);
+    const nextPeriodStartDate = String(req.body?.nextPeriodStartDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate) || !/^\d{4}-\d{2}-\d{2}$/.test(nextPeriodStartDate)) {
+      res.status(400).json({ error: 'Valid startDate, endDate, and nextPeriodStartDate (YYYY-MM-DD) are required.' });
+      return;
+    }
+    if (startDate > endDate) {
+      res.status(400).json({ error: 'Period start date must be on or before end date.' });
+      return;
+    }
+    if (nextPeriodStartDate <= endDate) {
+      res.status(400).json({ error: 'New period start date must be after the closing period end date.' });
+      return;
+    }
+    if (!Array.isArray(db.fiscalPeriodClosings)) db.fiscalPeriodClosings = [];
+    const overlapping = db.fiscalPeriodClosings.find(
+      (c) =>
+        c.businessId === businessId &&
+        c.status === 'closed' &&
+        c.startDate <= endDate &&
+        c.endDate >= startDate
+    );
+    if (overlapping) {
+      res.status(409).json({
+        error: `This date range overlaps with already closed period "${overlapping.periodLabel}" (${overlapping.startDate} to ${overlapping.endDate}).`,
+      });
+      return;
+    }
+
+    const periodLabel = String(req.body?.periodLabel || (periodType === 'annual' ? `FY ${endDate.slice(0, 4)}` : `${startDate} to ${endDate}`)).trim();
+    const nextPeriodLabel = String(req.body?.nextPeriodLabel || `FY ${nextPeriodStartDate.slice(0, 4)}`).trim();
+    const notes = String(req.body?.notes || '').trim().slice(0, 2000);
+    const autoPost = req.body?.autoPostUnposted !== false;
+    const acknowledgeCritical = req.body?.acknowledgeCritical === true;
+
+    // 1. Auto-post unposted operational records before snapshotting (optional, ON by default)
+    let autoPostedJournalsCount = 0;
+    if (autoPost) {
+      const posted = autoPostBusinessJournals(db, businessId, req.authUser!.fullName);
+      if (posted.length > 0) {
+        db.journalEntries.unshift(...posted);
+        autoPostedJournalsCount = posted.length;
+      }
+    }
+
+    // 2. Build full financial snapshot + full system audit
+    const preview = buildFiscalPeriodSnapshot(db, businessId, {
+      periodType,
+      periodLabel,
+      startDate,
+      endDate,
+      nextPeriodLabel,
+      nextPeriodStartDate,
+    });
+
+    if (preview.auditReport.summary.critical > 0 && !acknowledgeCritical) {
+      res.status(409).json({
+        error: `Full system audit found ${preview.auditReport.summary.critical} critical issue(s). Resolve them or confirm acknowledgment to proceed.`,
+        auditReport: preview.auditReport,
+      });
+      return;
+    }
+
+    // 3. Ensure Retained Earnings (3100) ledger account exists
+    let reAccount = db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '3100');
+    if (!reAccount) {
+      reAccount = {
+        id: `la-${Date.now()}-3100`,
+        businessId,
+        code: '3100',
+        name: 'Retained earnings',
+        type: 'equity',
+        description: 'Accumulated net profits kept in the business from prior periods.',
+        balance: 0,
+      };
+      db.ledgerAccounts.push(reAccount);
+    }
+
+    const closingId = `fpc-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const bizAbbr = buildBusinessAbbreviation(biz.name);
+    const seqNum = db.fiscalPeriodClosings.filter((c) => c.businessId === businessId).length + 1;
+    const reportRef = `${bizAbbr}-${periodType === 'annual' ? 'YE' : 'PC'}-${endDate.slice(0, 4)}-${String(seqNum).padStart(4, '0')}`;
+    const nowIso = new Date().toISOString();
+    let jSeq = db.journalEntries.length + 1;
+
+    // 4. Post closing entries: close Income & Expense accounts to 3100 Retained Earnings & reset temporary accounts to 0
+    const closingJournalEntryIds: string[] = [];
+    const bizLedger = db.ledgerAccounts.filter((a) => a.businessId === businessId);
+    for (const acc of bizLedger) {
+      if (acc.type !== 'income' && acc.type !== 'expense') continue;
+      const amt = Math.round(Math.abs(acc.balance) * 100) / 100;
+      if (amt >= 0.01) {
+        const entry: JournalEntry = {
+          id: `je-cls-${closingId}-${acc.code}`,
+          businessId,
+          entryNo: `CL-${endDate.slice(0, 4)}-${String(jSeq++).padStart(4, '0')}`,
+          entryDate: endDate,
+          debitAccount: acc.type === 'income' ? `${acc.code} ${acc.name}` : '3100 Retained earnings',
+          creditAccount: acc.type === 'income' ? '3100 Retained earnings' : `${acc.code} ${acc.name}`,
+          amount: amt,
+          memo: `Closing entry (${periodLabel}): close ${acc.name} to Retained Earnings [${reportRef}]`,
+          sourceType: 'closing',
+          sourceId: closingId,
+          closedPeriodId: closingId,
+          recordedBy: req.authUser!.fullName,
+          createdAt: nowIso,
+        };
+        db.journalEntries.unshift(entry);
+        closingJournalEntryIds.push(entry.id);
+      }
+      acc.balance = 0;
+    }
+
+    // Update Retained Earnings account to exact brought-forward balance
+    reAccount.balance = preview.financialSummary.retainedEarningsAfter;
+
+    // If no income/expense ledger balances existed but operational netProfit is non-zero, post summary closing entry
+    if (closingJournalEntryIds.length === 0 && Math.abs(preview.financialSummary.netProfit) >= 0.01) {
+      const amt = Math.round(Math.abs(preview.financialSummary.netProfit) * 100) / 100;
+      const profit = preview.financialSummary.netProfit >= 0;
+      const entry: JournalEntry = {
+        id: `je-cls-${closingId}-net`,
+        businessId,
+        entryNo: `CL-${endDate.slice(0, 4)}-${String(jSeq++).padStart(4, '0')}`,
+        entryDate: endDate,
+        debitAccount: profit ? '4000 Sales revenue' : '3100 Retained earnings',
+        creditAccount: profit ? '3100 Retained earnings' : '6500 Operating expenses summary',
+        amount: amt,
+        memo: `Period close summary (${periodLabel}): transfer net ${profit ? 'profit' : 'loss'} to Retained Earnings [${reportRef}]`,
+        sourceType: 'closing',
+        sourceId: closingId,
+        closedPeriodId: closingId,
+        recordedBy: req.authUser!.fullName,
+        createdAt: nowIso,
+      };
+      db.journalEntries.unshift(entry);
+      closingJournalEntryIds.push(entry.id);
+    }
+
+    // 5. Post Opening Balance Brought-Forward journal entries for the new year/period
+    const openingJournalEntryIds: string[] = [];
+    const bsAccounts = bizLedger.filter((a) => a.type === 'asset' || a.type === 'liability' || a.type === 'equity');
+    for (const acc of bsAccounts) {
+      const bal = Math.round(Number(acc.balance || 0) * 100) / 100;
+      if (Math.abs(bal) < 0.01) continue;
+      const isDebit = (acc.type === 'asset' && bal > 0) || (acc.type !== 'asset' && bal < 0);
+      const entry: JournalEntry = {
+        id: `je-opn-${closingId}-${acc.code}`,
+        businessId,
+        entryNo: `OB-${nextPeriodStartDate.slice(0, 4)}-${String(jSeq++).padStart(4, '0')}`,
+        entryDate: nextPeriodStartDate,
+        debitAccount: isDebit ? `${acc.code} ${acc.name}` : '3999 Opening balance brought forward',
+        creditAccount: isDebit ? '3999 Opening balance brought forward' : `${acc.code} ${acc.name}`,
+        amount: Math.abs(bal),
+        memo: `Opening balance b/f into ${nextPeriodLabel} from ${periodLabel} [${reportRef}]`,
+        sourceType: 'opening_balance',
+        sourceId: closingId,
+        closedPeriodId: closingId,
+        recordedBy: req.authUser!.fullName,
+        createdAt: nowIso,
+      };
+      db.journalEntries.unshift(entry);
+      openingJournalEntryIds.push(entry.id);
+    }
+
+    // 6. On annual close, advance business financial year start & accounting year SMS settings
+    if (periodType === 'annual') {
+      const nextMonth = Number(nextPeriodStartDate.slice(5, 7));
+      const nextDay = Number(nextPeriodStartDate.slice(8, 10));
+      biz.financialYearStart = nextPeriodStartDate;
+      if (biz.smsSettings) {
+        if (nextMonth >= 1 && nextMonth <= 12) biz.smsSettings.accountingYearStartMonth = nextMonth;
+        if (nextDay >= 1 && nextDay <= 31) biz.smsSettings.accountingYearStartDay = nextDay;
+      } else {
+        biz.smsSettings = {
+          enabled: false,
+          provider: 'arkesel',
+          senderId: '',
+          sendInvoiceAlert: false,
+          sendPaymentReceiptAlert: false,
+          sendDebtorReminderAlert: false,
+          sendJobReadyAlert: false,
+          accountingYearStartMonth: nextMonth >= 1 && nextMonth <= 12 ? nextMonth : 1,
+          accountingYearStartDay: nextDay >= 1 && nextDay <= 31 ? nextDay : 1,
+        };
+      }
+    }
+
+    // 7. Save immutable closing record & report
+    const record: FiscalPeriodClosingRecord = {
+      id: closingId,
+      reportRef,
+      businessId,
+      businessName: biz.name,
+      periodType,
+      periodLabel,
+      startDate,
+      endDate,
+      nextPeriodLabel,
+      nextPeriodStartDate,
+      status: 'closed',
+      closedAt: nowIso,
+      closedBy: req.authUser!.fullName,
+      closedByUserId: req.authUser!.id,
+      notes,
+      autoPostedJournalsCount,
+      closingJournalEntryIds,
+      openingJournalEntryIds,
+      auditReport: preview.auditReport,
+      financialSummary: preview.financialSummary,
+      ledgerSnapshots: preview.ledgerSnapshots,
+      moneyAccountSnapshots: preview.moneyAccountSnapshots,
+      debtorSnapshots: preview.debtorSnapshots,
+      supplierSnapshots: preview.supplierSnapshots,
+      inventorySnapshots: preview.inventorySnapshots,
+      fixedAssetSnapshots: preview.fixedAssetSnapshots,
+      loanSnapshots: preview.loanSnapshots,
+      taxSnapshots: preview.taxSnapshots,
+    };
+    db.fiscalPeriodClosings.unshift(record);
+    appendAudit(
+      db,
+      req.authUser!,
+      `closed accounting ${periodType === 'annual' ? 'year' : 'period'}`,
+      `${biz.name} · ${periodLabel}`,
+      `Ref ${reportRef} · Net Profit GHS ${preview.financialSummary.netProfit.toFixed(2)} · Audit ${preview.auditReport.healthScore}/100 · Started ${nextPeriodLabel}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { reason: 'fiscal_period_closed' });
+    res.status(201).json(record);
+  });
+
+  // Reopen a closed accounting period (CEO-only, preserves immutable audit trail)
+  app.post('/api/workspace/fiscal-periods/:id/reopen', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can reopen a closed accounting period.' });
+      return;
+    }
+    const rec = (db.fiscalPeriodClosings || []).find((c) => c.id === req.params.id);
+    if (!rec) {
+      res.status(404).json({ error: 'Closed period record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, rec.businessId, res)) return;
+    if (rec.status === 'reopened') {
+      res.status(409).json({ error: 'This accounting period is already reopened.' });
+      return;
+    }
+    const reason = String(req.body?.reason || '').trim().slice(0, 1000);
+    if (!reason) {
+      res.status(400).json({ error: 'Please provide a reason for reopening this closed period.' });
+      return;
+    }
+    rec.status = 'reopened';
+    rec.reopenedAt = new Date().toISOString();
+    rec.reopenedBy = req.authUser!.fullName;
+    rec.reopenReason = reason;
+    appendAudit(db, req.authUser!, 'reopened closed accounting period', `${rec.businessName} · ${rec.periodLabel}`, `Ref ${rec.reportRef} · Reason: ${reason}`);
+    saveDb(db);
+    broadcastWorkspaceEvent(db, rec.businessId, 'workspace:updated', { reason: 'fiscal_period_reopened' });
+    res.json(rec);
+  });
+
+  // Get single closed accounting period report
+  app.get('/api/workspace/fiscal-periods/:id', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({ error: 'Only the CEO / Administrator can view closed period reports.' });
+      return;
+    }
+    const rec = (db.fiscalPeriodClosings || []).find((c) => c.id === req.params.id);
+    if (!rec) {
+      res.status(404).json({ error: 'Closed period record not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, rec.businessId, res)) return;
+    res.json(rec);
   });
 
   const parseClockMinutes = (hhmm: string, fallback = 8 * 60): number => {
@@ -24891,7 +25850,7 @@ async function startServer() {
     res.json(rec);
   });
 
-  app.post('/api/workspace/hr/letters', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/workspace/hr/letters', requireAuth, async (req: AuthedRequest, res) => {
     const db = getDb();
     if (!assertBusinessAccess(db, req.authUser!, req.body.businessId, res)) return;
     const recipientName = String(req.body.recipientName || '').trim();
@@ -24899,12 +25858,16 @@ async function startServer() {
       res.status(400).json({ error: 'Recipient name is required.' });
       return;
     }
-    const token = `ltr-${Date.now().toString(36)}`;
-    const letter = {
+    const letterType: HrLetter['letterType'] =
+      req.body.letterType === 'appointment' ? 'appointment' : 'offer';
+    const applicationId = req.body.applicationId ? String(req.body.applicationId).trim() : undefined;
+    const token = `ltr-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const letter: HrLetter = {
       id: `let-${Date.now()}`,
       businessId: req.body.businessId,
+      applicationId,
       token,
-      letterType: req.body.letterType || 'offer',
+      letterType,
       recipientName,
       recipientEmail: String(req.body.recipientEmail || '').trim(),
       recipientPhone: String(req.body.recipientPhone || '').trim(),
@@ -24916,9 +25879,33 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.hrLetters.unshift(letter);
+    if (applicationId) {
+      const appRec = db.jobApplications.find((a) => a.id === applicationId);
+      if (appRec) {
+        if (letterType === 'offer') appRec.offerLetterToken = token;
+        else appRec.appointmentLetterToken = token;
+      }
+    }
+    const biz = db.businesses.find((x) => x.id === letter.businessId);
+    const orgName = biz?.name || db.settings.groupName || "G'GAP";
+    const baseUrl = getPaymentBaseUrl(biz, req).replace(/\/+$/, '');
+    const publicUrl = `${baseUrl}/offer/${token}`;
+    let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
+    if (letter.recipientPhone) {
+      const first = letter.recipientName.trim().split(/\s+/)[0];
+      const msg =
+        letterType === 'offer'
+          ? `${orgName}: Dear ${first}, your official OFFER LETTER for ${letter.roleTitle} is ready. Please read it carefully and respond (Accept, Reject, or Accept with a Condition): ${publicUrl}`
+          : `${orgName}: Dear ${first}, your official APPOINTMENT LETTER for ${letter.roleTitle} is ready. View & download here: ${publicUrl}`;
+      smsNotification = await sendApplicantProgressSms(db, {
+        businessId: letter.businessId,
+        phone: letter.recipientPhone,
+        message: msg,
+      });
+    }
     appendAudit(db, req.authUser!, `issued ${letter.letterType} letter`, letter.recipientName, letter.roleTitle);
     saveDb(db);
-    res.status(201).json(letter);
+    res.status(201).json({ ...letter, publicUrl, smsNotification });
   });
 
   app.patch('/api/workspace/hr/letters/:id', requireAuth, (req: AuthedRequest, res) => {

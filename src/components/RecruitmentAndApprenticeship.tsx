@@ -338,6 +338,13 @@ export function RecruitmentAdminPage() {
     expectedSalary: '',
     offeredSalary: '',
   });
+  const [interviewPrompt, setInterviewPrompt] = useState<{
+    app: JobApplication;
+    date: string;
+    time: string;
+    location: string;
+    notes: string;
+  } | null>(null);
   const [letterTemplateId, setLetterTemplateId] = useState('');
   const [letterSubject, setLetterSubject] = useState('');
   const [letterBody, setLetterBody] = useState('');
@@ -586,11 +593,25 @@ export function RecruitmentAdminPage() {
   };
 
   const moveStage = async (appId: string, status: JobApplicationStatus) => {
+    const targetApp = applications.find((a) => a.id === appId);
+    if (status === 'interview' && targetApp && targetApp.status !== 'interview') {
+      setInterviewPrompt({
+        app: targetApp,
+        date: targetApp.interviewDate || '',
+        time: targetApp.interviewTime || '',
+        location: targetApp.interviewLocation || activeBusiness?.address || '',
+        notes: targetApp.interviewNotes || '',
+      });
+      return;
+    }
     try {
       const res = (await api.updateJobApplication(appId, {
         status,
         reviewed: true,
-      })) as JobApplication & { smsNotification?: { ok: boolean; detail: string } | null };
+      })) as JobApplication & {
+        smsNotification?: { ok: boolean; detail: string } | null;
+        letterUrl?: string;
+      };
       await refreshWorkspace();
       const stageLabel = RECRUIT_STAGES.find((s) => s.id === status)?.shortLabel || status;
       const smsNote = res?.smsNotification
@@ -598,9 +619,54 @@ export function RecruitmentAdminPage() {
           ? ' · SMS sent to applicant'
           : ' · SMS not sent (check SMS settings)'
         : '';
-      toast(`Moved applicant to ${stageLabel}${smsNote}`);
+      const linkNote = res?.letterUrl ? ' · Official letter link generated' : '';
+      toast(`Moved applicant to ${stageLabel}${linkNote}${smsNote}`);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to update stage', 'error');
+    }
+  };
+
+  const confirmInterviewSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!interviewPrompt) return;
+    const date = interviewPrompt.date.trim();
+    const time = interviewPrompt.time.trim();
+    const location = interviewPrompt.location.trim();
+    if (!date || !time || !location) {
+      toast('Interview date, time, and venue are all required.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = (await api.updateJobApplication(interviewPrompt.app.id, {
+        status: 'interview',
+        interviewDate: date,
+        interviewTime: time,
+        interviewLocation: location,
+        interviewNotes: interviewPrompt.notes.trim(),
+        reviewed: true,
+      })) as JobApplication & { smsNotification?: { ok: boolean; detail: string } | null };
+      await refreshWorkspace();
+      if (selectedAppId === interviewPrompt.app.id) {
+        setInterviewDraft((prev) => ({
+          ...prev,
+          interviewDate: date,
+          interviewTime: time,
+          interviewLocation: location,
+          interviewNotes: interviewPrompt.notes.trim(),
+        }));
+      }
+      setInterviewPrompt(null);
+      const smsNote = res?.smsNotification
+        ? res.smsNotification.ok
+          ? ' · SMS sent with date, time & venue'
+          : ' · SMS not sent (check SMS settings)'
+        : '';
+      toast(`Interview scheduled for ${date} at ${time}${smsNote}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not schedule interview', 'error');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -616,23 +682,35 @@ export function RecruitmentAdminPage() {
   const saveInterviewDetails = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedApp) return;
+    const nextDate = interviewDraft.interviewDate.trim();
+    const nextTime = interviewDraft.interviewTime.trim();
+    const nextLocation = interviewDraft.interviewLocation.trim();
+    const movingToInterview =
+      Boolean(nextDate) &&
+      (selectedApp.status === 'submitted' || selectedApp.status === 'shortlisted');
+    if (movingToInterview && (!nextTime || !nextLocation)) {
+      toast('Please enter interview date, time, and venue before moving to Interview.', 'error');
+      return;
+    }
     setBusy(true);
     try {
-      await api.updateJobApplication(selectedApp.id, {
-        interviewDate: interviewDraft.interviewDate,
-        interviewTime: interviewDraft.interviewTime,
-        interviewLocation: interviewDraft.interviewLocation,
+      const res = (await api.updateJobApplication(selectedApp.id, {
+        interviewDate: nextDate,
+        interviewTime: nextTime,
+        interviewLocation: nextLocation,
         interviewNotes: interviewDraft.interviewNotes,
         expectedSalary: interviewDraft.expectedSalary ? Number(interviewDraft.expectedSalary) : undefined,
         offeredSalary: interviewDraft.offeredSalary ? Number(interviewDraft.offeredSalary) : undefined,
-        status:
-          interviewDraft.interviewDate && selectedApp.status === 'submitted'
-            ? 'interview'
-            : selectedApp.status,
+        status: movingToInterview ? 'interview' : selectedApp.status,
         reviewed: true,
-      });
+      })) as JobApplication & { smsNotification?: { ok: boolean; detail: string } | null };
       await refreshWorkspace();
-      toast('Interview & compensation details saved');
+      const smsNote = res?.smsNotification
+        ? res.smsNotification.ok
+          ? ' · SMS sent with date, time & venue'
+          : ' · SMS not sent (check SMS settings)'
+        : '';
+      toast(`Interview & compensation details saved${smsNote}`);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Save failed', 'error');
     } finally {
@@ -650,6 +728,7 @@ export function RecruitmentAdminPage() {
           : 'offer';
       const letter = await api.createHrLetter({
         businessId: bizId,
+        applicationId: selectedApp.id,
         recipientName: selectedApp.fullName,
         recipientEmail: selectedApp.email,
         recipientPhone: selectedApp.phone,
@@ -660,11 +739,16 @@ export function RecruitmentAdminPage() {
         body: `${letterSubject}\n\n${letterBody}`,
       });
       await refreshWorkspace();
-      const offerLink = `${window.location.origin}/offer/${letter.token}`;
+      const offerLink = letter.publicUrl || `${window.location.origin}/offer/${letter.token}`;
       if (navigator.clipboard) {
         await navigator.clipboard.writeText(offerLink).catch(() => undefined);
       }
-      toast('Letter issued & public offer link copied to clipboard');
+      const smsNote = letter.smsNotification
+        ? letter.smsNotification.ok
+          ? ' · SMS sent with link'
+          : ' · SMS not sent (check SMS settings)'
+        : '';
+      toast(`Letter issued & link copied${smsNote}`);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not issue letter', 'error');
     } finally {
@@ -2086,6 +2170,96 @@ export function RecruitmentAdminPage() {
                   </p>
                 </div>
 
+                {(() => {
+                  const linkedLetters = (workspace?.hrLetters || []).filter(
+                    (l) =>
+                      l.applicationId === selectedApp.id ||
+                      (selectedApp.offerLetterToken && l.token === selectedApp.offerLetterToken) ||
+                      (selectedApp.appointmentLetterToken &&
+                        l.token === selectedApp.appointmentLetterToken)
+                  );
+                  if (linkedLetters.length === 0) return null;
+                  return (
+                    <div className="rounded-sm border border-border p-3 space-y-2.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Official letters &amp; applicant response
+                      </p>
+                      <div className="space-y-2">
+                        {linkedLetters.map((ltr) => {
+                          const publicLink = `${window.location.origin}/offer/${ltr.token}`;
+                          const statusClass =
+                            ltr.status === 'accepted'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                              : ltr.status === 'accepted_with_conditions'
+                                ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
+                                : ltr.status === 'declined'
+                                  ? 'bg-destructive/15 text-destructive border-destructive/30'
+                                  : 'bg-muted text-muted-foreground border-border';
+                          const statusLabel =
+                            ltr.status === 'accepted_with_conditions'
+                              ? 'Accepted with Conditions'
+                              : ltr.status === 'accepted'
+                                ? 'Accepted'
+                                : ltr.status === 'declined'
+                                  ? 'Rejected'
+                                  : 'Awaiting response';
+                          return (
+                            <div
+                              key={ltr.id}
+                              className="rounded-xs border border-border/70 bg-muted/20 p-2.5 space-y-1.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold text-foreground">
+                                  {ltr.letterType === 'appointment'
+                                    ? 'Appointment Letter'
+                                    : 'Offer Letter'}
+                                </span>
+                                <span
+                                  className={`rounded-xs border px-2 py-0.5 text-[11px] font-semibold ${statusClass}`}
+                                >
+                                  {statusLabel}
+                                </span>
+                              </div>
+                              {ltr.status === 'accepted_with_conditions' && ltr.conditionText && (
+                                <div className="rounded-xs border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-foreground">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 mb-0.5">
+                                    Applicant&apos;s Conditions
+                                  </p>
+                                  <p className="whitespace-pre-line">{ltr.conditionText}</p>
+                                </div>
+                              )}
+                              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void navigator.clipboard
+                                      ?.writeText(publicLink)
+                                      .then(() => toast('Letter link copied to clipboard'))
+                                      .catch(() => toast(publicLink));
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-xs border border-border bg-card px-2 py-1 text-[11px] font-medium hover:bg-secondary cursor-pointer"
+                                >
+                                  <Copy className="size-3" />
+                                  Copy link
+                                </button>
+                                <a
+                                  href={publicLink}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-xs border border-border bg-card px-2 py-1 text-[11px] font-medium text-primary hover:bg-secondary"
+                                >
+                                  <ExternalLink className="size-3" />
+                                  Open letter
+                                </a>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {selectedApp.questionSnapshot && selectedApp.questionSnapshot.length > 0 && (
                   <details className="rounded-sm border border-border bg-muted/20 p-3">
                     <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wider text-foreground">
@@ -2510,6 +2684,101 @@ export function RecruitmentAdminPage() {
                 className="h-10 rounded-sm bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
               >
                 {busy ? 'Hiring…' : 'Confirm hire & add to payroll'}
+              </button>
+            </div>
+          </form>
+        </ModalShell>
+      )}
+
+      {/* SCHEDULE INTERVIEW MODAL (Required when moving applicant to Interview stage) */}
+      {interviewPrompt && (
+        <ModalShell
+          title="Schedule interview"
+          subtitle={`${interviewPrompt.app.fullName} · ${interviewPrompt.app.vacancyTitle}`}
+          onClose={() => setInterviewPrompt(null)}
+          maxWidth="max-w-lg"
+        >
+          <form onSubmit={confirmInterviewSchedule} className="space-y-4">
+            <div className="rounded-sm border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+              Please set the <strong>date, time, and venue</strong> below. All three details will be
+              sent automatically in the interview SMS to{' '}
+              <strong>{interviewPrompt.app.phone || interviewPrompt.app.fullName}</strong>.
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-foreground mb-1">
+                  Interview date *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={interviewPrompt.date}
+                  onChange={(e) =>
+                    setInterviewPrompt((prev) => (prev ? { ...prev, date: e.target.value } : prev))
+                  }
+                  className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-foreground mb-1">
+                  Interview time *
+                </label>
+                <input
+                  type="time"
+                  required
+                  value={interviewPrompt.time}
+                  onChange={(e) =>
+                    setInterviewPrompt((prev) => (prev ? { ...prev, time: e.target.value } : prev))
+                  }
+                  className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-foreground mb-1">
+                Venue / location *
+              </label>
+              <input
+                type="text"
+                required
+                value={interviewPrompt.location}
+                onChange={(e) =>
+                  setInterviewPrompt((prev) =>
+                    prev ? { ...prev, location: e.target.value } : prev
+                  )
+                }
+                placeholder="e.g. Head Office Conference Room, Kumasi"
+                className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-foreground mb-1">
+                Notes (optional)
+              </label>
+              <textarea
+                rows={2}
+                value={interviewPrompt.notes}
+                onChange={(e) =>
+                  setInterviewPrompt((prev) => (prev ? { ...prev, notes: e.target.value } : prev))
+                }
+                placeholder="Documents to bring, panel contact, directions…"
+                className="w-full rounded-sm border border-border bg-background px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setInterviewPrompt(null)}
+                className="h-10 rounded-sm border border-border px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="h-10 rounded-sm bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60 cursor-pointer"
+              >
+                {busy ? 'Scheduling…' : 'Schedule & send SMS'}
               </button>
             </div>
           </form>

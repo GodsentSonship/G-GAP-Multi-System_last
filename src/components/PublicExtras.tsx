@@ -1511,6 +1511,8 @@ export function PublicOfferPage({ token }: { token: string }) {
   const [data, setData] = useState<{ letter: HrLetter; business?: Business } | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [showConditionForm, setShowConditionForm] = useState(false);
+  const [conditionText, setConditionText] = useState('');
 
   useEffect(() => {
     setLoading(true);
@@ -1521,18 +1523,35 @@ export function PublicOfferPage({ token }: { token: string }) {
       .finally(() => setLoading(false));
   }, [token]);
 
-  async function respond(decision: 'accepted' | 'declined') {
+  async function respond(
+    decision: 'accepted' | 'declined' | 'accepted_with_conditions',
+    conditions?: string
+  ) {
+    if (decision === 'accepted_with_conditions' && !String(conditions || '').trim()) {
+      toast('Please enter your condition(s) before submitting.', 'error');
+      return;
+    }
     setBusy(true);
     try {
-      const updated = await api.respondPublicOffer(token, decision);
+      const updated = await api.respondPublicOffer(token, decision, conditions);
       setData((d) => (d ? { ...d, letter: updated } : d));
-      toast(`Offer ${decision}.`);
+      setShowConditionForm(false);
+      if (decision === 'accepted') toast('Offer accepted. Thank you!');
+      else if (decision === 'declined') toast('Offer rejected.');
+      else toast('Conditional acceptance submitted successfully.');
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
       setBusy(false);
     }
   }
+
+  const letterStatusLabel = (status: HrLetter['status']) => {
+    if (status === 'accepted_with_conditions') return 'Accepted with Conditions';
+    if (status === 'accepted') return 'Accepted';
+    if (status === 'declined') return 'Rejected';
+    return 'Awaiting Response';
+  };
 
   return (
     <div className="min-h-screen bg-secondary/40 px-4 py-10">
@@ -1565,9 +1584,19 @@ export function PublicOfferPage({ token }: { token: string }) {
               <div className="text-right text-sm">
                 <div className="font-semibold">{data.letter.recipientName}</div>
                 <div className="text-xs text-muted-foreground">Role: {data.letter.roleTitle}</div>
-                <div className="text-xs text-muted-foreground">Status: {data.letter.status}</div>
+                <div className="text-xs text-muted-foreground">
+                  Status: {letterStatusLabel(data.letter.status)}
+                </div>
               </div>
             </div>
+
+            {data.letter.letterType === 'offer' && data.letter.status === 'pending' && (
+              <div className="rounded-lg border border-primary/25 bg-primary/5 px-4 py-3 text-sm text-foreground">
+                Please read this offer letter carefully. Once you have reviewed all terms and
+                conditions, choose your response below: <strong>Accept Offer</strong>,{' '}
+                <strong>Reject Offer</strong>, or <strong>Accept with a Condition</strong>.
+              </div>
+            )}
 
             <div className="whitespace-pre-line text-sm leading-7 text-foreground">{data.letter.body}</div>
 
@@ -1602,7 +1631,36 @@ export function PublicOfferPage({ token }: { token: string }) {
               </div>
             )}
 
-            <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+            {data.letter.letterType === 'offer' && data.letter.status !== 'pending' && (
+              <div
+                className={`rounded-lg border p-4 text-sm space-y-1.5 ${
+                  data.letter.status === 'accepted'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                    : data.letter.status === 'accepted_with_conditions'
+                      ? 'border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+                      : 'border-destructive/30 bg-destructive/10 text-destructive'
+                }`}
+              >
+                <p className="font-semibold">
+                  Your response has been recorded: {letterStatusLabel(data.letter.status)}
+                </p>
+                {data.letter.respondedAt && (
+                  <p className="text-xs opacity-80">
+                    Submitted on {new Date(data.letter.respondedAt).toLocaleString()}
+                  </p>
+                )}
+                {data.letter.status === 'accepted_with_conditions' && data.letter.conditionText && (
+                  <div className="mt-2 rounded-md border border-amber-500/30 bg-card/80 p-3 text-foreground">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
+                      Submitted condition(s)
+                    </p>
+                    <p className="whitespace-pre-line text-sm">{data.letter.conditionText}</p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="no-print space-y-4 border-t border-border pt-4">
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -1643,24 +1701,82 @@ export function PublicOfferPage({ token }: { token: string }) {
                   Print letter
                 </button>
               </div>
-              {data.letter.status === 'pending' && (
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => respond('declined')}
-                    className="min-h-[44px] rounded-md border border-destructive/40 px-4 text-sm font-medium text-destructive hover:bg-destructive/10 cursor-pointer"
-                  >
-                    Decline
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => respond('accepted')}
-                    className="min-h-[44px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground hover:bg-primary/90 cursor-pointer"
-                  >
-                    Accept offer
-                  </button>
+
+              {data.letter.letterType === 'offer' && data.letter.status === 'pending' && (
+                <div className="space-y-4 rounded-lg border border-border bg-muted/30 p-4">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Submit your decision
+                  </p>
+                  <div className="flex flex-wrap gap-2.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => respond('accepted')}
+                      className="min-h-[44px] rounded-md bg-emerald-600 px-5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                    >
+                      Accept Offer
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setShowConditionForm((prev) => !prev)}
+                      className="min-h-[44px] rounded-md border border-amber-500/50 bg-amber-500/10 px-4 text-sm font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-60 cursor-pointer"
+                    >
+                      Accept with a Condition
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => respond('declined')}
+                      className="min-h-[44px] rounded-md border border-destructive/40 px-4 text-sm font-semibold text-destructive hover:bg-destructive/10 disabled:opacity-60 cursor-pointer"
+                    >
+                      Reject Offer
+                    </button>
+                  </div>
+
+                  {showConditionForm && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void respond('accepted_with_conditions', conditionText);
+                      }}
+                      className="space-y-3 border-t border-border pt-3"
+                    >
+                      <div>
+                        <label
+                          htmlFor="offer-condition-text"
+                          className="block text-sm font-medium text-foreground mb-1"
+                        >
+                          State your condition(s) for accepting this offer
+                        </label>
+                        <textarea
+                          id="offer-condition-text"
+                          required
+                          rows={4}
+                          value={conditionText}
+                          onChange={(e) => setConditionText(e.target.value)}
+                          placeholder="e.g. Proposed start date, salary adjustment, work schedule, relocation support…"
+                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
+                        />
+                      </div>
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowConditionForm(false)}
+                          className="min-h-[40px] rounded-md border border-border px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={busy || !conditionText.trim()}
+                          className="min-h-[40px] rounded-md bg-amber-600 px-5 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-60 cursor-pointer"
+                        >
+                          {busy ? 'Submitting…' : 'Submit Conditional Acceptance'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               )}
             </div>

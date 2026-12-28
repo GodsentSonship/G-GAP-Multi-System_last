@@ -56,6 +56,7 @@ import {
   WarehouseDashboard,
 } from './BusinessDashboards';
 import { SachetWaterDashboard } from './SachetWaterPages';
+import { TopCustomersPerformanceCard } from './TopCustomersPerformanceCard';
 import type {
   Business,
   BusinessPaymentSettings,
@@ -568,6 +569,17 @@ export function GlobalHubPage() {
           </div>
         </section>
       )}
+
+      {/* Customers Performance — Top 5 to Reward (CEO Dashboard) */}
+      <TopCustomersPerformanceCard
+        businesses={businesses}
+        customers={customers}
+        invoices={invoices}
+        payments={payments}
+        currency={activeBusiness?.currency || 'GHS'}
+        onOpenCustomers={() => navigate('/sales/customers')}
+        onToast={(msg) => toast(msg)}
+      />
 
       {/* Customer Satisfaction Section */}
       {isAdmin && (

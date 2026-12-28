@@ -25,6 +25,7 @@ import {
 import { AuthPage, OnboardingPage, RecoverAccessPage, SetPasswordPage } from './components/AuthViews';
 import { OpeningWelcomePage } from './components/OpeningWelcomePage';
 import { NewYearGreetingModal } from './components/NewYearGreetingModal';
+import { YearEndClosePage } from './components/YearEndClosePage';
 import { WorkspaceShell } from './components/WorkspaceShell';
 import {
   BusinessDetailPage,
@@ -547,6 +548,7 @@ function AppRouter() {
     if (path === '/finance/assets') return <AssetRegisterPage />;
     if (path === '/finance/loans') return <BusinessLoansPage />;
     if (path === '/finance/insurance') return <InsuranceManagementPage />;
+    if (path === '/finance/year-end') return <YearEndClosePage />;
     if (path === '/finance/audit') return <AuditLogPage />;
 
     // Payroll & HR

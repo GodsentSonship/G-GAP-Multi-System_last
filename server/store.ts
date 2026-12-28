@@ -37,6 +37,7 @@ import type {
   FormQuestionSection,
   Employee,
   ExpenseRecord,
+  FiscalPeriodClosingRecord,
   FixedAsset,
   FreeApprenticeshipGrant,
   GlobalSettings,
@@ -118,6 +119,7 @@ export interface DatabaseState {
   momoJournal: MomoJournalEntry[];
   journalEntries: JournalEntry[];
   archivedJournalEntries: JournalEntry[];
+  fiscalPeriodClosings?: FiscalPeriodClosingRecord[];
   employees: Employee[];
   payrollRuns: PayrollRun[];
   payePayments?: PayePaymentRecord[];
