@@ -1803,7 +1803,7 @@ function buildJobStageEmail(
     interviewNotes?: string;
     offeredSalary?: number;
   },
-  extra?: { staffNumber?: string; loginEmail?: string; letterUrl?: string }
+  extra?: { staffNumber?: string; loginEmail?: string; letterUrl?: string; expiresAt?: string }
 ): { subject: string; text: string; html: string } {
   const details: { label: string; value: string }[] = [
     { label: 'Position', value: appRec.vacancyTitle },
@@ -1846,7 +1846,8 @@ function buildJobStageEmail(
       if (appRec.interviewLocation) details.push({ label: 'Location / Venue', value: appRec.interviewLocation });
       if (appRec.interviewNotes) details.push({ label: 'Notes', value: appRec.interviewNotes });
       break;
-    case 'offer':
+    case 'offer': {
+      const deadlineLabel = extra?.expiresAt ? formatOfferDeadlineGmt(extra.expiresAt) : '';
       subject = `Job Offer: ${appRec.vacancyTitle} — ${orgName}`;
       heading = 'Congratulations — Job Offer';
       paragraphs = [
@@ -1855,14 +1856,21 @@ function buildJobStageEmail(
         extra?.letterUrl
           ? `Please read your official offer letter carefully and submit your response (Accept, Reject, or Accept with a Condition) here: ${extra.letterUrl}`
           : 'Please contact our HR office to confirm your acceptance and onboarding schedule.',
+        deadlineLabel
+          ? `Important: This offer is valid for 24 hours (one full working day) and closes on ${deadlineLabel}.`
+          : 'Important: This offer is valid for 24 hours (one full working day) from the time it was sent.',
       ];
       if (appRec.offeredSalary && appRec.offeredSalary > 0) {
         details.push({ label: 'Offered Salary', value: `GH₵${appRec.offeredSalary.toFixed(2)}` });
+      }
+      if (deadlineLabel) {
+        details.push({ label: 'Response Deadline (24h)', value: deadlineLabel });
       }
       if (extra?.letterUrl) {
         details.push({ label: 'Offer Letter Link', value: extra.letterUrl });
       }
       break;
+    }
     case 'hired':
       subject = `Welcome to ${orgName}: ${appRec.vacancyTitle}`;
       heading = `Welcome aboard, ${appRec.fullName}!`;
@@ -2007,6 +2015,37 @@ function buildApprenticeshipStageEmail(
   return { subject, text, html };
 }
 
+const OFFER_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function formatOfferDeadlineGmt(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  return (
+    new Date(ts).toLocaleString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'UTC',
+    }) + ' GMT'
+  );
+}
+
+function syncOfferExpiry(letter: HrLetter): boolean {
+  if (
+    letter.letterType === 'offer' &&
+    letter.status === 'pending' &&
+    letter.expiresAt &&
+    Date.now() > Date.parse(letter.expiresAt)
+  ) {
+    letter.status = 'expired';
+    return true;
+  }
+  return false;
+}
+
 function buildJobStageSms(
   orgName: string,
   appRec: {
@@ -2019,7 +2058,7 @@ function buildJobStageSms(
     interviewLocation?: string;
     offeredSalary?: number;
   },
-  extra?: { staffNumber?: string; loginEmail?: string; letterUrl?: string }
+  extra?: { staffNumber?: string; loginEmail?: string; letterUrl?: string; expiresAt?: string }
 ): string {
   const first = (appRec.fullName || 'Applicant').trim().split(/\s+/)[0];
   switch (appRec.status) {
@@ -2038,10 +2077,13 @@ function buildJobStageSms(
         appRec.offeredSalary && appRec.offeredSalary > 0
           ? ` Salary: GHS ${appRec.offeredSalary.toFixed(2)}.`
           : '';
+      const deadlineText = extra?.expiresAt
+        ? ` Respond within 24 hours (closes ${formatOfferDeadlineGmt(extra.expiresAt)}).`
+        : ' Respond within 24 hours of receiving this offer.';
       const linkPart = extra?.letterUrl
-        ? ` Please read your offer letter and respond (Accept, Reject, or Accept with a Condition): ${extra.letterUrl}`
+        ? ` Read & respond (Accept, Reject, or Accept with a Condition): ${extra.letterUrl}`
         : ' Check your email/HR office for your official offer letter.';
-      return `${orgName}: Congratulations ${first}! You have a JOB OFFER for ${appRec.vacancyTitle}.${pay}${linkPart}`;
+      return `${orgName}: Congratulations ${first}! You have a JOB OFFER for ${appRec.vacancyTitle}.${pay}${deadlineText}${linkPart}`;
     }
     case 'hired': {
       const staff = extra?.staffNumber ? ` Staff No: ${extra.staffNumber}.` : '';
@@ -2092,12 +2134,13 @@ function ensureJobHrLetter(
         : `Letter of Appointment — ${appRec.vacancyTitle}`;
     const defaultBody =
       letterType === 'offer'
-        ? `Dear ${appRec.fullName},\n\nWe are pleased to offer you the position of ${appRec.vacancyTitle} at ${orgName}, with an indicative monthly salary of GHS ${salaryGhs.toFixed(2)}, expected to commence on ${startDate}.\n\nPlease read the terms of this offer carefully and submit your response (Accept, Reject, or Accept with a Condition) using the buttons below.\n\nWe look forward to welcoming you to the team.\n\nSincerely,\nHuman Resources\n${orgName}`
+        ? `Dear ${appRec.fullName},\n\nWe are pleased to offer you the position of ${appRec.vacancyTitle} at ${orgName}, with an indicative monthly salary of GHS ${salaryGhs.toFixed(2)}, expected to commence on ${startDate}.\n\nPlease read the terms of this offer carefully and submit your response (Accept, Reject, or Accept with a Condition) using the buttons below within 24 hours (one full working day) of receiving this offer.\n\nWe look forward to welcoming you to the team.\n\nSincerely,\nHuman Resources\n${orgName}`
         : `Dear ${appRec.fullName},\n\nWe are pleased to formally confirm your appointment as ${appRec.vacancyTitle} at ${orgName}${extra?.staffNumber ? ` (Staff No: ${extra.staffNumber})` : ''}, effective ${startDate}, at a monthly basic salary of GHS ${salaryGhs.toFixed(2)}.\n\nPlease keep a copy of this official appointment letter for your records and contact HR for your onboarding schedule.\n\nWelcome to the team!\n\nSincerely,\nHuman Resources\n${orgName}`;
     const finalSubject = (customSubject || defaultSubject).trim();
     const finalBody = (customBody || defaultBody).trim();
+    const nowMs = Date.now();
     existing = {
-      id: `let-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      id: `let-${nowMs}-${crypto.randomBytes(2).toString('hex')}`,
       businessId: bizId,
       applicationId: appRec.id,
       token,
@@ -2112,9 +2155,14 @@ function ensureJobHrLetter(
         ? finalBody
         : `${finalSubject}\n\n${finalBody}`,
       status: 'pending',
-      createdAt: new Date().toISOString(),
+      ...(letterType === 'offer'
+        ? { expiresAt: new Date(nowMs + OFFER_WINDOW_MS).toISOString() }
+        : {}),
+      createdAt: new Date(nowMs).toISOString(),
     };
     db.hrLetters.unshift(existing);
+  } else if (letterType === 'offer' && existing.status === 'pending' && !existing.expiresAt) {
+    existing.expiresAt = new Date(Date.now() + OFFER_WINDOW_MS).toISOString();
   }
   if (letterType === 'offer') {
     appRec.offerLetterToken = existing.token;
@@ -4727,16 +4775,24 @@ async function startServer() {
       res.status(404).json({ error: 'Offer or appointment letter not found.' });
       return;
     }
+    if (syncOfferExpiry(letter)) {
+      saveDb(db);
+    }
     const biz = db.businesses.find((b) => b.id === letter.businessId);
     res.json({ letter, business: biz ? sanitizeBusinessForPublic(biz) : undefined });
   });
 
-  app.post('/api/public/offer/:token/respond', publicSubmitRateLimiter, (req, res) => {
+  app.post('/api/public/offer/:token/respond', publicSubmitRateLimiter, async (req, res) => {
     const db = getDb();
     const tok = String(req.params.token || '').trim();
     const letter = db.hrLetters.find((l) => (l.token ? l.token === tok : l.id === tok));
     if (!letter) {
       res.status(404).json({ error: 'Offer or appointment letter not found.' });
+      return;
+    }
+    if (syncOfferExpiry(letter) || letter.status === 'expired') {
+      saveDb(db);
+      res.status(410).json({ error: 'This offer has expired and is now closed.' });
       return;
     }
     if (
@@ -4759,6 +4815,13 @@ async function startServer() {
       return;
     }
     if (rawDecision === 'accepted_with_conditions') {
+      if (letter.reviewStatus === 'countered') {
+        res.status(400).json({
+          error:
+            'Your previous condition(s) were already reviewed. Please choose Accept Offer or Reject Offer within the 24-hour window.',
+        });
+        return;
+      }
       const conditionText = String(req.body?.conditionText || '').trim().slice(0, 2000);
       if (!conditionText) {
         res.status(400).json({
@@ -4767,9 +4830,59 @@ async function startServer() {
         return;
       }
       letter.conditionText = conditionText;
+      letter.reviewStatus = 'pending_review';
     }
     letter.status = rawDecision;
     letter.respondedAt = new Date().toISOString();
+    if (rawDecision === 'accepted_with_conditions') {
+      db.auditLogs.unshift({
+        id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        userId: `applicant-${letter.applicationId || letter.id}`,
+        userName: letter.recipientName,
+        action: 'submitted conditional offer acceptance',
+        entity: letter.recipientName,
+        detail: `Pending CEO / Hiring Officer review — ${letter.roleTitle}`,
+        createdAt: letter.respondedAt,
+      });
+      if (db.auditLogs.length > 80) db.auditLogs.length = 80;
+      const biz = db.businesses.find((b) => b.id === letter.businessId);
+      const ceoUser = db.users.find((u) => u.role === 'ceo' && u.active && u.phone);
+      const alertPhone = ceoUser?.phone || biz?.phone || '';
+      if (alertPhone) {
+        const orgName = biz?.name || db.settings.groupName || "G'GAP";
+        try {
+          await sendApplicantProgressSms(db, {
+            businessId: letter.businessId,
+            phone: alertPhone,
+            message: `${orgName}: ${letter.recipientName} accepted the ${letter.roleTitle} offer WITH CONDITION(S). Please log in to Recruitment to review and approve or decline with a reason.`,
+          });
+        } catch {
+          // Notification failure should never block the applicant response.
+        }
+      }
+    } else if (rawDecision === 'accepted') {
+      db.auditLogs.unshift({
+        id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        userId: `applicant-${letter.applicationId || letter.id}`,
+        userName: letter.recipientName,
+        action: 'accepted offer',
+        entity: letter.recipientName,
+        detail: letter.roleTitle,
+        createdAt: letter.respondedAt,
+      });
+      if (db.auditLogs.length > 80) db.auditLogs.length = 80;
+    } else {
+      db.auditLogs.unshift({
+        id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        userId: `applicant-${letter.applicationId || letter.id}`,
+        userName: letter.recipientName,
+        action: 'rejected offer',
+        entity: letter.recipientName,
+        detail: letter.roleTitle,
+        createdAt: letter.respondedAt,
+      });
+      if (db.auditLogs.length > 80) db.auditLogs.length = 80;
+    }
     saveDb(db);
     broadcastWorkspaceEvent(db, letter.businessId, 'workspace:updated', {
       reason: 'offer_response',
@@ -18479,6 +18592,72 @@ async function startServer() {
     }
     if (b.signatoryName !== undefined) db.settings.signatoryName = String(b.signatoryName).trim();
     if (b.signatoryTitle !== undefined) db.settings.signatoryTitle = String(b.signatoryTitle).trim();
+    if (b.customerRewardRanges !== undefined) {
+      if (!Array.isArray(b.customerRewardRanges)) {
+        res.status(400).json({ error: 'Customer reward ranges must be a list.' });
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const cleanedRanges: Array<{
+        id: string;
+        period: 'week' | 'quarter' | 'year';
+        label: string;
+        minAmount: number;
+        maxAmount: number | null;
+        rewardDescription: string;
+        active: boolean;
+        updatedAt: string;
+        updatedBy: string;
+      }> = [];
+      for (const raw of b.customerRewardRanges.slice(0, 50)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const periodRaw = String(r.period || '').trim().toLowerCase();
+        if (periodRaw !== 'week' && periodRaw !== 'quarter' && periodRaw !== 'year') {
+          res.status(400).json({ error: 'Each reward range period must be week, quarter, or year.' });
+          return;
+        }
+        const label = String(r.label || '').trim().slice(0, 80);
+        if (!label) {
+          res.status(400).json({ error: 'Each reward range must have a label (e.g. Gold Tier).' });
+          return;
+        }
+        const minAmount = Number(r.minAmount);
+        if (!Number.isFinite(minAmount) || minAmount < 0) {
+          res.status(400).json({ error: `Invalid minimum amount for "${label}".` });
+          return;
+        }
+        const hasMax =
+          r.maxAmount !== undefined &&
+          r.maxAmount !== null &&
+          String(r.maxAmount).trim() !== '';
+        let maxAmount: number | null = null;
+        if (hasMax) {
+          const parsedMax = Number(r.maxAmount);
+          if (!Number.isFinite(parsedMax) || parsedMax < minAmount) {
+            res.status(400).json({
+              error: `Maximum amount for "${label}" must be empty or greater than or equal to minimum (${minAmount}).`,
+            });
+            return;
+          }
+          maxAmount = Math.round(parsedMax * 100) / 100;
+        }
+        cleanedRanges.push({
+          id:
+            String(r.id || '').trim().slice(0, 80) ||
+            `rwd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          period: periodRaw,
+          label,
+          minAmount: Math.round(minAmount * 100) / 100,
+          maxAmount,
+          rewardDescription: String(r.rewardDescription || '').trim().slice(0, 200),
+          active: r.active !== false,
+          updatedAt: nowIso,
+          updatedBy: req.authUser!.fullName,
+        });
+      }
+      db.settings.customerRewardRanges = cleanedRanges;
+    }
     if (b.website !== undefined && typeof b.website === 'object' && b.website !== null) {
       const merged = mergeWebsiteContent({
         ...mergeWebsiteContent(db.settings?.website),
@@ -19012,16 +19191,19 @@ async function startServer() {
     let emailNotification: EmailNotificationLog | null = null;
     let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
     let letterUrl: string | undefined;
+    let offerExpiresAt: string | undefined;
     if (appRec.status !== prevStatus) {
       const bizId = vac?.businessId || db.businesses[0]?.id || '';
       const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
       if (appRec.status === 'offer') {
-        letterUrl = ensureJobHrLetter(db, bizId, appRec, 'offer', req).url;
+        const offerRes = ensureJobHrLetter(db, bizId, appRec, 'offer', req);
+        letterUrl = offerRes.url;
+        offerExpiresAt = offerRes.letter.expiresAt;
       } else if (appRec.status === 'hired') {
         letterUrl = ensureJobHrLetter(db, bizId, appRec, 'appointment', req).url;
       }
       if (appRec.email) {
-        const mail = buildJobStageEmail(orgName, appRec, { letterUrl });
+        const mail = buildJobStageEmail(orgName, appRec, { letterUrl, expiresAt: offerExpiresAt });
         emailNotification = await sendApplicantProgressEmail(db, {
           businessId: bizId,
           to: appRec.email,
@@ -19036,7 +19218,7 @@ async function startServer() {
         smsNotification = await sendApplicantProgressSms(db, {
           businessId: bizId,
           phone: appRec.phone,
-          message: buildJobStageSms(orgName, appRec, { letterUrl }),
+          message: buildJobStageSms(orgName, appRec, { letterUrl, expiresAt: offerExpiresAt }),
         });
       }
     }
@@ -25862,8 +26044,11 @@ async function startServer() {
       req.body.letterType === 'appointment' ? 'appointment' : 'offer';
     const applicationId = req.body.applicationId ? String(req.body.applicationId).trim() : undefined;
     const token = `ltr-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const nowMs = Date.now();
+    const expiresAt =
+      letterType === 'offer' ? new Date(nowMs + OFFER_WINDOW_MS).toISOString() : undefined;
     const letter: HrLetter = {
-      id: `let-${Date.now()}`,
+      id: `let-${nowMs}`,
       businessId: req.body.businessId,
       applicationId,
       token,
@@ -25873,10 +26058,11 @@ async function startServer() {
       recipientPhone: String(req.body.recipientPhone || '').trim(),
       roleTitle: String(req.body.roleTitle || 'Staff').trim(),
       salaryGhs: Math.max(0, Number(req.body.salaryGhs || 0)),
-      startDate: req.body.startDate || new Date().toISOString().slice(0, 10),
+      startDate: req.body.startDate || new Date(nowMs).toISOString().slice(0, 10),
       body: String(req.body.body || '').trim(),
       status: 'pending' as const,
-      createdAt: new Date().toISOString(),
+      ...(expiresAt ? { expiresAt } : {}),
+      createdAt: new Date(nowMs).toISOString(),
     };
     db.hrLetters.unshift(letter);
     if (applicationId) {
@@ -25895,7 +26081,7 @@ async function startServer() {
       const first = letter.recipientName.trim().split(/\s+/)[0];
       const msg =
         letterType === 'offer'
-          ? `${orgName}: Dear ${first}, your official OFFER LETTER for ${letter.roleTitle} is ready. Please read it carefully and respond (Accept, Reject, or Accept with a Condition): ${publicUrl}`
+          ? `${orgName}: Dear ${first}, your official OFFER LETTER for ${letter.roleTitle} is ready. Respond within 24 hours (closes ${formatOfferDeadlineGmt(expiresAt)}). Read & respond (Accept, Reject, or Accept with a Condition): ${publicUrl}`
           : `${orgName}: Dear ${first}, your official APPOINTMENT LETTER for ${letter.roleTitle} is ready. View & download here: ${publicUrl}`;
       smsNotification = await sendApplicantProgressSms(db, {
         businessId: letter.businessId,
@@ -25929,6 +26115,137 @@ async function startServer() {
     appendAudit(db, req.authUser!, `edited ${letter.letterType} letter`, letter.recipientName, letter.roleTitle);
     saveDb(db);
     res.json(letter);
+  });
+
+  app.post('/api/workspace/hr/letters/:id/review-offer', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const letter = db.hrLetters.find((l) => l.id === req.params.id);
+    if (!letter) {
+      res.status(404).json({ error: 'Offer letter not found.' });
+      return;
+    }
+    if (letter.letterType !== 'offer') {
+      res.status(400).json({ error: 'Only job offer letters can be reviewed here.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, letter.businessId, res)) return;
+    if (letter.status !== 'accepted_with_conditions') {
+      res.status(409).json({
+        error: 'This offer does not currently have a conditional acceptance awaiting review.',
+      });
+      return;
+    }
+    const decision = String(req.body?.decision || '').trim().toLowerCase();
+    if (decision !== 'approved_employ' && decision !== 'countered') {
+      res.status(400).json({ error: 'Decision must be approved_employ or countered.' });
+      return;
+    }
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (decision === 'approved_employ') {
+      const note = String(req.body?.reason || '').trim().slice(0, 2000);
+      letter.reviewStatus = 'approved';
+      letter.reviewedBy = req.authUser!.fullName;
+      letter.reviewedAt = nowIso;
+      if (note) letter.reviewNote = note;
+      letter.conditionHistory = [
+        ...(letter.conditionHistory || []),
+        {
+          conditionText: letter.conditionText || '',
+          submittedAt: letter.respondedAt || nowIso,
+          ...(note ? { reviewNote: note } : {}),
+          reviewedBy: req.authUser!.fullName,
+          reviewedAt: nowIso,
+          outcome: 'approved',
+        },
+      ];
+      appendAudit(
+        db,
+        req.authUser!,
+        'approved conditional offer for employment',
+        letter.recipientName,
+        letter.roleTitle
+      );
+      saveDb(db);
+      broadcastWorkspaceEvent(db, letter.businessId, 'workspace:updated', {
+        reason: 'offer_review',
+      });
+      res.json(letter);
+      return;
+    }
+
+    const reason = String(req.body?.reason || '').trim().slice(0, 2000);
+    if (!reason) {
+      res.status(400).json({
+        error: 'Please enter the reason for declining the applicant condition(s).',
+      });
+      return;
+    }
+    letter.conditionHistory = [
+      ...(letter.conditionHistory || []),
+      {
+        conditionText: letter.conditionText || '',
+        submittedAt: letter.respondedAt || nowIso,
+        reviewNote: reason,
+        reviewedBy: req.authUser!.fullName,
+        reviewedAt: nowIso,
+        outcome: 'countered',
+      },
+    ];
+    letter.status = 'pending';
+    letter.reviewStatus = 'countered';
+    letter.reviewNote = reason;
+    letter.reviewedBy = req.authUser!.fullName;
+    letter.reviewedAt = nowIso;
+    letter.reopenedAt = nowIso;
+    letter.expiresAt = new Date(nowMs + OFFER_WINDOW_MS).toISOString();
+
+    const biz = db.businesses.find((x) => x.id === letter.businessId);
+    const orgName = biz?.name || db.settings.groupName || "G'GAP";
+    const baseUrl = getPaymentBaseUrl(biz, req).replace(/\/+$/, '');
+    const publicUrl = `${baseUrl}/offer/${letter.token}`;
+    const deadlineLabel = formatOfferDeadlineGmt(letter.expiresAt);
+    const first = letter.recipientName.trim().split(/\s+/)[0];
+
+    let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
+    if (letter.recipientPhone) {
+      const msg = `${orgName}: Dear ${first}, management reviewed your condition(s) for ${letter.roleTitle}. Reason: ${reason}. Your offer remains open for 24 hours (closes ${deadlineLabel}) for you to reconsider and accept or reject: ${publicUrl}`;
+      smsNotification = await sendApplicantProgressSms(db, {
+        businessId: letter.businessId,
+        phone: letter.recipientPhone,
+        message: msg,
+      });
+    }
+    if (letter.recipientEmail) {
+      try {
+        await sendApplicantProgressEmail(db, {
+          businessId: letter.businessId,
+          to: letter.recipientEmail,
+          applicantName: letter.recipientName,
+          scope: 'recruitment',
+          applicationId: letter.applicationId || letter.id,
+          stage: 'offer',
+          subject: `Offer Review Update (24 Hours to Reconsider): ${letter.roleTitle} — ${orgName}`,
+          text: `Dear ${letter.recipientName},\n\nManagement has reviewed the condition(s) you submitted for the ${letter.roleTitle} offer at ${orgName}.\n\nReason:\n${reason}\n\nYour original offer remains open for 24 hours (one full working day) and closes on ${deadlineLabel}. Please review and choose Accept Offer or Reject Offer here:\n${publicUrl}\n\nSincerely,\nHuman Resources\n${orgName}`,
+          html: `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#111;"><p>Dear ${escapeEmailHtml(letter.recipientName)},</p><p>Management has reviewed the condition(s) you submitted for the <strong>${escapeEmailHtml(letter.roleTitle)}</strong> offer at <strong>${escapeEmailHtml(orgName)}</strong>.</p><div style="background:#f8fafc;border-left:4px solid #f59e0b;padding:12px 16px;margin:16px 0;"><strong>Reason:</strong><br/>${escapeEmailHtml(reason)}</div><p>Your offer remains open for <strong>24 hours (one full working day)</strong> and closes on <strong>${escapeEmailHtml(deadlineLabel)}</strong>.</p><p><a href="${escapeEmailHtml(publicUrl)}" style="display:inline-block;background:#0f172a;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:600;">Review &amp; Respond to Offer</a></p><p style="font-size:12px;color:#64748b;">Or open: ${escapeEmailHtml(publicUrl)}</p></div>`,
+        });
+      } catch {
+        // Email failure should not block the review action.
+      }
+    }
+    appendAudit(
+      db,
+      req.authUser!,
+      'declined offer conditions and reopened 24h window',
+      letter.recipientName,
+      `${letter.roleTitle} — closes ${deadlineLabel}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, letter.businessId, 'workspace:updated', {
+      reason: 'offer_review',
+    });
+    res.json({ ...letter, publicUrl, smsNotification });
   });
 
   app.post('/api/workspace/hr/resignations', requireAuth, (req: AuthedRequest, res) => {

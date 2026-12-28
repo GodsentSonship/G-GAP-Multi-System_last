@@ -5,10 +5,21 @@ import {
   Copy,
   ExternalLink,
   MessageSquare,
+  Plus,
+  Save,
+  SlidersHorizontal,
+  Trash2,
   Trophy,
   Users,
+  X,
 } from 'lucide-react';
-import type { Business, Customer, Invoice, Payment } from '../types/ggap';
+import type {
+  Business,
+  Customer,
+  CustomerRewardRange,
+  Invoice,
+  Payment,
+} from '../types/ggap';
 import { formatMoney } from '../lib/format';
 import { getInvoiceCollectibleBalance } from '../lib/writtenOffDebt';
 
@@ -22,10 +33,23 @@ interface RankedCustomerRow {
   businessNames: string[];
   totalPaid: number;
   totalInvoiced: number;
+  metricVal: number;
   outstandingAllTime: number;
   invoiceCount: number;
   paymentCount: number;
   sharePct: number;
+  matchedTier: CustomerRewardRange | null;
+  amountToQualify: number | null;
+}
+
+interface DraftRangeRow {
+  id: string;
+  period: CustomerPerfPeriod;
+  label: string;
+  minAmount: string;
+  maxAmount: string;
+  rewardDescription: string;
+  active: boolean;
 }
 
 function getPeriodBounds(period: CustomerPerfPeriod, now = new Date()): {
@@ -47,7 +71,6 @@ function getPeriodBounds(period: CustomerPerfPeriod, now = new Date()): {
     dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
   if (period === 'week') {
-    // Monday-based week
     const dayOfWeek = (now.getDay() + 6) % 7;
     const start = new Date(y, m, d - dayOfWeek);
     const end = new Date(y, m, d - dayOfWeek + 6);
@@ -85,12 +108,38 @@ function formatWaPhone(phone: string): string {
   return digits;
 }
 
+function formatRangeBounds(range: CustomerRewardRange, currency: string): string {
+  const minStr = formatMoney(range.minAmount, currency);
+  if (range.maxAmount === undefined || range.maxAmount === null) {
+    return `${minStr}+`;
+  }
+  return `${minStr} – ${formatMoney(range.maxAmount, currency)}`;
+}
+
+function matchRewardTier(
+  amount: number,
+  activeRanges: CustomerRewardRange[]
+): CustomerRewardRange | null {
+  if (activeRanges.length === 0) return null;
+  const matches = activeRanges.filter(
+    (r) =>
+      amount >= r.minAmount &&
+      (r.maxAmount === undefined || r.maxAmount === null || amount <= r.maxAmount)
+  );
+  if (matches.length === 0) return null;
+  // Pick the highest achieved tier when ranges overlap
+  return matches.sort((a, b) => b.minAmount - a.minAmount)[0];
+}
+
 export function TopCustomersPerformanceCard({
   businesses,
   customers,
   invoices,
   payments,
   currency = 'GHS',
+  rewardRanges = [],
+  isCeo = false,
+  onSaveRewardRanges,
   onOpenCustomers,
   onToast,
 }: {
@@ -99,20 +148,117 @@ export function TopCustomersPerformanceCard({
   invoices: Invoice[];
   payments: Payment[];
   currency?: string;
+  rewardRanges?: CustomerRewardRange[];
+  isCeo?: boolean;
+  onSaveRewardRanges?: (ranges: CustomerRewardRange[]) => Promise<void>;
   onOpenCustomers?: () => void;
   onToast?: (msg: string) => void;
 }) {
   const [period, setPeriod] = useState<CustomerPerfPeriod>('quarter');
   const [bizFilter, setBizFilter] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<'top5' | 'qualifying'>('top5');
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [savingRanges, setSavingRanges] = useState(false);
+  const [draftRanges, setDraftRanges] = useState<DraftRangeRow[]>([]);
 
   const bounds = useMemo(() => getPeriodBounds(period), [period]);
+
+  const activePeriodRanges = useMemo(
+    () =>
+      rewardRanges
+        .filter((r) => r.period === period && r.active)
+        .sort((a, b) => a.minAmount - b.minAmount),
+    [rewardRanges, period]
+  );
+
+  const openEditor = () => {
+    const existing: DraftRangeRow[] = rewardRanges.map((r) => ({
+      id: r.id,
+      period: r.period,
+      label: r.label,
+      minAmount: String(r.minAmount),
+      maxAmount: r.maxAmount === undefined || r.maxAmount === null ? '' : String(r.maxAmount),
+      rewardDescription: r.rewardDescription || '',
+      active: r.active,
+    }));
+    setDraftRanges(existing);
+    setEditorOpen(true);
+  };
+
+  const addDraftRange = () => {
+    const currentCount = draftRanges.filter((r) => r.period === period).length;
+    setDraftRanges((prev) => [
+      ...prev,
+      {
+        id: `rwd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        period,
+        label: currentCount === 0 ? 'Standard Reward' : `Tier ${currentCount + 1}`,
+        minAmount: '',
+        maxAmount: '',
+        rewardDescription: '',
+        active: true,
+      },
+    ]);
+  };
+
+  const updateDraftRow = (id: string, patch: Partial<DraftRangeRow>) => {
+    setDraftRanges((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  };
+
+  const removeDraftRow = (id: string) => {
+    setDraftRanges((prev) => prev.filter((r) => r.id !== id));
+  };
+
+  const handleSaveRanges = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveRewardRanges) return;
+    const payload: CustomerRewardRange[] = [];
+    for (const row of draftRanges) {
+      const label = row.label.trim();
+      if (!label) {
+        onToast?.('Each reward range must have a tier label.');
+        return;
+      }
+      const minAmount = Number(row.minAmount);
+      if (!Number.isFinite(minAmount) || minAmount < 0 || row.minAmount.trim() === '') {
+        onToast?.(`Enter a valid minimum amount for "${label}".`);
+        return;
+      }
+      let maxAmount: number | null = null;
+      if (row.maxAmount.trim() !== '') {
+        const parsedMax = Number(row.maxAmount);
+        if (!Number.isFinite(parsedMax) || parsedMax < minAmount) {
+          onToast?.(`Maximum amount for "${label}" must be empty or >= minimum.`);
+          return;
+        }
+        maxAmount = parsedMax;
+      }
+      payload.push({
+        id: row.id,
+        period: row.period,
+        label,
+        minAmount,
+        maxAmount,
+        rewardDescription: row.rewardDescription.trim(),
+        active: row.active,
+      });
+    }
+    setSavingRanges(true);
+    try {
+      await onSaveRewardRanges(payload);
+      setEditorOpen(false);
+      onToast?.('Customer reward limits saved.');
+    } catch (err) {
+      onToast?.((err as Error).message || 'Could not save reward limits.');
+    } finally {
+      setSavingRanges(false);
+    }
+  };
 
   const stats = useMemo(() => {
     const bizMap = new Map(businesses.map((b) => [b.id, b.name]));
     const custById = new Map(customers.map((c) => [c.id, c]));
-    const custByName = new Map(
-      customers.map((c) => [c.name.trim().toLowerCase(), c])
-    );
+    const custByName = new Map(customers.map((c) => [c.name.trim().toLowerCase(), c]));
 
     const resolveKey = (customerId?: string, customerName?: string) => {
       if (customerId && custById.has(customerId)) return `id:${customerId}`;
@@ -130,7 +276,6 @@ export function TopCustomersPerformanceCard({
 
     const matchesBiz = (bizId: string) => bizFilter === 'all' || bizId === bizFilter;
 
-    // Outstanding balances across active invoices (helps CEO see if a top customer has clean credit)
     const outstandingByKey = new Map<string, number>();
     for (const inv of invoices) {
       if (!matchesBiz(inv.businessId)) continue;
@@ -215,49 +360,70 @@ export function TopCustomersPerformanceCard({
     }
 
     const baseTotal = periodTotalPaid > 0 ? periodTotalPaid : periodTotalInvoiced;
+    const lowestMin =
+      activePeriodRanges.length > 0
+        ? Math.min(...activePeriodRanges.map((r) => r.minAmount))
+        : null;
 
-    const ranked: RankedCustomerRow[] = Array.from(agg.values())
+    const allRanked: RankedCustomerRow[] = Array.from(agg.values())
       .sort(
         (a, b) =>
           b.totalPaid - a.totalPaid ||
           b.totalInvoiced - a.totalInvoiced ||
           b.invoiceCount - a.invoiceCount
       )
-      .slice(0, 5)
       .map((r) => {
-        const scoreVal = periodTotalPaid > 0 ? r.totalPaid : r.totalInvoiced;
+        const roundedPaid = Math.round(r.totalPaid * 100) / 100;
+        const roundedInvoiced = Math.round(r.totalInvoiced * 100) / 100;
+        const metricVal = periodTotalPaid > 0 ? roundedPaid : roundedInvoiced;
+        const matchedTier = matchRewardTier(metricVal, activePeriodRanges);
+        const amountToQualify =
+          !matchedTier && lowestMin !== null && metricVal < lowestMin
+            ? Math.round((lowestMin - metricVal) * 100) / 100
+            : null;
         return {
           key: r.key,
           customerId: r.customerId,
           customerName: r.customerName,
           phone: r.phone,
           businessNames: Array.from(r.bizSet),
-          totalPaid: Math.round(r.totalPaid * 100) / 100,
-          totalInvoiced: Math.round(r.totalInvoiced * 100) / 100,
+          totalPaid: roundedPaid,
+          totalInvoiced: roundedInvoiced,
+          metricVal,
           outstandingAllTime: Math.round((outstandingByKey.get(r.key) || 0) * 100) / 100,
           invoiceCount: r.invoiceCount,
           paymentCount: r.paymentCount,
-          sharePct: baseTotal > 0 ? Math.round((scoreVal / baseTotal) * 1000) / 10 : 0,
+          sharePct: baseTotal > 0 ? Math.round((metricVal / baseTotal) * 1000) / 10 : 0,
+          matchedTier,
+          amountToQualify,
         };
       });
 
-    const top5Paid = ranked.reduce((s, r) => s + r.totalPaid, 0);
+    const top5 = allRanked.slice(0, 5);
+    const qualifying = allRanked.filter((r) => r.matchedTier !== null);
+    const top5Paid = top5.reduce((s, r) => s + r.totalPaid, 0);
     const top5Share =
       periodTotalPaid > 0 ? Math.round((top5Paid / periodTotalPaid) * 1000) / 10 : 0;
 
     return {
-      ranked,
+      top5,
+      qualifying,
       periodTotalPaid,
       periodTotalInvoiced,
       top5Paid,
       top5Share,
       totalActiveCustomers: agg.size,
-      maxMetric: Math.max(
-        1,
-        ...ranked.map((r) => (periodTotalPaid > 0 ? r.totalPaid : r.totalInvoiced))
-      ),
+      maxMetric: Math.max(1, ...allRanked.map((r) => r.metricVal)),
+      usingInvoicedFallback: periodTotalPaid <= 0 && periodTotalInvoiced > 0,
     };
-  }, [businesses, customers, invoices, payments, bounds, bizFilter]);
+  }, [businesses, customers, invoices, payments, bounds, bizFilter, activePeriodRanges]);
+
+  const displayedRows =
+    viewMode === 'qualifying' && activePeriodRanges.length > 0
+      ? stats.qualifying
+      : stats.top5;
+
+  const periodDraftRows = draftRanges.filter((r) => r.period === period);
 
   const rankBadgeClass = (idx: number) => {
     if (idx === 0) return 'bg-amber-400/20 text-amber-800 dark:text-amber-300 border-amber-400/50';
@@ -266,18 +432,13 @@ export function TopCustomersPerformanceCard({
     return 'bg-muted text-muted-foreground border-border';
   };
 
-  const rewardLabel = (idx: number) => {
-    if (idx === 0) return '1st · Top Reward';
-    if (idx === 1) return '2nd · Gold Tier';
-    if (idx === 2) return '3rd · Silver Tier';
-    return `#${idx + 1}`;
-  };
-
   const periodTabs: Array<{ id: CustomerPerfPeriod; label: string }> = [
     { id: 'week', label: 'Week' },
     { id: 'quarter', label: 'Quarter' },
     { id: 'year', label: 'Year' },
   ];
+
+  const periodTitle = period === 'week' ? 'Weekly' : period === 'quarter' ? 'Quarterly' : 'Yearly';
 
   return (
     <section
@@ -291,10 +452,10 @@ export function TopCustomersPerformanceCard({
             className="flex items-center gap-2 text-base font-semibold"
           >
             <Trophy className="size-5 text-amber-500" />
-            Customers Performance — Top 5 to Reward
+            Customers Performance — Top 5 &amp; Reward Qualifiers
           </h2>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Highest-paying customers for <strong>{bounds.label}</strong> to recognize and reward.
+            Highest-paying customers for <strong>{bounds.label}</strong> matched against CEO reward limits.
           </p>
         </div>
 
@@ -330,6 +491,20 @@ export function TopCustomersPerformanceCard({
               </button>
             ))}
           </div>
+          {isCeo && onSaveRewardRanges && (
+            <button
+              type="button"
+              onClick={() => (editorOpen ? setEditorOpen(false) : openEditor())}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-semibold cursor-pointer transition-colors ${
+                editorOpen
+                  ? 'border-primary bg-primary/10 text-primary'
+                  : 'border-border bg-background hover:bg-secondary'
+              }`}
+            >
+              <SlidersHorizontal className="size-3.5" />
+              Reward Limits
+            </button>
+          )}
           {onOpenCustomers && (
             <button
               type="button"
@@ -342,6 +517,219 @@ export function TopCustomersPerformanceCard({
           )}
         </div>
       </div>
+
+      {/* Active reward range strip for current period */}
+      {!editorOpen && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs ${
+            activePeriodRanges.length > 0
+              ? 'border-emerald-500/30 bg-emerald-500/5'
+              : 'border-dashed border-border bg-muted/20'
+          }`}
+        >
+          {activePeriodRanges.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-foreground">
+                Active {periodTitle} Reward Limits:
+              </span>
+              {activePeriodRanges.map((r) => (
+                <span
+                  key={r.id}
+                  title={r.rewardDescription || undefined}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-card px-2 py-0.5 text-[11px] font-medium text-foreground"
+                >
+                  <strong className="text-emerald-700 dark:text-emerald-300">{r.label}:</strong>
+                  <span className="tabular-nums">{formatRangeBounds(r, currency)}</span>
+                  {r.rewardDescription ? (
+                    <span className="text-muted-foreground">({r.rewardDescription})</span>
+                  ) : null}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <span className="text-muted-foreground">
+              No {period} reward limits set yet.{' '}
+              {isCeo && onSaveRewardRanges
+                ? 'Click "Reward Limits" to set minimum and maximum qualifying amounts.'
+                : 'Ask the CEO to configure reward limits for this period.'}
+            </span>
+          )}
+
+          {activePeriodRanges.length > 0 && (
+            <div className="inline-flex rounded-md border border-border bg-background p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('top5')}
+                className={`rounded-sm px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                  viewMode === 'top5'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                Top 5
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('qualifying')}
+                className={`rounded-sm px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                  viewMode === 'qualifying'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                All Qualifying ({stats.qualifying.length})
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* CEO Inline Reward Limit Editor */}
+      {editorOpen && isCeo && onSaveRewardRanges && (
+        <form
+          onSubmit={handleSaveRanges}
+          className="rounded-lg border border-primary/30 bg-muted/25 p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">
+                Configure {periodTitle} Customer Reward Limits
+              </h3>
+              <p className="text-[11px] text-muted-foreground">
+                Any customer whose {stats.usingInvoicedFallback ? 'invoiced total' : 'verified payments'} for the{' '}
+                <strong>{period}</strong> falls within a limit range qualifies for that reward. Leave Max blank for &ldquo;and above&rdquo;.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditorOpen(false)}
+              aria-label="Close reward limits editor"
+              className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground cursor-pointer"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+
+          {periodDraftRows.length === 0 ? (
+            <div className="rounded-md border border-dashed border-border bg-card px-4 py-5 text-center text-xs text-muted-foreground">
+              No reward limits configured for <strong>{periodTitle}</strong> yet. Add a range below.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {periodDraftRows.map((row) => (
+                <div
+                  key={row.id}
+                  className="grid gap-2.5 rounded-md border border-border bg-card p-3 sm:grid-cols-12 items-end"
+                >
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                      Tier / Label *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={row.label}
+                      onChange={(e) => updateDraftRow(row.id, { label: e.target.value })}
+                      placeholder="e.g. Gold Reward"
+                      className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/25"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                      Min ({currency}) *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min="0"
+                      step="0.01"
+                      value={row.minAmount}
+                      onChange={(e) => updateDraftRow(row.id, { minAmount: e.target.value })}
+                      placeholder="1000"
+                      className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/25"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                      Max ({currency})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={row.maxAmount}
+                      onChange={(e) => updateDraftRow(row.id, { maxAmount: e.target.value })}
+                      placeholder="No limit"
+                      className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/25"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                      Reward Description
+                    </label>
+                    <input
+                      type="text"
+                      value={row.rewardDescription}
+                      onChange={(e) =>
+                        updateDraftRow(row.id, { rewardDescription: e.target.value })
+                      }
+                      placeholder="e.g. 5% discount / Gift hamper"
+                      className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/25"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 flex items-center justify-end gap-2 h-9">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={row.active}
+                        onChange={(e) => updateDraftRow(row.id, { active: e.target.checked })}
+                        className="rounded border-border"
+                      />
+                      Active
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => removeDraftRow(row.id)}
+                      aria-label="Remove reward limit"
+                      className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              onClick={addDraftRange}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-semibold hover:bg-secondary cursor-pointer"
+            >
+              <Plus className="size-3.5" />
+              Add {periodTitle} Range
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEditorOpen(false)}
+                className="h-9 rounded-md border border-border px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingRanges}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60 cursor-pointer"
+              >
+                <Save className="size-3.5" />
+                {savingRanges ? 'Saving…' : 'Save Reward Limits'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
 
       {/* Period Summary Strip */}
       <div className="grid gap-3 sm:grid-cols-3">
@@ -369,44 +757,58 @@ export function TopCustomersPerformanceCard({
         </div>
         <div className="rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
           <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-            Active Buying Customers
+            Qualifying for Reward
           </div>
-          <div className="mt-0.5 text-lg font-semibold tabular-nums">
-            {stats.totalActiveCustomers}
+          <div className="mt-0.5 text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
+            {activePeriodRanges.length > 0 ? stats.qualifying.length : '—'}
           </div>
           <div className="text-[11px] text-muted-foreground">
-            Ranked by verified payments received
+            {activePeriodRanges.length > 0
+              ? `of ${stats.totalActiveCustomers} active customers meet limit`
+              : `${stats.totalActiveCustomers} active buying customers`}
           </div>
         </div>
       </div>
 
-      {/* Top 5 Leaderboard */}
-      {stats.ranked.length === 0 ? (
+      {/* Leaderboard / Qualifiers */}
+      {displayedRows.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border py-10 text-center">
           <Users className="size-8 text-muted-foreground/45 mb-2" />
           <p className="text-sm font-medium text-foreground">
-            No customer sales recorded for this {period} yet
+            {viewMode === 'qualifying' && activePeriodRanges.length > 0
+              ? `No customers have reached a ${period} reward limit yet`
+              : `No customer sales recorded for this ${period} yet`}
           </p>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Switch between Week, Quarter, and Year to compare top-performing customers.
+            {viewMode === 'qualifying' && activePeriodRanges.length > 0
+              ? 'Switch back to Top 5 to see how close current customers are to qualifying.'
+              : 'Switch between Week, Quarter, and Year to compare top-performing customers.'}
           </p>
         </div>
       ) : (
         <div className="space-y-2.5">
-          {stats.ranked.map((row, idx) => {
-            const metricVal = stats.periodTotalPaid > 0 ? row.totalPaid : row.totalInvoiced;
-            const barWidth = Math.max(4, (metricVal / stats.maxMetric) * 100);
+          {displayedRows.map((row, idx) => {
+            const barWidth = Math.max(4, (row.metricVal / stats.maxMetric) * 100);
             const waPhone = formatWaPhone(row.phone);
+            const rewardNote = row.matchedTier
+              ? ` You qualified for our ${row.matchedTier.label}${
+                  row.matchedTier.rewardDescription
+                    ? ` (${row.matchedTier.rewardDescription})`
+                    : ''
+                }!`
+              : '';
             const thankYouMsg = encodeURIComponent(
-              `Hello ${row.customerName}, thank you for being one of our top valued customers this ${period}! We truly appreciate your continued loyalty and would love to recognize you with a special reward.`
+              `Hello ${row.customerName}, thank you for being one of our valued customers this ${period}!${rewardNote} We truly appreciate your continued loyalty.`
             );
             return (
               <div
                 key={row.key}
                 className={`rounded-lg border p-3.5 transition-colors ${
-                  idx === 0
-                    ? 'border-amber-400/45 bg-amber-50/40 dark:bg-amber-950/15'
-                    : 'border-border bg-background/60'
+                  row.matchedTier
+                    ? 'border-emerald-500/40 bg-emerald-50/35 dark:bg-emerald-950/15'
+                    : idx === 0
+                      ? 'border-amber-400/45 bg-amber-50/40 dark:bg-amber-950/15'
+                      : 'border-border bg-background/60'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -421,9 +823,25 @@ export function TopCustomersPerformanceCard({
                         <span className="truncate text-sm font-semibold text-foreground">
                           {row.customerName}
                         </span>
-                        <span className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                          {rewardLabel(idx)}
-                        </span>
+                        {row.matchedTier ? (
+                          <span
+                            title={row.matchedTier.rewardDescription || undefined}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-200"
+                          >
+                            <Award className="size-3" />
+                            Qualifies: {row.matchedTier.label}
+                          </span>
+                        ) : activePeriodRanges.length > 0 ? (
+                          <span className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums">
+                            {row.amountToQualify !== null
+                              ? `${formatMoney(row.amountToQualify, currency)} to qualify`
+                              : 'Outside range'}
+                          </span>
+                        ) : (
+                          <span className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            #{idx + 1}
+                          </span>
+                        )}
                         {row.outstandingAllTime <= 0.01 && row.totalPaid > 0 && (
                           <span className="inline-flex items-center gap-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                             <CheckCircle2 className="size-3" />
@@ -436,6 +854,11 @@ export function TopCustomersPerformanceCard({
                         <span className="tabular-nums">
                           {row.invoiceCount} invoice{row.invoiceCount === 1 ? '' : 's'} · {row.paymentCount} payment{row.paymentCount === 1 ? '' : 's'}
                         </span>
+                        {row.matchedTier?.rewardDescription && (
+                          <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                            Reward: {row.matchedTier.rewardDescription}
+                          </span>
+                        )}
                         {bizFilter === 'all' && row.businessNames.length > 0 && (
                           <span className="truncate max-w-[260px]">
                             {row.businessNames.join(', ')}
@@ -494,13 +917,15 @@ export function TopCustomersPerformanceCard({
                 <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      idx === 0
-                        ? 'bg-amber-500'
-                        : idx === 1
-                          ? 'bg-primary'
-                          : idx === 2
-                            ? 'bg-orange-400'
-                            : 'bg-primary/65'
+                      row.matchedTier
+                        ? 'bg-emerald-500'
+                        : idx === 0
+                          ? 'bg-amber-500'
+                          : idx === 1
+                            ? 'bg-primary'
+                            : idx === 2
+                              ? 'bg-orange-400'
+                              : 'bg-primary/65'
                     }`}
                     style={{ width: `${barWidth}%` }}
                   />

@@ -1513,6 +1513,7 @@ export function PublicOfferPage({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
   const [showConditionForm, setShowConditionForm] = useState(false);
   const [conditionText, setConditionText] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     setLoading(true);
@@ -1522,6 +1523,14 @@ export function PublicOfferPage({ token }: { token: string }) {
       .catch(() => setData(null))
       .finally(() => setLoading(false));
   }, [token]);
+
+  useEffect(() => {
+    if (!data?.letter || data.letter.letterType !== 'offer' || data.letter.status !== 'pending' || !data.letter.expiresAt) {
+      return;
+    }
+    const id = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, [data?.letter]);
 
   async function respond(
     decision: 'accepted' | 'declined' | 'accepted_with_conditions',
@@ -1538,15 +1547,32 @@ export function PublicOfferPage({ token }: { token: string }) {
       setShowConditionForm(false);
       if (decision === 'accepted') toast('Offer accepted. Thank you!');
       else if (decision === 'declined') toast('Offer rejected.');
-      else toast('Conditional acceptance submitted successfully.');
+      else toast('Conditional acceptance submitted for review.');
     } catch (err) {
       toast((err as Error).message, 'error');
+      api
+        .getPublicOffer(token)
+        .then(setData)
+        .catch(() => {});
     } finally {
       setBusy(false);
     }
   }
 
-  const letterStatusLabel = (status: HrLetter['status']) => {
+  const expiresMs = data?.letter.expiresAt ? Date.parse(data.letter.expiresAt) : NaN;
+  const isExpired = Boolean(
+    data?.letter &&
+      data.letter.letterType === 'offer' &&
+      (data.letter.status === 'expired' ||
+        (data.letter.status === 'pending' && !Number.isNaN(expiresMs) && nowMs > expiresMs))
+  );
+  const remainingMs = !Number.isNaN(expiresMs) ? Math.max(0, expiresMs - nowMs) : 0;
+  const remainingHours = Math.floor(remainingMs / 3600000);
+  const remainingMins = Math.floor((remainingMs % 3600000) / 60000);
+  const isCountered = data?.letter.reviewStatus === 'countered';
+
+  const letterStatusLabel = (status: HrLetter['status'], expired?: boolean) => {
+    if (expired || status === 'expired') return 'Offer Closed / Expired';
     if (status === 'accepted_with_conditions') return 'Accepted with Conditions';
     if (status === 'accepted') return 'Accepted';
     if (status === 'declined') return 'Rejected';
@@ -1585,16 +1611,80 @@ export function PublicOfferPage({ token }: { token: string }) {
                 <div className="font-semibold">{data.letter.recipientName}</div>
                 <div className="text-xs text-muted-foreground">Role: {data.letter.roleTitle}</div>
                 <div className="text-xs text-muted-foreground">
-                  Status: {letterStatusLabel(data.letter.status)}
+                  Status: {letterStatusLabel(data.letter.status, isExpired)}
                 </div>
               </div>
             </div>
 
-            {data.letter.letterType === 'offer' && data.letter.status === 'pending' && (
-              <div className="rounded-lg border border-primary/25 bg-primary/5 px-4 py-3 text-sm text-foreground">
-                Please read this offer letter carefully. Once you have reviewed all terms and
-                conditions, choose your response below: <strong>Accept Offer</strong>,{' '}
-                <strong>Reject Offer</strong>, or <strong>Accept with a Condition</strong>.
+            {data.letter.letterType === 'offer' && data.letter.status === 'pending' && !isExpired && (
+              <div className="space-y-3">
+                {data.letter.expiresAt && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-sm text-amber-950 dark:text-amber-100">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <CalendarClock className="size-4 shrink-0" />
+                      <span>
+                        24-Hour Deadline:{' '}
+                        {new Date(data.letter.expiresAt).toLocaleString('en-GB', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          timeZone: 'UTC',
+                        })}{' '}
+                        GMT
+                      </span>
+                    </div>
+                    <span className="text-xs font-bold tabular-nums">
+                      {remainingHours}h {remainingMins}m remaining
+                    </span>
+                  </div>
+                )}
+
+                {isCountered && data.letter.reviewNote ? (
+                  <div className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-4 py-3 text-sm text-foreground space-y-1.5">
+                    <p className="font-semibold">
+                      Management Review Response
+                      {data.letter.reviewedBy ? ` — ${data.letter.reviewedBy}` : ''}
+                    </p>
+                    <p className="whitespace-pre-line">{data.letter.reviewNote}</p>
+                    <p className="text-xs text-muted-foreground pt-1">
+                      This offer has been re-opened for 24 hours (one full working day) for you to
+                      reconsider. Please choose <strong>Accept Offer</strong> or{' '}
+                      <strong>Reject Offer</strong> before the deadline closes.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-primary/25 bg-primary/5 px-4 py-3 text-sm text-foreground">
+                    Please read this offer letter carefully. Once you have reviewed all terms and
+                    conditions, choose your response below within 24 hours:{' '}
+                    <strong>Accept Offer</strong>, <strong>Reject Offer</strong>, or{' '}
+                    <strong>Accept with a Condition</strong>.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isExpired && (
+              <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-4 py-3.5 text-sm text-destructive space-y-1">
+                <p className="font-semibold flex items-center gap-2">
+                  <XCircle className="size-4 shrink-0" />
+                  Offer Closed / Expired
+                </p>
+                <p className="text-xs opacity-90">
+                  The 24-hour response window for this offer has ended
+                  {data.letter.expiresAt
+                    ? ` (${new Date(data.letter.expiresAt).toLocaleString('en-GB', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        timeZone: 'UTC',
+                      })} GMT)`
+                    : ''}
+                  . You can still download a copy of the letter for your records.
+                </p>
               </div>
             )}
 
@@ -1631,34 +1721,48 @@ export function PublicOfferPage({ token }: { token: string }) {
               </div>
             )}
 
-            {data.letter.letterType === 'offer' && data.letter.status !== 'pending' && (
-              <div
-                className={`rounded-lg border p-4 text-sm space-y-1.5 ${
-                  data.letter.status === 'accepted'
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
-                    : data.letter.status === 'accepted_with_conditions'
-                      ? 'border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200'
-                      : 'border-destructive/30 bg-destructive/10 text-destructive'
-                }`}
-              >
-                <p className="font-semibold">
-                  Your response has been recorded: {letterStatusLabel(data.letter.status)}
-                </p>
-                {data.letter.respondedAt && (
-                  <p className="text-xs opacity-80">
-                    Submitted on {new Date(data.letter.respondedAt).toLocaleString()}
+            {data.letter.letterType === 'offer' &&
+              data.letter.status !== 'pending' &&
+              data.letter.status !== 'expired' && (
+                <div
+                  className={`rounded-lg border p-4 text-sm space-y-1.5 ${
+                    data.letter.status === 'accepted'
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                      : data.letter.status === 'accepted_with_conditions'
+                        ? 'border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+                        : 'border-destructive/30 bg-destructive/10 text-destructive'
+                  }`}
+                >
+                  <p className="font-semibold">
+                    Your response has been recorded: {letterStatusLabel(data.letter.status)}
                   </p>
-                )}
-                {data.letter.status === 'accepted_with_conditions' && data.letter.conditionText && (
-                  <div className="mt-2 rounded-md border border-amber-500/30 bg-card/80 p-3 text-foreground">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
-                      Submitted condition(s)
+                  {data.letter.respondedAt && (
+                    <p className="text-xs opacity-80">
+                      Submitted on {new Date(data.letter.respondedAt).toLocaleString()}
                     </p>
-                    <p className="whitespace-pre-line text-sm">{data.letter.conditionText}</p>
-                  </div>
-                )}
-              </div>
-            )}
+                  )}
+                  {data.letter.status === 'accepted_with_conditions' && (
+                    <p className="text-xs opacity-90">
+                      Your condition(s) have been sent to the CEO / Hiring Officer for review. If
+                      approved, you will proceed to employment; otherwise, you will receive an SMS
+                      with the reason and a 24-hour window to reconsider.
+                    </p>
+                  )}
+                  {data.letter.status === 'accepted' && data.letter.reviewStatus === 'approved' && (
+                    <p className="text-xs opacity-90">
+                      Your submitted condition(s) were reviewed favourably by management.
+                    </p>
+                  )}
+                  {data.letter.status === 'accepted_with_conditions' && data.letter.conditionText && (
+                    <div className="mt-2 rounded-md border border-amber-500/30 bg-card/80 p-3 text-foreground">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
+                        Submitted condition(s)
+                      </p>
+                      <p className="whitespace-pre-line text-sm">{data.letter.conditionText}</p>
+                    </div>
+                  )}
+                </div>
+              )}
 
             <div className="no-print space-y-4 border-t border-border pt-4">
               <div className="flex flex-wrap gap-2">
@@ -1702,10 +1806,10 @@ export function PublicOfferPage({ token }: { token: string }) {
                 </button>
               </div>
 
-              {data.letter.letterType === 'offer' && data.letter.status === 'pending' && (
+              {data.letter.letterType === 'offer' && data.letter.status === 'pending' && !isExpired && (
                 <div className="space-y-4 rounded-lg border border-border bg-muted/30 p-4">
                   <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Submit your decision
+                    {isCountered ? 'Final decision within 24 hours' : 'Submit your decision'}
                   </p>
                   <div className="flex flex-wrap gap-2.5">
                     <button
@@ -1716,14 +1820,16 @@ export function PublicOfferPage({ token }: { token: string }) {
                     >
                       Accept Offer
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setShowConditionForm((prev) => !prev)}
-                      className="min-h-[44px] rounded-md border border-amber-500/50 bg-amber-500/10 px-4 text-sm font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-60 cursor-pointer"
-                    >
-                      Accept with a Condition
-                    </button>
+                    {!isCountered && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setShowConditionForm((prev) => !prev)}
+                        className="min-h-[44px] rounded-md border border-amber-500/50 bg-amber-500/10 px-4 text-sm font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-60 cursor-pointer"
+                      >
+                        Accept with a Condition
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={busy}
@@ -1734,7 +1840,7 @@ export function PublicOfferPage({ token }: { token: string }) {
                     </button>
                   </div>
 
-                  {showConditionForm && (
+                  {!isCountered && showConditionForm && (
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();

@@ -1667,6 +1667,18 @@ export interface AuditLogEntry {
   createdAt: string;
 }
 
+export interface CustomerRewardRange {
+  id: string;
+  period: 'week' | 'quarter' | 'year';
+  label: string;
+  minAmount: number;
+  maxAmount?: number | null;
+  rewardDescription?: string;
+  active: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface GlobalSettings {
   groupName: string;
   tagline: string;
@@ -1685,6 +1697,7 @@ export interface GlobalSettings {
   signatoryName?: string;
   signatoryTitle?: string;
   publicAppOrigin?: string;
+  customerRewardRanges?: CustomerRewardRange[];
   website?: WebsiteContentConfig;
 }
 
@@ -1845,9 +1858,23 @@ export interface HrLetter {
   salaryGhs: number;
   startDate: string;
   body: string;
-  status: 'pending' | 'accepted' | 'accepted_with_conditions' | 'declined';
+  status: 'pending' | 'accepted' | 'accepted_with_conditions' | 'declined' | 'expired';
   conditionText?: string;
   respondedAt?: string;
+  expiresAt?: string;
+  reopenedAt?: string;
+  reviewStatus?: 'pending_review' | 'approved' | 'countered';
+  reviewNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  conditionHistory?: Array<{
+    conditionText: string;
+    submittedAt: string;
+    reviewNote?: string;
+    reviewedBy?: string;
+    reviewedAt?: string;
+    outcome?: 'approved' | 'countered';
+  }>;
   createdAt: string;
 }
 

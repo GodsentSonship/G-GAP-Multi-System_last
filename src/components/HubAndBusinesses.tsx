@@ -577,6 +577,13 @@ export function GlobalHubPage() {
         invoices={invoices}
         payments={payments}
         currency={activeBusiness?.currency || 'GHS'}
+        rewardRanges={workspace?.settings?.customerRewardRanges || []}
+        isCeo={isCeo}
+        onSaveRewardRanges={async (ranges) => {
+          const { api } = await import('../lib/api');
+          await api.updateGlobalSettings({ customerRewardRanges: ranges });
+          await refreshWorkspace();
+        }}
         onOpenCustomers={() => navigate('/sales/customers')}
         onToast={(msg) => toast(msg)}
       />

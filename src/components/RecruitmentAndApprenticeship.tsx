@@ -345,6 +345,11 @@ export function RecruitmentAdminPage() {
     location: string;
     notes: string;
   } | null>(null);
+  const [reviewDraft, setReviewDraft] = useState<{
+    letterId: string;
+    reason: string;
+  } | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
   const [letterTemplateId, setLetterTemplateId] = useState('');
   const [letterSubject, setLetterSubject] = useState('');
   const [letterBody, setLetterBody] = useState('');
@@ -1308,10 +1313,23 @@ export function RecruitmentAdminPage() {
                                   <p className="text-xs font-bold uppercase tracking-tight text-foreground leading-snug">
                                     {app.fullName}
                                   </p>
-                                  {!app.reviewed && app.status === 'submitted' && (
-                                    <span className="shrink-0 rounded-xs bg-primary/10 px-1.5 py-0.5 text-[9px] font-bold uppercase text-primary">
-                                      New
+                                  {(workspace?.hrLetters || []).some(
+                                    (l) =>
+                                      (l.applicationId === app.id ||
+                                        (app.offerLetterToken && l.token === app.offerLetterToken)) &&
+                                      l.letterType === 'offer' &&
+                                      l.status === 'accepted_with_conditions'
+                                  ) ? (
+                                    <span className="shrink-0 rounded-xs bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-800 dark:text-amber-300 border border-amber-500/40">
+                                      Review
                                     </span>
+                                  ) : (
+                                    !app.reviewed &&
+                                    app.status === 'submitted' && (
+                                      <span className="shrink-0 rounded-xs bg-primary/10 px-1.5 py-0.5 text-[9px] font-bold uppercase text-primary">
+                                        New
+                                      </span>
+                                    )
                                   )}
                                 </div>
 
@@ -1434,6 +1452,17 @@ export function RecruitmentAdminPage() {
                             >
                               {app.fullName}
                             </button>
+                            {(workspace?.hrLetters || []).some(
+                              (l) =>
+                                (l.applicationId === app.id ||
+                                  (app.offerLetterToken && l.token === app.offerLetterToken)) &&
+                                l.letterType === 'offer' &&
+                                l.status === 'accepted_with_conditions'
+                            ) && (
+                              <span className="ml-2 inline-flex rounded-xs bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-800 dark:text-amber-300 border border-amber-500/40">
+                                Condition review
+                              </span>
+                            )}
                             <p className="text-xs text-muted-foreground">
                               {formatDateTime(app.submittedAt)}
                             </p>
@@ -2187,26 +2216,42 @@ export function RecruitmentAdminPage() {
                       <div className="space-y-2">
                         {linkedLetters.map((ltr) => {
                           const publicLink = `${window.location.origin}/offer/${ltr.token}`;
+                          const isExpired =
+                            ltr.letterType === 'offer' &&
+                            (ltr.status === 'expired' ||
+                              (ltr.status === 'pending' &&
+                                Boolean(ltr.expiresAt) &&
+                                Date.now() > Date.parse(ltr.expiresAt!)));
+                          const effectiveStatus = isExpired ? 'expired' : ltr.status;
                           const statusClass =
-                            ltr.status === 'accepted'
+                            effectiveStatus === 'accepted'
                               ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                              : ltr.status === 'accepted_with_conditions'
+                              : effectiveStatus === 'accepted_with_conditions'
                                 ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
-                                : ltr.status === 'declined'
+                                : effectiveStatus === 'declined' || effectiveStatus === 'expired'
                                   ? 'bg-destructive/15 text-destructive border-destructive/30'
-                                  : 'bg-muted text-muted-foreground border-border';
+                                  : ltr.reviewStatus === 'countered'
+                                    ? 'bg-sky-500/15 text-sky-800 dark:text-sky-300 border-sky-500/30'
+                                    : 'bg-muted text-muted-foreground border-border';
                           const statusLabel =
-                            ltr.status === 'accepted_with_conditions'
-                              ? 'Accepted with Conditions'
-                              : ltr.status === 'accepted'
-                                ? 'Accepted'
-                                : ltr.status === 'declined'
+                            effectiveStatus === 'accepted_with_conditions'
+                              ? 'Accepted with Conditions — Needs Review'
+                              : effectiveStatus === 'accepted'
+                                ? ltr.reviewStatus === 'approved'
+                                  ? 'Conditions Approved'
+                                  : 'Accepted'
+                                : effectiveStatus === 'declined'
                                   ? 'Rejected'
-                                  : 'Awaiting response';
+                                  : effectiveStatus === 'expired'
+                                    ? 'Expired / Closed'
+                                    : ltr.reviewStatus === 'countered'
+                                      ? 'Re-opened (24h window)'
+                                      : 'Awaiting response';
+                          const showDeclineForm = reviewDraft?.letterId === ltr.id;
                           return (
                             <div
                               key={ltr.id}
-                              className="rounded-xs border border-border/70 bg-muted/20 p-2.5 space-y-1.5 text-xs"
+                              className="rounded-xs border border-border/70 bg-muted/20 p-2.5 space-y-2 text-xs"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="font-semibold text-foreground">
@@ -2220,14 +2265,156 @@ export function RecruitmentAdminPage() {
                                   {statusLabel}
                                 </span>
                               </div>
-                              {ltr.status === 'accepted_with_conditions' && ltr.conditionText && (
-                                <div className="rounded-xs border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-foreground">
-                                  <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 mb-0.5">
-                                    Applicant&apos;s Conditions
+                              {ltr.letterType === 'offer' &&
+                                effectiveStatus === 'pending' &&
+                                ltr.expiresAt && (
+                                  <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                    <Clock className="size-3 shrink-0" />
+                                    24h deadline:{' '}
+                                    <span className="font-medium text-foreground">
+                                      {formatDateTime(ltr.expiresAt)}
+                                    </span>
                                   </p>
-                                  <p className="whitespace-pre-line">{ltr.conditionText}</p>
+                                )}
+                              {ltr.conditionText &&
+                                (effectiveStatus === 'accepted_with_conditions' ||
+                                  ltr.reviewStatus === 'countered' ||
+                                  ltr.reviewStatus === 'approved') && (
+                                  <div className="rounded-xs border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-foreground">
+                                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 mb-0.5">
+                                      Applicant&apos;s Conditions
+                                    </p>
+                                    <p className="whitespace-pre-line">{ltr.conditionText}</p>
+                                  </div>
+                                )}
+                              {ltr.reviewNote && (
+                                <div className="rounded-xs border border-border bg-card p-2 text-xs text-foreground">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-0.5">
+                                    Management Review Response
+                                    {ltr.reviewedBy ? ` · ${ltr.reviewedBy}` : ''}
+                                  </p>
+                                  <p className="whitespace-pre-line">{ltr.reviewNote}</p>
                                 </div>
                               )}
+                              {ltr.letterType === 'offer' &&
+                                effectiveStatus === 'accepted_with_conditions' && (
+                                  <div className="space-y-2 border-t border-border/70 pt-2">
+                                    <div className="flex flex-wrap gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={reviewBusy}
+                                        onClick={async () => {
+                                          setReviewBusy(true);
+                                          try {
+                                            await api.reviewHrOffer(ltr.id, {
+                                              decision: 'approved_employ',
+                                            });
+                                            await refreshWorkspace();
+                                            setReviewDraft(null);
+                                            toast('Conditions approved. Complete hiring details to employ applicant.');
+                                            openHireModal(selectedApp);
+                                          } catch (err) {
+                                            toast((err as Error).message, 'error');
+                                          } finally {
+                                            setReviewBusy(false);
+                                          }
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-xs bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                                      >
+                                        <CheckCircle2 className="size-3.5" />
+                                        Approve &amp; Employ
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={reviewBusy}
+                                        onClick={() =>
+                                          setReviewDraft((prev) =>
+                                            prev?.letterId === ltr.id
+                                              ? null
+                                              : { letterId: ltr.id, reason: '' }
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-xs border border-amber-500/50 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-60 cursor-pointer"
+                                      >
+                                        Decline Condition &amp; Re-open (24h)
+                                      </button>
+                                    </div>
+                                    {showDeclineForm && (
+                                      <form
+                                        onSubmit={async (e) => {
+                                          e.preventDefault();
+                                          const reason = reviewDraft.reason.trim();
+                                          if (!reason) {
+                                            toast('Please enter a reason for the applicant.', 'error');
+                                            return;
+                                          }
+                                          setReviewBusy(true);
+                                          try {
+                                            const updated = await api.reviewHrOffer(ltr.id, {
+                                              decision: 'countered',
+                                              reason,
+                                            });
+                                            await refreshWorkspace();
+                                            setReviewDraft(null);
+                                            const smsInfo = updated.smsNotification;
+                                            if (smsInfo && smsInfo.ok) {
+                                              toast('Reason sent by SMS. Offer re-opened for 24 hours.');
+                                            } else if (smsInfo) {
+                                              toast(
+                                                `Offer re-opened for 24 hours (SMS notice: ${smsInfo.detail}).`
+                                              );
+                                            } else {
+                                              toast('Offer re-opened for 24 hours.');
+                                            }
+                                          } catch (err) {
+                                            toast((err as Error).message, 'error');
+                                          } finally {
+                                            setReviewBusy(false);
+                                          }
+                                        }}
+                                        className="rounded-xs border border-border bg-card p-2.5 space-y-2"
+                                      >
+                                        <label
+                                          htmlFor={`review-reason-${ltr.id}`}
+                                          className="block text-[11px] font-semibold text-foreground"
+                                        >
+                                          Reason to send to applicant (offer will stay open for 24 hours)
+                                        </label>
+                                        <textarea
+                                          id={`review-reason-${ltr.id}`}
+                                          required
+                                          rows={3}
+                                          value={reviewDraft.reason}
+                                          onChange={(e) =>
+                                            setReviewDraft({
+                                              letterId: ltr.id,
+                                              reason: e.target.value,
+                                            })
+                                          }
+                                          placeholder="Explain why the condition cannot be met and invite the applicant to reconsider within 24 hours..."
+                                          className="w-full rounded-xs border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
+                                        />
+                                        <div className="flex flex-wrap justify-end gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={() => setReviewDraft(null)}
+                                            className="rounded-xs border border-border px-2.5 py-1 text-[11px] font-medium hover:bg-secondary cursor-pointer"
+                                          >
+                                            Cancel
+                                          </button>
+                                          <button
+                                            type="submit"
+                                            disabled={reviewBusy || !reviewDraft.reason.trim()}
+                                            className="inline-flex items-center gap-1 rounded-xs bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-60 cursor-pointer"
+                                          >
+                                            <Send className="size-3" />
+                                            {reviewBusy ? 'Sending…' : 'Send Reason & Re-open 24h'}
+                                          </button>
+                                        </div>
+                                      </form>
+                                    )}
+                                  </div>
+                                )}
                               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                                 <button
                                   type="button"

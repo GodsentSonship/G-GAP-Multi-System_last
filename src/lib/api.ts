@@ -2251,6 +2251,19 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  reviewHrOffer: (
+    id: string,
+    body: { decision: 'approved_employ' | 'countered'; reason?: string }
+  ) =>
+    request<
+      HrLetter & {
+        publicUrl?: string;
+        smsNotification?: { ok: boolean; detail: string; recipient?: string } | null;
+      }
+    >(`/api/workspace/hr/letters/${encodeURIComponent(id)}/review-offer`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   createResignation: (body: Record<string, unknown>) =>
     request<ResignationRecord>('/api/workspace/hr/resignations', {
       method: 'POST',
