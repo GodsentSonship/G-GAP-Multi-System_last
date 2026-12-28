@@ -4673,7 +4673,7 @@ function addDaysIso(baseIso: string, days: number): string {
 }
 
 function computeLineTotal(line: Pick<InvoiceLine, 'quantity' | 'unitPrice' | 'discount' | 'taxRate'>): number {
-  const gross = Math.max(1, Number(line.quantity || 1)) * Math.max(0, Number(line.unitPrice || 0));
+  const gross = Math.max(0, Number(line.quantity ?? 0)) * Math.max(0, Number(line.unitPrice || 0));
   const discount = Math.min(gross, Math.max(0, Number(line.discount || 0)));
   const net = Math.max(0, gross - discount);
   const tax = net * (Math.max(0, Number(line.taxRate || 0)) / 100);
@@ -5819,6 +5819,7 @@ export function InvoicesPage() {
 }
 
 interface BuilderLine extends InvoiceLine {
+  quantityInput?: string;
   calcOpen?: boolean;
   category?: CatalogCategory;
   lfSubCategory?: LargeFormatSubCategory;
@@ -5921,7 +5922,8 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
       mode: 'free_text',
       category: 'General Printing',
       description: '',
-      quantity: 1,
+      quantity: isInvoice ? 0 : 1,
+      quantityInput: isInvoice ? '0' : '1',
       unitPrice: 0,
       discount: 0,
       taxRate: 0,
@@ -6023,6 +6025,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
               lfSubCategory: inferredSub,
               description: l.description || '',
               quantity: Math.max(1, Number(l.quantity || 1)),
+              quantityInput: String(Math.max(1, Number(l.quantity || 1))),
               unitPrice: Math.max(0, Number(l.unitPrice || 0)),
               discount: Math.max(0, Number(l.discount || 0)),
               taxRate: Math.max(0, Number(l.taxRate || 0)),
@@ -6043,7 +6046,8 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
               mode: 'free_text',
               category: 'General Printing',
               description: '',
-              quantity: 1,
+              quantity: isInvoice ? 0 : 1,
+              quantityInput: isInvoice ? '0' : '1',
               unitPrice: 0,
               discount: 0,
               taxRate: 0,
@@ -6255,7 +6259,8 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
         mode: 'free_text',
         category: 'General Printing',
         description: '',
-        quantity: 1,
+        quantity: isInvoice ? 0 : 1,
+        quantityInput: isInvoice ? '0' : '1',
         unitPrice: 0,
         discount: 0,
         taxRate: 0,
@@ -6277,17 +6282,17 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
 
   const totals = useMemo(() => {
     const subtotal = Math.round(
-      lines.reduce((s, l) => s + Math.max(1, Number(l.quantity || 1)) * Math.max(0, Number(l.unitPrice || 0)), 0) * 100
+      lines.reduce((s, l) => s + Math.max(0, Number(l.quantity ?? 0)) * Math.max(0, Number(l.unitPrice || 0)), 0) * 100
     ) / 100;
     const discountTotal = Math.round(
       lines.reduce((s, l) => {
-        const gross = Math.max(1, Number(l.quantity || 1)) * Math.max(0, Number(l.unitPrice || 0));
+        const gross = Math.max(0, Number(l.quantity ?? 0)) * Math.max(0, Number(l.unitPrice || 0));
         return s + Math.min(gross, Math.max(0, Number(l.discount || 0)));
       }, 0) * 100
     ) / 100;
     const lineTaxTotal = Math.round(
       lines.reduce((s, l) => {
-        const gross = Math.max(1, Number(l.quantity || 1)) * Math.max(0, Number(l.unitPrice || 0));
+        const gross = Math.max(0, Number(l.quantity ?? 0)) * Math.max(0, Number(l.unitPrice || 0));
         const disc = Math.min(gross, Math.max(0, Number(l.discount || 0)));
         const net = Math.max(0, gross - disc);
         return s + net * (Math.max(0, Number(l.taxRate || 0)) / 100);
@@ -6570,7 +6575,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           unit: matched?.unit || (hasDims ? dimUnit : isLF ? 'sq.ft' : 'piece'),
           ...(isLF && l.designerUnitPrice !== undefined ? { designerUnitPrice: l.designerUnitPrice } : {}),
           description: l.description.trim() || subject.trim(),
-          quantity: Math.max(1, Number(l.quantity || 1)),
+          quantity: isInvoice ? Math.max(0, Number(l.quantity ?? 0)) : Math.max(1, Number(l.quantity || 1)),
           unitPrice: Math.max(0, Number(l.unitPrice || 0)),
           discount: Math.max(0, Number(l.discount || 0)),
           taxRate: Math.max(0, Number(l.taxRate || 0)),
@@ -6584,6 +6589,11 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
 
     if (cleanLines.length === 0) {
       toast('Add at least one line item.', 'error');
+      return;
+    }
+
+    if (isInvoice && cleanLines.some((l) => !(l.quantity > 0))) {
+      toast(`Enter a valid ${vocab.qtyCol.toLowerCase()} (greater than 0) for each item.`, 'error');
       return;
     }
 
@@ -7387,10 +7397,38 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                       </td>
                       <td className="p-3 border-r border-border/60">
                         <input
-                          type="number"
-                          min={1}
-                          value={line.quantity}
-                          onChange={(e) => updateLine(idx, { quantity: Number(e.target.value || 1) })}
+                          type="text"
+                          inputMode="decimal"
+                          value={line.quantityInput ?? String(line.quantity)}
+                          onFocus={() => {
+                            const currentStr = line.quantityInput ?? String(line.quantity);
+                            if (currentStr === '0') {
+                              updateLine(idx, { quantityInput: '', quantity: 0 });
+                            }
+                          }}
+                          onChange={(e) => {
+                            const cleaned = e.target.value.replace(/[^\d.]/g, '');
+                            const parts = cleaned.split('.');
+                            const normalized =
+                              parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
+                            const parsed = normalized === '' ? 0 : Number(normalized);
+                            updateLine(idx, {
+                              quantityInput: normalized,
+                              quantity: Number.isFinite(parsed) ? parsed : 0,
+                            });
+                          }}
+                          onBlur={() => {
+                            const currentStr = (line.quantityInput ?? String(line.quantity)).trim();
+                            if (!currentStr || !Number.isFinite(Number(currentStr))) {
+                              updateLine(idx, { quantityInput: '0', quantity: 0 });
+                            } else {
+                              updateLine(idx, {
+                                quantityInput: String(Number(currentStr)),
+                                quantity: Math.max(0, Number(currentStr)),
+                              });
+                            }
+                          }}
+                          aria-label={vocab.qtyCol}
                           className="h-9 w-full rounded-md border border-input bg-background px-2 text-center text-sm tabular-nums"
                         />
                       </td>
@@ -7684,10 +7722,37 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                     <label className="text-xs space-y-1">
                       <span className="text-muted-foreground">{vocab.qtyCol}</span>
                       <input
-                        type="number"
-                        min={1}
-                        value={line.quantity}
-                        onChange={(e) => updateLine(idx, { quantity: Number(e.target.value || 1) })}
+                        type="text"
+                        inputMode="decimal"
+                        value={line.quantityInput ?? String(line.quantity)}
+                        onFocus={() => {
+                          const currentStr = line.quantityInput ?? String(line.quantity);
+                          if (currentStr === '0') {
+                            updateLine(idx, { quantityInput: '', quantity: 0 });
+                          }
+                        }}
+                        onChange={(e) => {
+                          const cleaned = e.target.value.replace(/[^\d.]/g, '');
+                          const parts = cleaned.split('.');
+                          const normalized =
+                            parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
+                          const parsed = normalized === '' ? 0 : Number(normalized);
+                          updateLine(idx, {
+                            quantityInput: normalized,
+                            quantity: Number.isFinite(parsed) ? parsed : 0,
+                          });
+                        }}
+                        onBlur={() => {
+                          const currentStr = (line.quantityInput ?? String(line.quantity)).trim();
+                          if (!currentStr || !Number.isFinite(Number(currentStr))) {
+                            updateLine(idx, { quantityInput: '0', quantity: 0 });
+                          } else {
+                            updateLine(idx, {
+                              quantityInput: String(Number(currentStr)),
+                              quantity: Math.max(0, Number(currentStr)),
+                            });
+                          }
+                        }}
                         className="h-10 w-full rounded-md border border-input bg-background px-2.5 text-sm tabular-nums"
                       />
                     </label>
