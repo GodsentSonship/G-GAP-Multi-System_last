@@ -244,6 +244,21 @@ export interface Business {
   createdAt: string;
 }
 
+export interface CustomTaxRule {
+  id: string;
+  name: string;
+  rate: number;            // percentage e.g. 5, 12.5, 2.5
+  active: boolean;
+  applyByDefault?: boolean; // auto-selected on new invoices (defaults to true)
+}
+
+export interface AppliedCustomTax {
+  id: string;
+  name: string;
+  rate: number;
+  amount: number;
+}
+
 export interface BusinessTaxSettings {
   leviesEnabled: boolean; // NHIL + GETFund + COVID-19
   nhilRate: number;       // default 2.5%
@@ -251,6 +266,7 @@ export interface BusinessTaxSettings {
   covidRate: number;      // default 1.0%
   vatEnabled: boolean;    // default false
   vatRate: number;        // default 15.0%
+  customTaxes?: CustomTaxRule[];
 }
 
 export interface Branch {
@@ -450,6 +466,7 @@ export interface Invoice {
   getfundAmount?: number;
   covidAmount?: number;
   vatAmount?: number;
+  customTaxes?: AppliedCustomTax[];
   total: number;
   /** Customer account credit deducted from stated invoice total before bill payable */
   creditApplied?: number;
@@ -504,6 +521,7 @@ export interface Quotation {
   getfundAmount?: number;
   covidAmount?: number;
   vatAmount?: number;
+  customTaxes?: AppliedCustomTax[];
   total: number;
   status: 'draft' | 'sent' | 'accepted' | 'declined' | 'converted';
   respondedAt?: string;

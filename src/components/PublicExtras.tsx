@@ -2057,11 +2057,15 @@ export function PublicQuotationPage({ quoteId }: { quoteId: string }) {
   const subtotal = qt ? qt.subtotal ?? qt.lines.reduce((s, l) => s + l.quantity * l.unitPrice, 0) : 0;
   const discountTotal = qt ? qt.discountTotal ?? qt.lines.reduce((s, l) => s + (l.discount || 0), 0) : 0;
   const taxAmount = qt ? qt.taxAmount ?? Math.max(0, qt.total - (subtotal - discountTotal)) : 0;
+  const customTaxSum = qt
+    ? (qt.customTaxes || []).reduce((s, t) => s + Number(t.amount || 0), 0)
+    : 0;
   const graSum = qt
     ? Number(qt.nhilAmount || 0) +
       Number(qt.getfundAmount || 0) +
       Number(qt.covidAmount || 0) +
-      Number(qt.vatAmount || 0)
+      Number(qt.vatAmount || 0) +
+      customTaxSum
     : 0;
   const extraLineTax = Math.max(0, Math.round((taxAmount - graSum) * 100) / 100);
   const showResponseButtons =
@@ -2244,7 +2248,15 @@ export function PublicQuotationPage({ quoteId }: { quoteId: string }) {
                       <span>{formatMoney(Number(qt.vatAmount || 0), currency)}</span>
                     </div>
                   )}
-                  {qt.leviesApplied || qt.vatApplied ? (
+                  {(qt.customTaxes || []).map((ct) => (
+                    <div key={ct.id || ct.name} className="flex justify-between">
+                      <span className="text-muted-foreground">
+                        {ct.name} ({ct.rate}%)
+                      </span>
+                      <span>{formatMoney(Number(ct.amount || 0), currency)}</span>
+                    </div>
+                  ))}
+                  {qt.leviesApplied || qt.vatApplied || (qt.customTaxes?.length || 0) > 0 ? (
                     extraLineTax > 0 ? (
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">Item Tax</span>

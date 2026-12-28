@@ -1215,6 +1215,17 @@ export function GraTaxesPage() {
   const [covidRate, setCovidRate] = useState(String(savedTax?.covidRate ?? 1.0));
   const [vatEnabled, setVatEnabled] = useState(Boolean(savedTax?.vatEnabled));
   const [vatRate, setVatRate] = useState(String(savedTax?.vatRate ?? 15.0));
+  const [customTaxDrafts, setCustomTaxDrafts] = useState<
+    Array<{ id: string; name: string; rate: string; active: boolean; applyByDefault: boolean }>
+  >(() =>
+    (savedTax?.customTaxes || []).map((t) => ({
+      id: t.id,
+      name: t.name,
+      rate: String(t.rate),
+      active: t.active !== false,
+      applyByDefault: t.applyByDefault !== false,
+    }))
+  );
   const [savingTax, setSavingTax] = useState(false);
 
   useEffect(() => {
@@ -1224,6 +1235,15 @@ export function GraTaxesPage() {
     setCovidRate(String(savedTax?.covidRate ?? 1.0));
     setVatEnabled(Boolean(savedTax?.vatEnabled));
     setVatRate(String(savedTax?.vatRate ?? 15.0));
+    setCustomTaxDrafts(
+      (savedTax?.customTaxes || []).map((t) => ({
+        id: t.id,
+        name: t.name,
+        rate: String(t.rate),
+        active: t.active !== false,
+        applyByDefault: t.applyByDefault !== false,
+      }))
+    );
   }, [
     bizId,
     savedTax?.leviesEnabled,
@@ -1232,15 +1252,57 @@ export function GraTaxesPage() {
     savedTax?.covidRate,
     savedTax?.vatEnabled,
     savedTax?.vatRate,
+    savedTax?.customTaxes,
   ]);
+
+  function addCustomTaxRow() {
+    setCustomTaxDrafts((prev) => [
+      ...prev,
+      {
+        id: `tax-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: '',
+        rate: '',
+        active: true,
+        applyByDefault: true,
+      },
+    ]);
+  }
 
   async function saveTaxSettings() {
     if (!bizId || !isAdmin) return;
-    const clampRate = (raw: string, fallback: number) => {
+    const clampRate = (raw: string, fallback: number, max = 50) => {
       const n = Number(raw);
       if (!Number.isFinite(n)) return fallback;
-      return Math.min(50, Math.max(0, Math.round(n * 100) / 100));
+      return Math.min(max, Math.max(0, Math.round(n * 100) / 100));
     };
+    const cleanedCustomTaxes: Array<{
+      id: string;
+      name: string;
+      rate: number;
+      active: boolean;
+      applyByDefault: boolean;
+    }> = [];
+    if (isCeo) {
+      for (const row of customTaxDrafts) {
+        const cleanName = row.name.trim();
+        if (!cleanName) {
+          toast('Please enter a name for every custom tax.', 'error');
+          return;
+        }
+        const parsedRate = Number(row.rate);
+        if (row.rate.trim() === '' || !Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100) {
+          toast(`Enter a valid percentage (0–100) for "${cleanName}".`, 'error');
+          return;
+        }
+        cleanedCustomTaxes.push({
+          id: row.id,
+          name: cleanName,
+          rate: Math.round(parsedRate * 100) / 100,
+          active: row.active,
+          applyByDefault: row.applyByDefault,
+        });
+      }
+    }
     setSavingTax(true);
     try {
       await api.updateBusiness(bizId, {
@@ -1251,10 +1313,11 @@ export function GraTaxesPage() {
           covidRate: clampRate(covidRate, 1.0),
           vatEnabled,
           vatRate: clampRate(vatRate, 15.0),
+          ...(isCeo ? { customTaxes: cleanedCustomTaxes } : {}),
         },
       });
       await refreshWorkspace();
-      toast('GRA tax settings saved for this business.');
+      toast('Tax settings saved for this business.');
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -1312,6 +1375,28 @@ export function GraTaxesPage() {
         standaloneJobs.reduce((s, j) => s + (j.vatApplied ? Number(j.vatAmount || 0) : 0), 0)) *
         100
     ) / 100;
+  const customTaxSummary = useMemo(() => {
+    const byName = new Map<string, { name: string; total: number; count: number }>();
+    let grandTotal = 0;
+    for (const inv of issuedInvoices) {
+      if (!Array.isArray(inv.customTaxes)) continue;
+      for (const t of inv.customTaxes) {
+        const amt = Number(t.amount || 0);
+        if (amt <= 0) continue;
+        grandTotal += amt;
+        const key = t.name.trim().toLowerCase();
+        const prev = byName.get(key) || { name: t.name, total: 0, count: 0 };
+        prev.total = Math.round((prev.total + amt) * 100) / 100;
+        prev.count += 1;
+        byName.set(key, prev);
+      }
+    }
+    return {
+      rows: Array.from(byName.values()).sort((a, b) => b.total - a.total),
+      grandTotal: Math.round(grandTotal * 100) / 100,
+    };
+  }, [issuedInvoices]);
+
   const combinedLevyRate =
     Math.round(
       (Number(savedTax?.nhilRate ?? 2.5) +
@@ -1416,6 +1501,12 @@ export function GraTaxesPage() {
                     vat.toFixed(2),
                     'Last working day of next month',
                   ],
+                  ...customTaxSummary.rows.map((r) => [
+                    `${r.name} (Custom Tax)`,
+                    `${r.count} invoice(s)`,
+                    r.total.toFixed(2),
+                    'Per business schedule',
+                  ]),
                 ]
               )
             }
@@ -1467,6 +1558,14 @@ export function GraTaxesPage() {
                       'Month end',
                     ],
                   },
+                  ...customTaxSummary.rows.map((r) => ({
+                    cells: [
+                      `${r.name} (Custom)`,
+                      `${r.count} invoice(s)`,
+                      formatMoney(r.total, currency),
+                      'Business tax',
+                    ],
+                  })),
                 ],
                 filenameSlug: 'gra-taxes',
               })
@@ -1605,6 +1704,165 @@ export function GraTaxesPage() {
               )}
             </div>
           </div>
+        </div>
+
+        {/* CEO-defined Custom Taxes (Name & Percentage) */}
+        <div className="rounded-lg border border-border bg-muted/15 p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">
+                Custom Business Taxes (Name &amp; Percentage)
+              </h3>
+              <p className="text-[11px] text-muted-foreground">
+                Set custom tax names and percentages (e.g. Service Tax, Tourism Levy, Municipal Tax).
+                Active taxes appear on invoices and quotations when applicable.
+              </p>
+            </div>
+            {isCeo ? (
+              <button
+                type="button"
+                onClick={addCustomTaxRow}
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-card px-2.5 text-xs font-semibold hover:bg-secondary cursor-pointer"
+              >
+                <Plus className="size-3.5" />
+                Add Tax
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/50 px-2.5 py-1 text-[11px] text-muted-foreground">
+                <Lock className="size-3" />
+                CEO manages custom taxes
+              </span>
+            )}
+          </div>
+
+          {customTaxDrafts.length === 0 ? (
+            <div className="rounded-md border border-dashed border-border bg-card px-4 py-4 text-center text-xs text-muted-foreground">
+              No custom taxes configured for this business yet.
+              {isCeo ? ' Click "Add Tax" to create one.' : ''}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {customTaxDrafts.map((row) => (
+                <div
+                  key={row.id}
+                  className="grid gap-2.5 rounded-md border border-border bg-card p-3 sm:grid-cols-12 items-end"
+                >
+                  <div className="sm:col-span-5">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                      Tax Name *
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!isCeo}
+                      value={row.name}
+                      onChange={(e) =>
+                        setCustomTaxDrafts((prev) =>
+                          prev.map((x) => (x.id === row.id ? { ...x, name: e.target.value } : x))
+                        )
+                      }
+                      placeholder="e.g. Service Tax / Municipal Levy"
+                      className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground disabled:opacity-60"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mb-1">
+                      Rate (%) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="100"
+                      disabled={!isCeo}
+                      value={row.rate}
+                      onChange={(e) =>
+                        setCustomTaxDrafts((prev) =>
+                          prev.map((x) => (x.id === row.id ? { ...x, rate: e.target.value } : x))
+                        )
+                      }
+                      placeholder="5"
+                      className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-60"
+                    />
+                  </div>
+                  <div className="sm:col-span-4 flex flex-wrap items-center gap-3 h-9">
+                    <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={!isCeo}
+                        checked={row.active}
+                        onChange={(e) =>
+                          setCustomTaxDrafts((prev) =>
+                            prev.map((x) => (x.id === row.id ? { ...x, active: e.target.checked } : x))
+                          )
+                        }
+                        className="size-4 accent-primary"
+                      />
+                      Active
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        disabled={!isCeo || !row.active}
+                        checked={row.applyByDefault}
+                        onChange={(e) =>
+                          setCustomTaxDrafts((prev) =>
+                            prev.map((x) =>
+                              x.id === row.id ? { ...x, applyByDefault: e.target.checked } : x
+                            )
+                          )
+                        }
+                        className="size-4 accent-primary"
+                      />
+                      Auto-apply on invoices
+                    </label>
+                  </div>
+                  {isCeo && (
+                    <div className="sm:col-span-1 flex justify-end h-9 items-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCustomTaxDrafts((prev) => prev.filter((x) => x.id !== row.id))
+                        }
+                        aria-label={`Remove ${row.name || 'tax'}`}
+                        className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                      >
+                        <Trash2 className="size-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {customTaxSummary.rows.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2.5 text-xs">
+              <span className="font-semibold text-muted-foreground">Charged on issued invoices:</span>
+              {customTaxSummary.rows.map((r) => (
+                <span
+                  key={r.name}
+                  className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 tabular-nums"
+                >
+                  <span className="font-medium text-foreground">{r.name}:</span>
+                  <span className="text-primary font-semibold">{formatMoney(r.total, currency)}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {isCeo && (
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                disabled={savingTax}
+                onClick={() => void saveTaxSettings()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                <CheckCircle2 className="size-3.5" />
+                {savingTax ? 'Saving...' : 'Save Tax Settings'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

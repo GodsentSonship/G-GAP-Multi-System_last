@@ -1,4 +1,4 @@
-import type { BusinessTaxSettings, IndustryKey, UserRoleCode } from '../types/ggap';
+import type { AppliedCustomTax, BusinessTaxSettings, IndustryKey, UserRoleCode } from '../types/ggap';
 
 export const INDUSTRY_LABELS: Record<IndustryKey, string> = {
   printing_press: 'Printing Press',
@@ -145,12 +145,15 @@ export interface ComputedGraLevies {
   covidAmount: number;
   leviesTotal: number;
   vatAmount: number;
+  customTaxes: AppliedCustomTax[];
+  customTaxTotal: number;
   totalGraTax: number;
 }
 
 export function computeGraLevies(
   taxableBase: number,
-  taxSettings?: BusinessTaxSettings | null
+  taxSettings?: BusinessTaxSettings | null,
+  options?: { selectedCustomTaxIds?: string[] | null }
 ): ComputedGraLevies {
   const base = Math.max(0, Math.round(Number(taxableBase || 0) * 100) / 100);
   const leviesApplied = Boolean(taxSettings?.leviesEnabled);
@@ -166,7 +169,29 @@ export function computeGraLevies(
   const leviesTotal = Math.round((nhilAmount + getfundAmount + covidAmount) * 100) / 100;
   const vatBase = Math.round((base + leviesTotal) * 100) / 100;
   const vatAmount = vatApplied ? Math.round(vatBase * (vatRate / 100) * 100) / 100 : 0;
-  const totalGraTax = Math.round((leviesTotal + vatAmount) * 100) / 100;
+
+  const configuredRules = Array.isArray(taxSettings?.customTaxes) ? taxSettings!.customTaxes : [];
+  const hasSelection = Array.isArray(options?.selectedCustomTaxIds);
+  const selectedSet = hasSelection ? new Set(options!.selectedCustomTaxIds!) : null;
+  const customTaxes: AppliedCustomTax[] = [];
+  for (const rule of configuredRules) {
+    if (!rule || !rule.active) continue;
+    if (selectedSet) {
+      if (!selectedSet.has(rule.id)) continue;
+    } else if (rule.applyByDefault === false) {
+      continue;
+    }
+    const rate = Math.max(0, Number(rule.rate || 0));
+    const amount = Math.round(base * (rate / 100) * 100) / 100;
+    customTaxes.push({
+      id: rule.id,
+      name: rule.name,
+      rate,
+      amount,
+    });
+  }
+  const customTaxTotal = Math.round(customTaxes.reduce((s, t) => s + t.amount, 0) * 100) / 100;
+  const totalGraTax = Math.round((leviesTotal + vatAmount + customTaxTotal) * 100) / 100;
 
   return {
     leviesApplied,
@@ -180,6 +205,8 @@ export function computeGraLevies(
     covidAmount,
     leviesTotal,
     vatAmount,
+    customTaxes,
+    customTaxTotal,
     totalGraTax,
   };
 }

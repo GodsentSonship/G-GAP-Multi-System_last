@@ -5446,14 +5446,24 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
                 <span>{formatMoney(Number(qt.vatAmount || 0), currency)}</span>
               </div>
             )}
+            {(qt.customTaxes || []).map((ct) => (
+              <div key={ct.id || ct.name} className="flex justify-between">
+                <span className="text-muted-foreground">
+                  {ct.name} ({ct.rate}%)
+                </span>
+                <span>{formatMoney(Number(ct.amount || 0), currency)}</span>
+              </div>
+            ))}
             {(() => {
+              const customTaxSum = (qt.customTaxes || []).reduce((s, t) => s + Number(t.amount || 0), 0);
               const graSum =
                 Number(qt.nhilAmount || 0) +
                 Number(qt.getfundAmount || 0) +
                 Number(qt.covidAmount || 0) +
-                Number(qt.vatAmount || 0);
+                Number(qt.vatAmount || 0) +
+                customTaxSum;
               const extraLineTax = Math.max(0, Math.round((taxAmount - graSum) * 100) / 100);
-              if (qt.leviesApplied || qt.vatApplied) {
+              if (qt.leviesApplied || qt.vatApplied || (qt.customTaxes?.length || 0) > 0) {
                 return extraLineTax > 0 ? (
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Item Tax</span>
@@ -5909,6 +5919,32 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
   const [depositReference, setDepositReference] = useState('');
   const [createPrintJobToo, setCreatePrintJobToo] = useState(false);
 
+  const activeCustomTaxRules = useMemo(
+    () =>
+      (activeBusiness?.taxSettings?.customTaxes || []).filter(
+        (t) => t.active && t.name.trim() && Number(t.rate) >= 0
+      ),
+    [activeBusiness?.taxSettings?.customTaxes]
+  );
+  const [selectedCustomTaxIds, setSelectedCustomTaxIds] = useState<string[]>(() =>
+    (activeBusiness?.taxSettings?.customTaxes || [])
+      .filter((t) => t.active && t.applyByDefault !== false)
+      .map((t) => t.id)
+  );
+  const [customTaxesBizSynced, setCustomTaxesBizSynced] = useState<string>(bizId);
+
+  useEffect(() => {
+    if (isEditing || hydratedId) return;
+    if (customTaxesBizSynced !== bizId) {
+      setCustomTaxesBizSynced(bizId);
+      setSelectedCustomTaxIds(
+        (activeBusiness?.taxSettings?.customTaxes || [])
+          .filter((t) => t.active && t.applyByDefault !== false)
+          .map((t) => t.id)
+      );
+    }
+  }, [bizId, customTaxesBizSynced, isEditing, hydratedId, activeBusiness?.taxSettings?.customTaxes]);
+
   useEffect(() => {
     if (moneyAccounts.length === 0) return;
     if (!depositAccountId || !moneyAccounts.some((m) => m.id === depositAccountId)) {
@@ -5993,6 +6029,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     setDeliveryDate(existingDoc.deliveryDate || '');
     setArtworkStatus(existingDoc.artworkStatus || 'Not specified');
     setNotes(existingDoc.notes || '');
+    setSelectedCustomTaxIds((existingDoc.customTaxes || []).map((t) => t.id));
     if (!isInvoice) {
       const st = (existingDoc as Quotation).status;
       if (st === 'draft' || st === 'sent' || st === 'accepted' || st === 'declined') {
@@ -6298,11 +6335,13 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
         return s + net * (Math.max(0, Number(l.taxRate || 0)) / 100);
       }, 0) * 100
     ) / 100;
-    const gra = computeGraLevies(Math.max(0, subtotal - discountTotal), activeBusiness?.taxSettings);
+    const gra = computeGraLevies(Math.max(0, subtotal - discountTotal), activeBusiness?.taxSettings, {
+      selectedCustomTaxIds,
+    });
     const taxTotal = Math.round((lineTaxTotal + gra.totalGraTax) * 100) / 100;
     const grandTotal = Math.round(Math.max(0, subtotal - discountTotal + taxTotal) * 100) / 100;
     return { subtotal, discountTotal, lineTaxTotal, gra, taxTotal, grandTotal };
-  }, [lines, activeBusiness?.taxSettings]);
+  }, [lines, activeBusiness?.taxSettings, selectedCustomTaxIds]);
 
   const selectedCustomer =
     customerId === 'walk-in' || customerId === 'new-inline'
@@ -6633,6 +6672,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
             ...(targetStatus === 'draft' || targetStatus === 'sent' ? { status: targetStatus } : {}),
             notes,
             overrideDebtLimit,
+            selectedCustomTaxIds,
             lines: cleanLines,
           });
           await refreshWorkspace();
@@ -6654,6 +6694,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
             expiryDate: endDate,
             status: targetStatus === 'draft' || targetStatus === 'sent' ? targetStatus : quoteStatusEdit,
             notes,
+            selectedCustomTaxIds,
             lines: cleanLines,
           });
           await refreshWorkspace();
@@ -6680,6 +6721,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           notes,
           overrideDebtLimit,
           applyCustomerCredit: true,
+          selectedCustomTaxIds,
           lines: cleanLines,
           ...(resolvedStatus !== 'draft' && recordDeposit && depositNow > 0
             ? {
@@ -6739,6 +6781,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
           expiryDate: endDate,
           status: resolvedStatus,
           notes,
+          selectedCustomTaxIds,
           lines: cleanLines,
         });
         await refreshWorkspace();
@@ -7951,6 +7994,39 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
             </div>
 
             <div className="lg:col-span-5 space-y-4">
+              {activeCustomTaxRules.length > 0 && (
+                <div className="rounded-lg border border-border bg-secondary/20 px-3 py-2.5 space-y-2">
+                  <div className="text-xs font-medium text-foreground">Applicable Taxes</div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                    {activeCustomTaxRules.map((rule) => {
+                      const checked = selectedCustomTaxIds.includes(rule.id);
+                      return (
+                        <label
+                          key={rule.id}
+                          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const nextChecked = e.target.checked;
+                              setSelectedCustomTaxIds((prev) =>
+                                nextChecked
+                                  ? Array.from(new Set([...prev, rule.id]))
+                                  : prev.filter((id) => id !== rule.id)
+                              );
+                            }}
+                            className="size-3.5 accent-primary"
+                          />
+                          <span className={checked ? 'text-foreground font-medium' : ''}>
+                            {rule.name} ({rule.rate}%)
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <div className="space-y-2.5 text-sm tabular-nums">
                 <div className="flex items-center justify-between px-2">
                   <span className="font-medium">Sub Total</span>
@@ -7982,7 +8058,15 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                     <span>{formatMoney(totals.gra.vatAmount, currency)}</span>
                   </div>
                 )}
-                {totals.gra.leviesApplied || totals.gra.vatApplied ? (
+                {totals.gra.customTaxes.map((ct) => (
+                  <div key={ct.id} className="flex items-center justify-between px-2 text-muted-foreground">
+                    <span>
+                      {ct.name} ({ct.rate}%)
+                    </span>
+                    <span>{formatMoney(ct.amount, currency)}</span>
+                  </div>
+                ))}
+                {totals.gra.leviesApplied || totals.gra.vatApplied || totals.gra.customTaxes.length > 0 ? (
                   totals.lineTaxTotal > 0 ? (
                     <div className="flex items-center justify-between px-2 text-muted-foreground">
                       <span>Item Tax</span>
@@ -8958,14 +9042,24 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
                 <span>{formatMoney(Number(inv.vatAmount || 0), currency)}</span>
               </div>
             )}
+            {(inv.customTaxes || []).map((ct) => (
+              <div key={ct.id || ct.name} className="flex justify-between">
+                <span className="text-muted-foreground">
+                  {ct.name} ({ct.rate}%)
+                </span>
+                <span>{formatMoney(Number(ct.amount || 0), currency)}</span>
+              </div>
+            ))}
             {(() => {
+              const customTaxSum = (inv.customTaxes || []).reduce((s, t) => s + Number(t.amount || 0), 0);
               const graSum =
                 Number(inv.nhilAmount || 0) +
                 Number(inv.getfundAmount || 0) +
                 Number(inv.covidAmount || 0) +
-                Number(inv.vatAmount || 0);
+                Number(inv.vatAmount || 0) +
+                customTaxSum;
               const extraLineTax = Math.max(0, Math.round((Number(inv.taxAmount || 0) - graSum) * 100) / 100);
-              if (inv.leviesApplied || inv.vatApplied) {
+              if (inv.leviesApplied || inv.vatApplied || (inv.customTaxes?.length || 0) > 0) {
                 return extraLineTax > 0 ? (
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Item Tax</span>

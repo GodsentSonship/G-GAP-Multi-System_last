@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import type { Business, Customer, Invoice, Payment, Quotation } from '../types/ggap';
+import type { AppliedCustomTax, Business, Customer, Invoice, Payment, Quotation } from '../types/ggap';
 import { formatDate, formatMoney, getBusinessAbbreviation } from './format';
 import { drawSignatureAndStampOnPdf, preparePdfImageAsset } from './pdfAssets';
 import { sanitizePdfText } from './receiptPdf';
@@ -502,6 +502,7 @@ interface BrandedDocPayload {
   covidAmount: number;
   vatAmount: number;
   vatRate?: number;
+  customTaxes?: AppliedCustomTax[];
   taxAmount: number;
   creditApplied: number;
   paidAmount: number;
@@ -1026,6 +1027,8 @@ async function renderBrandedDocumentPdf(payload: BrandedDocPayload): Promise<voi
     });
   }
   const levies = payload.nhilAmount + payload.getfundAmount + payload.covidAmount;
+  const customTaxes = (payload.customTaxes || []).filter((t) => Number(t.amount || 0) > 0.009);
+  const customTaxSum = customTaxes.reduce((s, t) => s + Number(t.amount || 0), 0);
   if (levies > 0.009) {
     sumRows.push({
       label: 'NHIL / GETFund / COVID:',
@@ -1037,10 +1040,23 @@ async function renderBrandedDocumentPdf(payload: BrandedDocPayload): Promise<voi
       label: `Tax: VAT ${payload.vatRate || 15}%:`,
       value: formatMoney(payload.vatAmount, currency),
     });
-  } else if (payload.taxAmount > 0.009 && levies <= 0.009) {
+  }
+  for (const ct of customTaxes) {
+    sumRows.push({
+      label: `${ct.name} (${ct.rate}%):`,
+      value: formatMoney(Number(ct.amount || 0), currency),
+    });
+  }
+  const accountedTax = levies + payload.vatAmount + customTaxSum;
+  if (payload.taxAmount > 0.009 && accountedTax <= 0.009) {
     sumRows.push({
       label: 'Tax:',
       value: formatMoney(payload.taxAmount, currency),
+    });
+  } else if (payload.taxAmount - accountedTax > 0.009) {
+    sumRows.push({
+      label: 'Item Tax:',
+      value: formatMoney(Math.round((payload.taxAmount - accountedTax) * 100) / 100, currency),
     });
   }
   if (payload.creditApplied > 0.009) {
@@ -1289,6 +1305,7 @@ export async function downloadBrandedInvoicePdf(opts: {
     covidAmount: Number(invoice.covidAmount || 0),
     vatAmount: Number(invoice.vatAmount || 0),
     vatRate: invoice.vatRate,
+    customTaxes: invoice.customTaxes,
     taxAmount: Number(invoice.taxAmount || 0),
     creditApplied: Number(invoice.creditApplied || 0),
     paidAmount: Number(invoice.paidAmount || 0),
@@ -1340,6 +1357,7 @@ export async function downloadBrandedQuotationPdf(opts: {
     covidAmount: Number(quotation.covidAmount || 0),
     vatAmount: Number(quotation.vatAmount || 0),
     vatRate: quotation.vatRate,
+    customTaxes: quotation.customTaxes,
     taxAmount: Number(quotation.taxAmount || 0),
     creditApplied: 0,
     paidAmount: 0,

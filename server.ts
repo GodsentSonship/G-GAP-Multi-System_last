@@ -6370,8 +6370,54 @@ async function startServer() {
       const clampRate = (val: unknown, fallback: number) => {
         const n = Number(val);
         if (!Number.isFinite(n)) return fallback;
-        return Math.round(Math.min(50, Math.max(0, n)) * 100) / 100;
+        return Math.round(Math.min(100, Math.max(0, n)) * 100) / 100;
       };
+      let nextCustomTaxes = biz.taxSettings?.customTaxes;
+      if (ts.customTaxes !== undefined) {
+        if (user.role !== 'ceo') {
+          res.status(403).json({
+            error: 'Only the CEO / Administrator can configure custom tax names and percentages.',
+          });
+          return;
+        }
+        if (!Array.isArray(ts.customTaxes)) {
+          res.status(400).json({ error: 'Custom taxes must be a list.' });
+          return;
+        }
+        const cleanedCustom: Array<{
+          id: string;
+          name: string;
+          rate: number;
+          active: boolean;
+          applyByDefault: boolean;
+        }> = [];
+        for (const raw of ts.customTaxes.slice(0, 25)) {
+          if (!raw || typeof raw !== 'object') continue;
+          const r = raw as Record<string, unknown>;
+          const name = String(r.name || '').trim().slice(0, 80);
+          if (!name) {
+            res.status(400).json({ error: 'Each custom tax must have a name.' });
+            return;
+          }
+          const rateNum = Number(r.rate);
+          if (!Number.isFinite(rateNum) || rateNum < 0 || rateNum > 100) {
+            res.status(400).json({
+              error: `Percentage for "${name}" must be a number between 0 and 100.`,
+            });
+            return;
+          }
+          cleanedCustom.push({
+            id:
+              String(r.id || '').trim().slice(0, 80) ||
+              `tax-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name,
+            rate: Math.round(rateNum * 100) / 100,
+            active: r.active !== false,
+            applyByDefault: r.applyByDefault !== false,
+          });
+        }
+        nextCustomTaxes = cleanedCustom;
+      }
       biz.taxSettings = {
         leviesEnabled: Boolean(ts.leviesEnabled),
         nhilRate: clampRate(ts.nhilRate ?? biz.taxSettings?.nhilRate, 2.5),
@@ -6379,6 +6425,7 @@ async function startServer() {
         covidRate: clampRate(ts.covidRate ?? biz.taxSettings?.covidRate, 1.0),
         vatEnabled: Boolean(ts.vatEnabled),
         vatRate: clampRate(ts.vatRate ?? biz.taxSettings?.vatRate, 15.0),
+        ...(nextCustomTaxes !== undefined ? { customTaxes: nextCustomTaxes } : {}),
       };
     }
     if (body.smsSettings && typeof body.smsSettings === 'object') {
@@ -10879,7 +10926,11 @@ async function startServer() {
     return { lines, subtotal, discountTotal, taxAmount, total };
   }
 
-  function computeBusinessGraTax(taxableBase: number, biz?: Business | null) {
+  function computeBusinessGraTax(
+    taxableBase: number,
+    biz?: Business | null,
+    selectedCustomTaxIds?: string[] | null
+  ) {
     const base = Math.max(0, Math.round(Number(taxableBase || 0) * 100) / 100);
     const ts = biz?.taxSettings;
     const leviesEnabled = Boolean(ts?.leviesEnabled);
@@ -10895,7 +10946,33 @@ async function startServer() {
     const leviesTotal = Math.round((nhilAmount + getfundAmount + covidAmount) * 100) / 100;
     const vatBase = Math.round((base + leviesTotal) * 100) / 100;
     const vatAmount = vatEnabled ? Math.round(vatBase * (vatRate / 100) * 100) / 100 : 0;
-    const totalGraTax = Math.round((leviesTotal + vatAmount) * 100) / 100;
+
+    const rules = Array.isArray(ts?.customTaxes) ? ts!.customTaxes : [];
+    const hasSelection = Array.isArray(selectedCustomTaxIds);
+    const selectedSet = hasSelection
+      ? new Set(selectedCustomTaxIds!.map((x) => String(x)))
+      : null;
+    const customTaxes: Array<{ id: string; name: string; rate: number; amount: number }> = [];
+    if (base > 0) {
+      for (const rule of rules) {
+        if (!rule || !rule.active) continue;
+        if (selectedSet) {
+          if (!selectedSet.has(rule.id)) continue;
+        } else if (rule.applyByDefault === false) {
+          continue;
+        }
+        const rate = Math.max(0, Number(rule.rate || 0));
+        const amount = Math.round(base * (rate / 100) * 100) / 100;
+        customTaxes.push({
+          id: rule.id,
+          name: rule.name,
+          rate,
+          amount,
+        });
+      }
+    }
+    const customTaxTotal = Math.round(customTaxes.reduce((s, t) => s + t.amount, 0) * 100) / 100;
+    const totalGraTax = Math.round((leviesTotal + vatAmount + customTaxTotal) * 100) / 100;
 
     return {
       leviesApplied: leviesEnabled && base > 0,
@@ -10909,6 +10986,8 @@ async function startServer() {
       covidAmount,
       vatAmount,
       leviesTotal,
+      customTaxes,
+      customTaxTotal,
       totalGraTax,
     };
   }
@@ -10955,7 +11034,10 @@ async function startServer() {
       : undefined;
     const qtBiz = db.businesses.find((b) => b.id === req.body.businessId);
     const qtNetBase = Math.max(0, Math.round((normalized.subtotal - normalized.discountTotal) * 100) / 100);
-    const qtGra = computeBusinessGraTax(qtNetBase, qtBiz);
+    const qtSelectedCustomTaxIds = Array.isArray(req.body.selectedCustomTaxIds)
+      ? (req.body.selectedCustomTaxIds as unknown[]).map((x) => String(x))
+      : null;
+    const qtGra = computeBusinessGraTax(qtNetBase, qtBiz, qtSelectedCustomTaxIds);
     const qtTaxAmount = Math.round((normalized.taxAmount + qtGra.totalGraTax) * 100) / 100;
     const qtTotal = Math.round((qtNetBase + qtTaxAmount) * 100) / 100;
     const status = req.body.status === 'draft' || req.body.status === 'accepted' ? req.body.status : 'sent';
@@ -10996,6 +11078,7 @@ async function startServer() {
             vatAmount: qtGra.vatAmount,
           }
         : {}),
+      ...(qtGra.customTaxes.length > 0 ? { customTaxes: qtGra.customTaxes } : {}),
       total: qtTotal,
       status,
       notes: String(req.body.notes || ''),
@@ -11093,7 +11176,10 @@ async function startServer() {
       }
       const qtBiz = db.businesses.find((bz) => bz.id === qt.businessId);
       const qtNetBase = Math.max(0, Math.round((normalized.subtotal - normalized.discountTotal) * 100) / 100);
-      const qtGra = computeBusinessGraTax(qtNetBase, qtBiz);
+      const qtSelectedCustomTaxIds = Array.isArray(b.selectedCustomTaxIds)
+        ? (b.selectedCustomTaxIds as unknown[]).map((x) => String(x))
+        : null;
+      const qtGra = computeBusinessGraTax(qtNetBase, qtBiz, qtSelectedCustomTaxIds);
       const qtTaxAmount = Math.round((normalized.taxAmount + qtGra.totalGraTax) * 100) / 100;
       const qtTotal = Math.round((qtNetBase + qtTaxAmount) * 100) / 100;
       qt.lines = normalized.lines;
@@ -11123,6 +11209,11 @@ async function startServer() {
         delete qt.getfundAmount;
         delete qt.covidAmount;
         delete qt.vatAmount;
+      }
+      if (qtGra.customTaxes.length > 0) {
+        qt.customTaxes = qtGra.customTaxes;
+      } else {
+        delete qt.customTaxes;
       }
     }
 
@@ -11584,6 +11675,13 @@ async function startServer() {
       ...(qt.getfundAmount !== undefined ? { getfundAmount: Number(qt.getfundAmount) } : {}),
       ...(qt.covidAmount !== undefined ? { covidAmount: Number(qt.covidAmount) } : {}),
       ...(qt.vatAmount !== undefined ? { vatAmount: Number(qt.vatAmount) } : {}),
+      ...(Array.isArray(qt.customTaxes) && qt.customTaxes.length > 0
+        ? {
+            customTaxes: qt.customTaxes.map((t: { id: string; name: string; rate: number; amount: number }) => ({
+              ...t,
+            })),
+          }
+        : {}),
       total: qt.total,
       paidAmount: 0,
       status: 'sent' as const,
@@ -11708,7 +11806,10 @@ async function startServer() {
     const biz = db.businesses.find((b) => b.id === req.body.businessId);
     const { lines, subtotal, discountTotal } = normalized;
     const netRevenue = Math.max(0, Math.round((subtotal - discountTotal) * 100) / 100);
-    const invGra = computeBusinessGraTax(netRevenue, biz);
+    const invSelectedCustomTaxIds = Array.isArray(req.body.selectedCustomTaxIds)
+      ? (req.body.selectedCustomTaxIds as unknown[]).map((x) => String(x))
+      : null;
+    const invGra = computeBusinessGraTax(netRevenue, biz, invSelectedCustomTaxIds);
     const taxAmount = Math.round((normalized.taxAmount + invGra.totalGraTax) * 100) / 100;
     const total = Math.round((netRevenue + taxAmount) * 100) / 100;
     const isDraft = req.body.status === 'draft';
@@ -11828,6 +11929,7 @@ async function startServer() {
             vatAmount: invGra.vatAmount,
           }
         : {}),
+      ...(invGra.customTaxes.length > 0 ? { customTaxes: invGra.customTaxes } : {}),
       total,
       ...(creditToApply > 0 ? { creditApplied: creditToApply } : {}),
       paidAmount: initPayApplied,
@@ -12187,7 +12289,10 @@ async function startServer() {
         return;
       }
       const newNetRevenue = Math.max(0, Math.round((normalized.subtotal - normalized.discountTotal) * 100) / 100);
-      const invGra = computeBusinessGraTax(newNetRevenue, biz);
+      const invSelectedCustomTaxIds = Array.isArray(b.selectedCustomTaxIds)
+        ? (b.selectedCustomTaxIds as unknown[]).map((x) => String(x))
+        : null;
+      const invGra = computeBusinessGraTax(newNetRevenue, biz, invSelectedCustomTaxIds);
       const newTaxAmount = Math.round((normalized.taxAmount + invGra.totalGraTax) * 100) / 100;
       const newTotal = Math.round((newNetRevenue + newTaxAmount) * 100) / 100;
       nextLinesCalc = {
@@ -12314,6 +12419,11 @@ async function startServer() {
         delete inv.getfundAmount;
         delete inv.covidAmount;
         delete inv.vatAmount;
+      }
+      if (g.customTaxes.length > 0) {
+        inv.customTaxes = g.customTaxes;
+      } else {
+        delete inv.customTaxes;
       }
     }
 
