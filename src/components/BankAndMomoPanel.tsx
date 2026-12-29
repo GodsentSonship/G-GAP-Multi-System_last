@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowRightLeft,
   Building2,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Landmark,
   LayoutGrid,
@@ -9,6 +12,7 @@ import {
   Pencil,
   Plus,
   Search,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Wallet,
@@ -17,8 +21,14 @@ import {
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { formatDate, formatMoney } from '../lib/format';
+import {
+  SALARY_RESERVE_EXTRA_PERCENT,
+  getProductionLabourPercent,
+} from '../lib/productionCost';
 import type { MoneyAccount } from '../types/ggap';
 import { ConfirmDialog, EmptyState, StatusLabel } from './UiPrimitives';
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 const PROVIDER_PRESETS: Record<'momo' | 'bank' | 'cash', string[]> = {
   momo: ['MTN MoMo', 'Telecel Cash', 'AT Money', 'Zeepay Wallet'],
@@ -79,8 +89,64 @@ export function BankAndMomoPanel({
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<AccountModalState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MoneyAccount | null>(null);
+  const [savingSalaryBank, setSavingSalaryBank] = useState(false);
+  const [showTransferForm, setShowTransferForm] = useState(false);
+  const [showTransferHistory, setShowTransferHistory] = useState(false);
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferFromId, setTransferFromId] = useState('');
+  const [transferAmount, setTransferAmount] = useState('');
+  const [transferRef, setTransferRef] = useState('');
+  const [transferNotes, setTransferNotes] = useState('');
 
   const effectiveScope = allowAllBusinesses ? scope : 'business';
+  const targetBiz = businesses.find((b) => b.id === businessId) || activeBusiness || null;
+  const bizAccounts = useMemo(
+    () => allAccounts.filter((a) => a.businessId === businessId),
+    [allAccounts, businessId]
+  );
+  const bizBankAccounts = useMemo(
+    () => bizAccounts.filter((a) => a.kind === 'bank'),
+    [bizAccounts]
+  );
+  const salaryBankId = targetBiz?.salaryReserveBankAccountId || '';
+  const salaryBankAccount = useMemo(
+    () => bizBankAccounts.find((a) => a.id === salaryBankId) || null,
+    [bizBankAccounts, salaryBankId]
+  );
+  const salaryBankIdsByBiz = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of businesses) {
+      if (b.salaryReserveBankAccountId) set.add(b.salaryReserveBankAccountId);
+    }
+    return set;
+  }, [businesses]);
+
+  const salaryReserveStats = useMemo(() => {
+    const closings = (workspace?.dailyClosings || []).filter((c) => c.businessId === businessId);
+    const totalReserved = round2(
+      closings.reduce((sum, c) => sum + Number(c.salaryReserveTotalAmount || 0), 0)
+    );
+    const transfers = (workspace?.salaryReserveTransfers || [])
+      .filter((t) => t.businessId === businessId)
+      .slice()
+      .sort((a, b) => String(b.transferDate || b.createdAt).localeCompare(String(a.transferDate || a.createdAt)));
+    const totalTransferred = round2(
+      transfers.reduce((sum, t) => sum + Number(t.amount || 0), 0)
+    );
+    const pending = Math.max(0, round2(totalReserved - totalTransferred));
+    const labourPct = getProductionLabourPercent(targetBiz);
+    const extraPct = Math.max(0, Math.min(100 - labourPct, SALARY_RESERVE_EXTRA_PERCENT));
+    const totalPct = round2(Math.min(100, labourPct + extraPct));
+    return {
+      totalReserved,
+      totalTransferred,
+      pending,
+      transfers,
+      labourPct,
+      extraPct,
+      totalPct,
+    };
+  }, [workspace?.dailyClosings, workspace?.salaryReserveTransfers, businessId, targetBiz]);
 
   const scopedAccounts = useMemo(() => {
     const base =
@@ -117,6 +183,72 @@ export function BankAndMomoPanel({
 
   const activeCurrency =
     businesses.find((b) => b.id === businessId)?.currency || activeBusiness?.currency || 'GHS';
+
+  const transferSources = useMemo(
+    () => bizAccounts.filter((a) => a.id !== salaryBankId && a.status !== 'inactive'),
+    [bizAccounts, salaryBankId]
+  );
+
+  async function handleAssignSalaryBank(nextAccountId: string) {
+    if (!businessId || !isCeo) return;
+    setSavingSalaryBank(true);
+    try {
+      await api.updateBusiness(businessId, {
+        salaryReserveBankAccountId: nextAccountId || '',
+      });
+      await refreshWorkspace();
+      toast(
+        nextAccountId
+          ? 'Dedicated salary reserve bank account updated.'
+          : 'Salary reserve bank assignment cleared.'
+      );
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setSavingSalaryBank(false);
+    }
+  }
+
+  function openTransferForm() {
+    const defaultFrom =
+      transferSources.find((a) => a.kind === 'cash')?.id || transferSources[0]?.id || '';
+    setTransferFromId(defaultFrom);
+    setTransferAmount(salaryReserveStats.pending > 0 ? String(salaryReserveStats.pending) : '');
+    setTransferRef('');
+    setTransferNotes('');
+    setShowTransferForm(true);
+  }
+
+  async function handleTransferReserve(e: React.FormEvent) {
+    e.preventDefault();
+    if (!businessId || !isCeo || !salaryBankId) return;
+    const amt = Number(transferAmount || 0);
+    if (!transferFromId) {
+      toast('Select a source account to transfer from.', 'error');
+      return;
+    }
+    if (!Number.isFinite(amt) || amt <= 0) {
+      toast('Enter a transfer amount greater than 0.', 'error');
+      return;
+    }
+    setTransferBusy(true);
+    try {
+      await api.transferSalaryReserve({
+        businessId,
+        fromAccountId: transferFromId,
+        amount: amt,
+        reference: transferRef.trim() || undefined,
+        notes: transferNotes.trim() || undefined,
+      });
+      setShowTransferForm(false);
+      await refreshWorkspace();
+      toast(`Transferred ${formatMoney(amt, activeCurrency)} into the salary reserve bank.`);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setTransferBusy(false);
+    }
+  }
 
   function copyAccountNumber(acc: MoneyAccount) {
     const text = acc.accountNumber || acc.name;
@@ -303,6 +435,247 @@ export function BankAndMomoPanel({
         </div>
       </div>
 
+      {/* Dedicated Employee Salary Reserve Bank Panel (Business Scope) */}
+      {effectiveScope === 'business' && targetBiz && (isCeo || salaryBankAccount) && (
+        <section className="rounded-xl border border-primary/30 bg-primary/[0.03] p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="size-4 text-primary shrink-0" />
+                <h3 className="text-sm font-semibold text-foreground">
+                  Dedicated Employee Salary Reserve Bank
+                </h3>
+                <span className="inline-flex items-center rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary tabular-nums">
+                  {salaryReserveStats.labourPct}% labour + {salaryReserveStats.extraPct}% extra ={' '}
+                  {salaryReserveStats.totalPct}% of daily sales
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground max-w-2xl">
+                Each closed day automatically earmarks your production labour allocation plus an extra{' '}
+                {SALARY_RESERVE_EXTRA_PERCENT}% of declared sales into this bank account. Transfers move funds from Cash/MoMo/Bank without distorting daily drawer counts.
+              </p>
+            </div>
+            {isCeo && (
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Dedicated salary reserve bank account"
+                  value={salaryBankId}
+                  disabled={savingSalaryBank}
+                  onChange={(e) => void handleAssignSalaryBank(e.target.value)}
+                  className="h-9 min-w-[220px] rounded-md border border-input bg-card px-2.5 text-xs font-medium disabled:opacity-60"
+                >
+                  <option value="">
+                    {bizBankAccounts.length === 0
+                      ? 'Add a Bank account first...'
+                      : 'Select bank account...'}
+                  </option>
+                  {bizBankAccounts.map((ba) => (
+                    <option key={ba.id} value={ba.id}>
+                      {ba.name} ({ba.provider})
+                    </option>
+                  ))}
+                </select>
+                {salaryBankAccount && transferSources.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => (showTransferForm ? setShowTransferForm(false) : openTransferForm())}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer whitespace-nowrap"
+                  >
+                    <ArrowRightLeft className="size-3.5" />
+                    {showTransferForm ? 'Cancel Transfer' : 'Transfer Reserve to Bank'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-border bg-card p-3">
+              <div className="text-[11px] font-medium text-muted-foreground">Assigned Bank Account</div>
+              <div className="mt-1 text-sm font-semibold text-foreground truncate">
+                {salaryBankAccount ? salaryBankAccount.name : 'Not assigned'}
+              </div>
+              <div className="text-[11px] text-muted-foreground truncate">
+                {salaryBankAccount
+                  ? `${salaryBankAccount.provider}${salaryBankAccount.accountNumber ? ` · ${salaryBankAccount.accountNumber}` : ''}`
+                  : isCeo
+                  ? 'Select a bank account above'
+                  : 'CEO sets this account'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-border bg-card p-3">
+              <div className="text-[11px] font-medium text-muted-foreground">Total Reserved from Sales</div>
+              <div className="mt-1 text-base font-bold tabular-nums text-foreground">
+                {formatMoney(salaryReserveStats.totalReserved, activeCurrency)}
+              </div>
+              <div className="text-[11px] text-muted-foreground">Cumulative closed days</div>
+            </div>
+            <div className="rounded-lg border border-border bg-card p-3">
+              <div className="text-[11px] font-medium text-muted-foreground">Transferred to Bank</div>
+              <div className="mt-1 text-base font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                {formatMoney(salaryReserveStats.totalTransferred, activeCurrency)}
+              </div>
+              <div className="text-[11px] text-muted-foreground tabular-nums">
+                {salaryReserveStats.transfers.length} transfer
+                {salaryReserveStats.transfers.length === 1 ? '' : 's'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-border bg-card p-3">
+              <div className="text-[11px] font-medium text-muted-foreground">Pending Deposit</div>
+              <div
+                className={`mt-1 text-base font-bold tabular-nums ${
+                  salaryReserveStats.pending > 0
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                {formatMoney(salaryReserveStats.pending, activeCurrency)}
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                {salaryReserveStats.pending > 0 ? 'Ready to move to bank' : 'All reserved funds deposited'}
+              </div>
+            </div>
+          </div>
+
+          {isCeo && showTransferForm && salaryBankAccount && (
+            <form
+              onSubmit={handleTransferReserve}
+              className="rounded-lg border border-border bg-card p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-foreground">
+                  Move Salary Reserve into {salaryBankAccount.name}
+                </div>
+                {salaryReserveStats.pending > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTransferAmount(String(salaryReserveStats.pending))}
+                    className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                  >
+                    Use pending ({formatMoney(salaryReserveStats.pending, activeCurrency)})
+                  </button>
+                )}
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>From Account</span>
+                  <select
+                    required
+                    value={transferFromId}
+                    onChange={(e) => setTransferFromId(e.target.value)}
+                    className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                  >
+                    {transferSources.map((src) => (
+                      <option key={src.id} value={src.id}>
+                        {src.name} ({formatMoney(src.balance, activeCurrency)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Amount ({activeCurrency})</span>
+                  <input
+                    required
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={transferAmount}
+                    onChange={(e) => setTransferAmount(e.target.value)}
+                    placeholder="0.00"
+                    className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs font-mono tabular-nums"
+                  />
+                </label>
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Reference (optional)</span>
+                  <input
+                    value={transferRef}
+                    onChange={(e) => setTransferRef(e.target.value)}
+                    placeholder="Deposit slip / bank ref"
+                    className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                  />
+                </label>
+                <label className="block space-y-1 text-xs font-medium">
+                  <span>Notes (optional)</span>
+                  <input
+                    value={transferNotes}
+                    onChange={(e) => setTransferNotes(e.target.value)}
+                    placeholder="e.g. Daily salary allocation"
+                    className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                  />
+                </label>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={transferBusy}
+                  onClick={() => setShowTransferForm(false)}
+                  className="h-9 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={transferBusy}
+                  className="h-9 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer disabled:opacity-50"
+                >
+                  {transferBusy ? 'Transferring...' : 'Confirm Transfer'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {isCeo && salaryReserveStats.transfers.length > 0 && (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowTransferHistory((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline cursor-pointer"
+              >
+                {showTransferHistory ? (
+                  <ChevronUp className="size-3.5" />
+                ) : (
+                  <ChevronDown className="size-3.5" />
+                )}
+                {showTransferHistory ? 'Hide' : 'View'} recent salary reserve transfers (
+                {salaryReserveStats.transfers.length})
+              </button>
+              {showTransferHistory && (
+                <div className="overflow-x-auto rounded-lg border border-border bg-card">
+                  <table className="w-full text-xs tabular-nums">
+                    <thead className="bg-muted/50 text-muted-foreground border-b border-border">
+                      <tr>
+                        <th className="px-3 py-2 text-left font-medium">Date</th>
+                        <th className="px-3 py-2 text-left font-medium">From</th>
+                        <th className="px-3 py-2 text-left font-medium">To Reserve Bank</th>
+                        <th className="px-3 py-2 text-left font-medium">Reference / Notes</th>
+                        <th className="px-3 py-2 text-right font-medium">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {salaryReserveStats.transfers.slice(0, 10).map((tr) => (
+                        <tr key={tr.id}>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            {formatDate(tr.transferDate || tr.createdAt)}
+                          </td>
+                          <td className="px-3 py-2">{tr.fromAccountName}</td>
+                          <td className="px-3 py-2 font-medium">{tr.toAccountName}</td>
+                          <td className="px-3 py-2 text-muted-foreground">
+                            {[tr.reference, tr.notes].filter(Boolean).join(' · ') || '—'}
+                          </td>
+                          <td className="px-3 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                            {formatMoney(tr.amount, activeCurrency)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Filter & Search Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap flex-1 items-center gap-2.5 min-w-0">
@@ -419,7 +792,15 @@ export function BankAndMomoPanel({
 
                   {/* Primary Account Title & Number */}
                   <div>
-                    <h3 className="text-base font-semibold text-foreground leading-snug">{acc.name}</h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-semibold text-foreground leading-snug">{acc.name}</h3>
+                      {salaryBankIdsByBiz.has(acc.id) && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                          <ShieldCheck className="size-3" />
+                          Salary Reserve
+                        </span>
+                      )}
+                    </div>
                     <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
                       <span className="font-mono tabular-nums">
                         {acc.accountNumber || 'Internal Cash Channel'}
@@ -533,7 +914,15 @@ export function BankAndMomoPanel({
                       </td>
                     )}
                     <td className="px-4 py-3">
-                      <div className="font-medium text-foreground">{acc.name}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-foreground">{acc.name}</span>
+                        {salaryBankIdsByBiz.has(acc.id) && (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                            <ShieldCheck className="size-3" />
+                            Salary Reserve
+                          </span>
+                        )}
+                      </div>
                       {acc.notes && (
                         <div className="text-xs text-muted-foreground truncate max-w-xs">{acc.notes}</div>
                       )}

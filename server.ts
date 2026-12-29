@@ -86,7 +86,9 @@ import type {
   PriceSampleItem,
   PriceSampleList,
   PrintJobStatus,
+  ProductionCostCategory,
   RolePermissionConfig,
+  SalaryReserveTransfer,
   WhatsAppBroadcastGroupLink,
   WhatsAppGroupContact,
   SsnitPaymentRecord,
@@ -115,6 +117,7 @@ import type {
 } from './src/types/ggap.ts';
 import { buildDefaultWaterSettings, canSetWaterSellingPrice } from './src/lib/sachetWaterConfig.ts';
 import { buildBusinessDocPrefix } from './src/lib/format.ts';
+import { computeSalaryReserve, PRODUCTION_COST_CATEGORY_MAP } from './src/lib/productionCost.ts';
 import { computeEmployeeAttendanceForPeriod } from './src/lib/attendance.ts';
 import {
   BLACKLIST_REASON_LABELS,
@@ -5770,6 +5773,8 @@ async function startServer() {
       savingsWithdrawals: byBiz(db.savingsWithdrawals || []),
       savingsDeposits: byBiz(db.savingsDeposits || []),
       savingsBankByBusiness: db.savingsBankByBusiness || {},
+      salaryReserveTransfers:
+        user.role === 'ceo' ? byBiz(db.salaryReserveTransfers || []) : [],
       attendanceRecords: byBiz(db.attendanceRecords),
       leaveRequests: byBiz(db.leaveRequests),
       hrLetters: byBiz(db.hrLetters),
@@ -6355,15 +6360,46 @@ async function startServer() {
     if (body.flexyPricePerSqftDesigner !== undefined) biz.flexyPricePerSqftDesigner = Math.max(0, Number(body.flexyPricePerSqftDesigner));
     if (Array.isArray(body.productionCostBreakdown)) {
       const cleaned = body.productionCostBreakdown
-        .map((s) => ({
-          name: String((s as { name?: unknown }).name || '').trim(),
-          percent: Math.min(100, Math.max(0, Number((s as { percent?: unknown }).percent || 0))),
-        }))
+        .map((s) => {
+          const raw = s as { name?: unknown; percent?: unknown; category?: unknown; notes?: unknown };
+          const rawCat = String(raw.category || '').trim() as ProductionCostCategory;
+          const validCat = PRODUCTION_COST_CATEGORY_MAP.has(rawCat) ? rawCat : undefined;
+          const notes = String(raw.notes || '').trim().slice(0, 240);
+          return {
+            name: String(raw.name || '').trim().slice(0, 120),
+            percent: Math.round(Math.min(100, Math.max(0, Number(raw.percent || 0))) * 100) / 100,
+            ...(validCat ? { category: validCat } : {}),
+            ...(notes ? { notes } : {}),
+          };
+        })
         .filter((s) => s.name);
       biz.productionCostBreakdown = cleaned;
       biz.productionCostPercent = Math.round(cleaned.reduce((sum, s) => sum + s.percent, 0) * 10) / 10;
     } else if (body.productionCostPercent !== undefined) {
       biz.productionCostPercent = Math.min(100, Math.max(0, Number(body.productionCostPercent)));
+    }
+    if (body.salaryReserveBankAccountId !== undefined) {
+      if (user.role !== 'ceo') {
+        res.status(403).json({
+          error: 'Only the CEO / Administrator can set the dedicated salary reserve bank account.',
+        });
+        return;
+      }
+      const nextBankId = String(body.salaryReserveBankAccountId || '').trim();
+      if (!nextBankId) {
+        delete biz.salaryReserveBankAccountId;
+      } else {
+        const bankAcc = db.moneyAccounts.find(
+          (a) => a.id === nextBankId && a.businessId === biz.id && a.kind === 'bank'
+        );
+        if (!bankAcc) {
+          res.status(400).json({
+            error: 'Please select a valid bank account belonging to this business.',
+          });
+          return;
+        }
+        biz.salaryReserveBankAccountId = bankAcc.id;
+      }
     }
     if (body.taxSettings && typeof body.taxSettings === 'object') {
       const ts = body.taxSettings as Record<string, unknown>;
@@ -15413,6 +15449,12 @@ async function startServer() {
       bankReconciliations.reduce((s, br) => s + Number(br.cashOut || 0), 0) || parsed.totalBankOutflows
     );
 
+    const bizForReserve = db.businesses.find((b) => b.id === businessId);
+    const reserveBankAcc = bizForReserve?.salaryReserveBankAccountId
+      ? bizAccounts.find((a) => a.id === bizForReserve.salaryReserveBankAccountId && a.kind === 'bank')
+      : undefined;
+    const reserveCalc = computeSalaryReserve(totalReceiptsToday, bizForReserve);
+
     const closing: DailyClosingRecord = {
       id: closingId,
       businessId,
@@ -15469,6 +15511,19 @@ async function startServer() {
       openingCashConfirmedBy: openingConf?.confirmedBy,
       openingCashConfirmedAt: openingConf?.confirmedAt,
       closingCashAfterOpeningDeduction,
+      ...(reserveBankAcc
+        ? {
+            salaryReserveBankAccountId: reserveBankAcc.id,
+            salaryReserveBankAccountName: reserveBankAcc.name,
+            salaryReserveSalesBase: reserveCalc.salesBase,
+            salaryReserveLabourPercent: reserveCalc.labourPercent,
+            salaryReserveExtraPercent: reserveCalc.extraPercent,
+            salaryReserveTotalPercent: reserveCalc.totalPercent,
+            salaryReserveLabourAmount: reserveCalc.labourAmount,
+            salaryReserveExtraAmount: reserveCalc.extraAmount,
+            salaryReserveTotalAmount: reserveCalc.totalAmount,
+          }
+        : {}),
     };
     if (!Array.isArray(db.dailyClosings)) db.dailyClosings = [];
     db.dailyClosings.unshift(closing);
@@ -15702,6 +15757,23 @@ async function startServer() {
     existing.lastEditedBy = req.authUser!.fullName;
     existing.lastEditedAt = new Date().toISOString();
     existing.editReason = editReason;
+
+    const bizForReserveEdit = db.businesses.find((b) => b.id === businessId);
+    const reserveBankEdit = bizForReserveEdit?.salaryReserveBankAccountId
+      ? bizAccounts.find((a) => a.id === bizForReserveEdit.salaryReserveBankAccountId && a.kind === 'bank')
+      : undefined;
+    if (reserveBankEdit) {
+      const rc = computeSalaryReserve(existing.totalReceiptsToday, bizForReserveEdit);
+      existing.salaryReserveBankAccountId = reserveBankEdit.id;
+      existing.salaryReserveBankAccountName = reserveBankEdit.name;
+      existing.salaryReserveSalesBase = rc.salesBase;
+      existing.salaryReserveLabourPercent = rc.labourPercent;
+      existing.salaryReserveExtraPercent = rc.extraPercent;
+      existing.salaryReserveTotalPercent = rc.totalPercent;
+      existing.salaryReserveLabourAmount = rc.labourAmount;
+      existing.salaryReserveExtraAmount = rc.extraAmount;
+      existing.salaryReserveTotalAmount = rc.totalAmount;
+    }
 
     appendAudit(
       db,
@@ -17166,6 +17238,84 @@ async function startServer() {
     appendAudit(db, req.authUser!, 'assigned savings holding bank', businessId, moneyAccountId);
     saveDb(db);
     res.json({ businessId, moneyAccountId });
+  });
+
+  // ── Dedicated Salary Reserve Bank Transfer (CEO-only) ────────────────────
+  app.post('/api/workspace/salary-reserve/transfer', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role !== 'ceo') {
+      res.status(403).json({
+        error: 'Only the CEO / Administrator can transfer funds into the salary reserve bank account.',
+      });
+      return;
+    }
+    const db = getDb();
+    const businessId = String(req.body.businessId || '');
+    if (!assertBusinessAccess(db, req.authUser!, businessId, res)) return;
+    const biz = db.businesses.find((b) => b.id === businessId);
+    if (!biz || !biz.salaryReserveBankAccountId) {
+      res.status(400).json({
+        error: 'Set a dedicated Salary Reserve Bank Account for this business first.',
+      });
+      return;
+    }
+    const toAccount = db.moneyAccounts.find(
+      (a) => a.id === biz.salaryReserveBankAccountId && a.businessId === businessId && a.kind === 'bank'
+    );
+    if (!toAccount) {
+      res.status(404).json({ error: 'Assigned salary reserve bank account was not found.' });
+      return;
+    }
+    const fromAccountId = String(req.body.fromAccountId || '');
+    const fromAccount = db.moneyAccounts.find(
+      (a) => a.id === fromAccountId && a.businessId === businessId
+    );
+    if (!fromAccount) {
+      res.status(400).json({ error: 'Select a valid source account to transfer from.' });
+      return;
+    }
+    if (fromAccount.id === toAccount.id) {
+      res.status(400).json({ error: 'Source account cannot be the same as the salary reserve bank account.' });
+      return;
+    }
+    const amount = Math.round(Number(req.body.amount || 0) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Enter a transfer amount greater than 0.' });
+      return;
+    }
+    fromAccount.balance = Math.round((Number(fromAccount.balance || 0) - amount) * 100) / 100;
+    toAccount.balance = Math.round((Number(toAccount.balance || 0) + amount) * 100) / 100;
+    fromAccount.updatedAt = new Date().toISOString();
+    fromAccount.updatedBy = req.authUser!.fullName;
+    toAccount.updatedAt = new Date().toISOString();
+    toAccount.updatedBy = req.authUser!.fullName;
+
+    const transferDate = String(req.body.transferDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const transfer: SalaryReserveTransfer = {
+      id: `srt-${Date.now()}`,
+      businessId,
+      fromAccountId: fromAccount.id,
+      fromAccountName: fromAccount.name,
+      toAccountId: toAccount.id,
+      toAccountName: toAccount.name,
+      amount,
+      transferDate,
+      reference: String(req.body.reference || '').trim() || undefined,
+      notes: String(req.body.notes || '').trim() || undefined,
+      recordedBy: req.authUser!.fullName,
+      createdAt: new Date().toISOString(),
+    };
+    if (!Array.isArray(db.salaryReserveTransfers)) db.salaryReserveTransfers = [];
+    db.salaryReserveTransfers.unshift(transfer);
+    appendAudit(
+      db,
+      req.authUser!,
+      'transferred salary reserve',
+      toAccount.name,
+      `Transferred ${biz.currency || 'GHS'} ${amount.toFixed(2)} from ${fromAccount.name} to ${toAccount.name}${transfer.reference ? ` (Ref: ${transfer.reference})` : ''}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, businessId, 'workspace:updated', { reason: 'salary_reserve_transfer' });
+    res.status(201).json({ transfer, fromAccount, toAccount });
   });
 
   app.post('/api/workspace/savings/withdrawals', requireAuth, (req: AuthedRequest, res) => {

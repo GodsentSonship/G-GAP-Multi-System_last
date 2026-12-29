@@ -58,6 +58,7 @@ import type {
   Quotation,
   ResignationRecord,
   RolePermissionConfig,
+  SalaryReserveTransfer,
   SavingsDepositRecord,
   SavingsWithdrawalRequest,
   ServiceReview,
@@ -152,6 +153,7 @@ export interface WorkspaceData {
   savingsWithdrawals?: SavingsWithdrawalRequest[];
   savingsDeposits?: SavingsDepositRecord[];
   savingsBankByBusiness?: Record<string, string>;
+  salaryReserveTransfers?: SalaryReserveTransfer[];
   attendanceRecords: AttendanceRecord[];
   leaveRequests: LeaveRequest[];
   hrLetters: HrLetter[];
@@ -1675,6 +1677,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  transferSalaryReserve: (body: {
+    businessId: string;
+    fromAccountId: string;
+    amount: number;
+    transferDate?: string;
+    reference?: string;
+    notes?: string;
+  }) =>
+    request<{ transfer: SalaryReserveTransfer; fromAccount: MoneyAccount; toAccount: MoneyAccount }>(
+      '/api/workspace/salary-reserve/transfer',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
   applyStaffLoan: (body: Record<string, unknown>) =>
     request<StaffLoan>('/api/workspace/staff-loans', {
       method: 'POST',

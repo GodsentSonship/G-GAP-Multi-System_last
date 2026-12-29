@@ -65,6 +65,7 @@ import type {
   Quotation,
   ResignationRecord,
   RolePermissionConfig,
+  SalaryReserveTransfer,
   SavingsDepositRecord,
   SavingsWithdrawalRequest,
   ServiceReview,
@@ -129,6 +130,7 @@ export interface DatabaseState {
   savingsWithdrawals?: SavingsWithdrawalRequest[];
   savingsDeposits?: SavingsDepositRecord[];
   savingsBankByBusiness?: Record<string, string>;
+  salaryReserveTransfers?: SalaryReserveTransfer[];
   attendanceRecords: AttendanceRecord[];
   leaveRequests: LeaveRequest[];
   hrLetters: HrLetter[];
@@ -1497,6 +1499,9 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     savingsWithdrawals: Array.isArray(parsed.savingsWithdrawals) ? parsed.savingsWithdrawals : [],
     savingsDeposits: Array.isArray(parsed.savingsDeposits) ? parsed.savingsDeposits : [],
     savingsBankByBusiness: parsed.savingsBankByBusiness || {},
+    salaryReserveTransfers: Array.isArray(parsed.salaryReserveTransfers)
+      ? parsed.salaryReserveTransfers
+      : [],
     attendanceRecords: Array.isArray(parsed.attendanceRecords) ? parsed.attendanceRecords : [],
     leaveRequests: Array.isArray(parsed.leaveRequests) ? parsed.leaveRequests : [],
     hrLetters: Array.isArray(parsed.hrLetters) ? parsed.hrLetters : [],

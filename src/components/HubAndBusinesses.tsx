@@ -42,10 +42,15 @@ import {
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { INDUSTRY_LABELS, formatDateTime, formatMoney, safeExternalUrl } from '../lib/format';
-import { LAUNDRY_OPERATING_COST_PRESET } from '../lib/laundryConfig';
-import { COLD_STORE_OPERATING_COST_PRESET } from '../lib/coldStoreConfig';
-import { WAREHOUSE_OPERATING_COST_PRESET } from '../lib/warehouseConfig';
-import { WATER_OPERATING_COST_PRESET } from '../lib/sachetWaterConfig';
+import {
+  PRODUCTION_COST_CATEGORIES,
+  PRODUCTION_COST_CATEGORY_MAP,
+  SALARY_RESERVE_EXTRA_PERCENT,
+  getComprehensivePresetForIndustry,
+  getProductionLabourPercent,
+  inferProductionCostCategory,
+  normalizeProductionCostSlices,
+} from '../lib/productionCost';
 import { getBusinessTheme } from '../lib/businessThemes';
 import { OfficialSignatureStampSection } from './OfficialStampSignatureUploader';
 import {
@@ -62,6 +67,7 @@ import type {
   BusinessPaymentSettings,
   BusinessSmsSettings,
   IndustryKey,
+  ProductionCostCategory,
   ProductionCostSlice,
 } from '../types/ggap';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
@@ -2364,43 +2370,112 @@ export function BusinessDetailPage({
 }
 
 function ProductionCostTab({ business, readOnly }: { business: Business; readOnly: boolean }) {
-  const { refreshWorkspace, toast } = useApp();
-  const [slices, setSlices] = useState<ProductionCostSlice[]>(() =>
-    business.productionCostBreakdown?.length
-      ? business.productionCostBreakdown
-      : [{ name: 'Materials & consumables', percent: business.productionCostPercent || 45 }]
+  const { workspace, user, refreshWorkspace, toast } = useApp();
+  const isCeo = user?.role === 'ceo';
+  const buildInitialSlices = (biz: Business): ProductionCostSlice[] =>
+    biz.productionCostBreakdown?.length
+      ? normalizeProductionCostSlices(biz.productionCostBreakdown)
+      : getComprehensivePresetForIndustry(biz.industry);
+
+  const [slices, setSlices] = useState<ProductionCostSlice[]>(() => buildInitialSlices(business));
+  const [salaryReserveBankAccountId, setSalaryReserveBankAccountId] = useState<string>(
+    business.salaryReserveBankAccountId || ''
   );
+  const [categoryFilter, setCategoryFilter] = useState<'all' | ProductionCostCategory>('all');
+  const [newCategory, setNewCategory] = useState<ProductionCostCategory>('materials');
   const [newName, setNewName] = useState('');
   const [newPct, setNewPct] = useState('5');
+  const [newNotes, setNewNotes] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setSlices(
-      business.productionCostBreakdown?.length
-        ? business.productionCostBreakdown
-        : [{ name: 'Materials & consumables', percent: business.productionCostPercent || 45 }]
-    );
-  }, [business.id, business.productionCostBreakdown, business.productionCostPercent]);
+    setSlices(buildInitialSlices(business));
+    setSalaryReserveBankAccountId(business.salaryReserveBankAccountId || '');
+  }, [business.id, business.productionCostBreakdown, business.productionCostPercent, business.industry, business.salaryReserveBankAccountId]);
 
-  const totalPercent = Math.round(slices.reduce((s, item) => s + Number(item.percent || 0), 0) * 10) / 10;
+  const bankAccounts = useMemo(
+    () =>
+      (workspace?.moneyAccounts || []).filter(
+        (a) => a.businessId === business.id && a.kind === 'bank'
+      ),
+    [workspace?.moneyAccounts, business.id]
+  );
+
+  const totalPercent =
+    Math.round(slices.reduce((s, item) => s + Math.max(0, Number(item.percent || 0)), 0) * 100) / 100;
+
+  const categoryTotals = useMemo(() => {
+    const map = new Map<ProductionCostCategory, number>();
+    for (const c of PRODUCTION_COST_CATEGORIES) map.set(c.key, 0);
+    for (const s of slices) {
+      const cat = inferProductionCostCategory(s);
+      map.set(cat, Math.round(((map.get(cat) || 0) + Math.max(0, Number(s.percent || 0))) * 100) / 100);
+    }
+    return map;
+  }, [slices]);
+
+  const labourPercent = getProductionLabourPercent({ productionCostBreakdown: slices });
+  const extraSalaryPct = Math.max(
+    0,
+    Math.min(100 - labourPercent, SALARY_RESERVE_EXTRA_PERCENT)
+  );
+  const totalSalaryReservePct = Math.round(Math.min(100, labourPercent + extraSalaryPct) * 100) / 100;
+  const remainingMarginPct = Math.round((100 - totalPercent) * 100) / 100;
+
+  const visibleEntries = useMemo(
+    () =>
+      slices
+        .map((slice, idx) => ({ slice, idx, category: inferProductionCostCategory(slice) }))
+        .filter((entry) => categoryFilter === 'all' || entry.category === categoryFilter),
+    [slices, categoryFilter]
+  );
+
+  const presetLabel =
+    business.industry === 'laundry'
+      ? 'Load Complete Laundry Preset'
+      : business.industry === 'cold_store'
+      ? 'Load Complete Cold Store Preset'
+      : business.industry === 'construction_warehouse'
+      ? 'Load Complete Warehouse Preset'
+      : business.industry === 'sachet_water'
+      ? 'Load Complete Sachet Water Preset'
+      : 'Load Complete Production Preset';
 
   function addSlice() {
     if (!newName.trim()) return;
-    setSlices((prev) => [...prev, { name: newName.trim(), percent: Math.max(0, Number(newPct || 0)) }]);
+    setSlices((prev) => [
+      ...prev,
+      {
+        name: newName.trim(),
+        category: newCategory,
+        percent: Math.max(0, Number(newPct || 0)),
+        notes: newNotes.trim() || undefined,
+      },
+    ]);
     setNewName('');
     setNewPct('5');
+    setNewNotes('');
   }
 
   async function saveAllocation(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     try {
+      const normalized = normalizeProductionCostSlices(slices).map((s) => ({
+        name: s.name.trim() || 'Cost Item',
+        category: s.category,
+        percent: Math.max(0, Number(s.percent || 0)),
+        ...(s.notes?.trim() ? { notes: s.notes.trim() } : {}),
+      }));
+      const nextTotal =
+        Math.round(normalized.reduce((sum, item) => sum + item.percent, 0) * 100) / 100;
       await api.updateBusiness(business.id, {
-        productionCostBreakdown: slices,
-        productionCostPercent: totalPercent,
+        productionCostBreakdown: normalized,
+        productionCostPercent: nextTotal,
+        ...(isCeo ? { salaryReserveBankAccountId: salaryReserveBankAccountId || '' } : {}),
       });
       await refreshWorkspace();
-      toast('Production cost allocation saved.');
+      toast('Production cost breakdown & salary reserve settings saved.');
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -2409,154 +2484,354 @@ function ProductionCostTab({ business, readOnly }: { business: Business; readOnl
   }
 
   return (
-    <form onSubmit={saveAllocation} className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-5 max-w-3xl">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-        <div>
+    <form onSubmit={saveAllocation} className="rounded-xl border border-border bg-card p-5 sm:p-6 space-y-6 max-w-5xl">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+        <div className="space-y-1">
           <h2 className="text-lg font-semibold">
             {business.industry === 'laundry'
-              ? 'Laundry operating cost breakdown'
+              ? 'Complete Laundry Operating Cost Breakdown'
               : business.industry === 'cold_store'
-              ? 'Cold Store operating cost breakdown'
+              ? 'Complete Cold Store Operating Cost Breakdown'
               : business.industry === 'construction_warehouse'
-              ? 'Warehouse operating cost breakdown'
-              : 'Production cost breakdown'}
+              ? 'Complete Warehouse Operating Cost Breakdown'
+              : 'Complete Production Cost Breakdown'}
           </h2>
-          <p className="text-xs text-muted-foreground">
-            {business.industry === 'laundry'
-              ? 'Cost allocation across detergents, water, electricity, labour, hangers/packaging, machine upkeep, and delivery fuel.'
-              : business.industry === 'cold_store'
-              ? 'Cost allocation across stock purchases, ECG power, generator diesel, offloading wages, cooling maintenance, transport, and spoilage.'
-              : business.industry === 'construction_warehouse'
-              ? 'Cost allocation across bulk material purchases, haulage fuel, loader wages, yard rent, forklift upkeep, security, and breakage.'
-              : 'Cost-of-sales allocation across materials, labour, utilities, equipment, and overheads (used in P&L reports).'}
+          <p className="text-xs text-muted-foreground max-w-2xl">
+            Captures everything that goes into production across all 8 cost categories — raw materials, direct labour, power &amp; fuel, machinery &amp; maintenance, finishing &amp; packaging, wastage &amp; QA, logistics, and overheads.
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          {business.industry === 'laundry' && !readOnly && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          {!readOnly && (
             <button
               type="button"
-              onClick={() => setSlices(LAUNDRY_OPERATING_COST_PRESET.map((s) => ({ ...s })))}
-              className="rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer"
+              onClick={() => {
+                setSlices(getComprehensivePresetForIndustry(business.industry));
+                setCategoryFilter('all');
+                toast('Complete industry preset loaded. Review and click Save.');
+              }}
+              className="rounded-md border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer whitespace-nowrap"
             >
-              Load Laundry Preset
+              {presetLabel}
             </button>
           )}
-          {business.industry === 'cold_store' && !readOnly && (
-            <button
-              type="button"
-              onClick={() => setSlices(COLD_STORE_OPERATING_COST_PRESET.map((s) => ({ ...s })))}
-              className="rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer"
+          <div className="text-right">
+            <div className="text-xl font-bold text-primary tabular-nums leading-tight">
+              {totalPercent}% total
+            </div>
+            <div
+              className={`text-[11px] font-medium tabular-nums ${
+                remainingMarginPct < 0 ? 'text-destructive' : 'text-muted-foreground'
+              }`}
             >
-              Load Cold Store Preset
-            </button>
-          )}
-          {business.industry === 'construction_warehouse' && !readOnly && (
-            <button
-              type="button"
-              onClick={() => setSlices(WAREHOUSE_OPERATING_COST_PRESET.map((s) => ({ ...s })))}
-              className="rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/15 cursor-pointer"
-            >
-              Load Warehouse Preset
-            </button>
-          )}
-          {business.industry === 'sachet_water' && !readOnly && (
-            <button
-              type="button"
-              onClick={() => setSlices(WATER_OPERATING_COST_PRESET.map((s) => ({ ...s })))}
-              className="rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300 cursor-pointer"
-            >
-              Load Sachet Water Preset
-            </button>
-          )}
-          <span className="text-xl font-bold text-primary tabular-nums">{totalPercent}% total cost</span>
+              {remainingMarginPct < 0
+                ? `${Math.abs(remainingMarginPct)}% over 100%`
+                : `${remainingMarginPct}% gross margin headroom`}
+            </div>
+          </div>
         </div>
       </div>
 
-      <div className="space-y-3">
-        {slices.map((slice, idx) => (
-          <div key={`${slice.name}-${idx}`} className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <input
-                disabled={readOnly}
-                value={slice.name}
-                onChange={(e) =>
-                  setSlices((prev) => prev.map((s, i) => (i === idx ? { ...s, name: e.target.value } : s)))
-                }
-                className="h-9 w-full sm:w-auto sm:flex-1 sm:min-w-[180px] rounded-md border border-input bg-background px-2.5 text-sm disabled:border-transparent disabled:bg-transparent disabled:px-0"
-              />
-              <div className="flex items-center gap-2">
-                <input
-                  disabled={readOnly}
-                  type="number"
-                  step="0.5"
-                  min="0"
-                  max="100"
-                  value={slice.percent}
-                  onChange={(e) =>
-                    setSlices((prev) =>
-                      prev.map((s, i) => (i === idx ? { ...s, percent: Number(e.target.value || 0) } : s))
-                    )
-                  }
-                  className="h-9 w-20 rounded-md border border-input bg-background px-2 text-right font-mono text-sm tabular-nums disabled:border-transparent disabled:bg-transparent"
-                />
-                <span className="text-xs text-muted-foreground">%</span>
-                {!readOnly && slices.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setSlices((prev) => prev.filter((_, i) => i !== idx))}
-                    className="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
-                    aria-label={`Remove ${slice.name}`}
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
-                )}
-              </div>
+      {/* Dedicated Employee Salary Reserve Policy & Bank Selector */}
+      <div className="rounded-xl border border-primary/30 bg-primary/[0.04] p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <ShieldCheck className="size-4 text-primary shrink-0" />
+              <h3 className="text-sm font-semibold text-foreground">
+                Dedicated Salary Reserve Bank Rule
+              </h3>
+              <span className="inline-flex items-center rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary tabular-nums">
+                {labourPercent}% labour + {extraSalaryPct}% extra = {totalSalaryReservePct}% daily
+              </span>
             </div>
-            <div className="h-2 w-full rounded bg-muted overflow-hidden">
-              <div
-                className="h-full bg-primary transition-all"
-                style={{ width: `${Math.min(100, Math.max(0, slice.percent * 2))}%` }}
-              />
-            </div>
+            <p className="text-xs text-muted-foreground max-w-2xl">
+              Every time sales are declared at daily closing, the system automatically reserves{' '}
+              <strong className="text-foreground">{labourPercent}%</strong> (total of all Labour lines below) plus an extra{' '}
+              <strong className="text-foreground">{SALARY_RESERVE_EXTRA_PERCENT}%</strong> of the day&apos;s declared sales into the selected bank account.
+            </p>
           </div>
-        ))}
+          <div className="flex flex-col gap-1 min-w-[240px]">
+            <label className="text-[11px] font-medium text-muted-foreground" htmlFor="prod-salary-bank-select">
+              Dedicated Salary Bank Account {isCeo ? '' : '(CEO only)'}
+            </label>
+            <select
+              id="prod-salary-bank-select"
+              disabled={readOnly || !isCeo}
+              value={salaryReserveBankAccountId}
+              onChange={(e) => setSalaryReserveBankAccountId(e.target.value)}
+              className="h-9 rounded-md border border-input bg-card px-2.5 text-xs font-medium disabled:opacity-60"
+            >
+              <option value="">
+                {bankAccounts.length === 0
+                  ? 'No bank accounts configured yet'
+                  : 'Select dedicated salary bank...'}
+              </option>
+              {bankAccounts.map((ba) => (
+                <option key={ba.id} value={ba.id}>
+                  {ba.name} ({ba.provider})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground border-t border-primary/15 pt-2.5 tabular-nums">
+          <span>
+            Labour slice total: <strong className="text-foreground">{labourPercent}%</strong>
+          </span>
+          <span>
+            Extra salary buffer: <strong className="text-foreground">+{extraSalaryPct}%</strong>
+          </span>
+          <span>
+            Saved per GHS 1,000 sales:{' '}
+            <strong className="text-primary">
+              {formatMoney((1000 * totalSalaryReservePct) / 100, business.currency || 'GHS')}
+            </strong>
+          </span>
+        </div>
       </div>
 
-      {!readOnly && (
-        <>
-          <div className="border-t border-border pt-4 flex flex-wrap items-center gap-2">
-            <input
-              placeholder={business.industry === 'laundry' ? 'New cost slice (e.g. Detergents & Bleach)' : 'New cost slice (e.g. Ink & Toners)'}
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              className="h-9 w-full flex-1 sm:min-w-[200px] rounded-md border border-input bg-background px-3 text-sm"
-            />
-            <input
-              type="number"
-              step="0.5"
-              min="0"
-              max="100"
-              value={newPct}
-              onChange={(e) => setNewPct(e.target.value)}
-              className="h-9 w-24 rounded-md border border-input bg-background px-2.5 text-sm tabular-nums"
-            />
+      {/* Visual Stacked Cost Bar + 8-Category Summary Grid */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-semibold text-foreground">Category Distribution (All 8 Production Pillars)</span>
+          {categoryFilter !== 'all' && (
             <button
               type="button"
-              onClick={addSlice}
-              className="inline-flex h-9 items-center gap-1 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+              onClick={() => setCategoryFilter('all')}
+              className="text-primary font-medium hover:underline cursor-pointer"
             >
-              <Plus className="size-3.5" />
-              Add Slice
+              Show all categories
+            </button>
+          )}
+        </div>
+        <div className="flex h-3 w-full overflow-hidden rounded-full bg-muted">
+          {PRODUCTION_COST_CATEGORIES.map((cat) => {
+            const val = categoryTotals.get(cat.key) || 0;
+            if (val <= 0) return null;
+            const widthPct = totalPercent > 0 ? (val / Math.max(100, totalPercent)) * 100 : 0;
+            return (
+              <div
+                key={cat.key}
+                title={`${cat.label}: ${val}%`}
+                className={`${cat.barClass} h-full transition-all`}
+                style={{ width: `${widthPct}%` }}
+              />
+            );
+          })}
+        </div>
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          {PRODUCTION_COST_CATEGORIES.map((cat) => {
+            const val = categoryTotals.get(cat.key) || 0;
+            const isSelected = categoryFilter === cat.key;
+            const isLabour = cat.key === 'labour';
+            return (
+              <button
+                key={cat.key}
+                type="button"
+                onClick={() => setCategoryFilter((cur) => (cur === cat.key ? 'all' : cat.key))}
+                className={`rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'border-primary bg-primary/5'
+                    : isLabour
+                    ? 'border-blue-500/35 bg-blue-500/[0.03] hover:border-blue-500/60'
+                    : 'border-border bg-background hover:bg-muted/40'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <span className={`size-2 rounded-full ${cat.barClass}`} />
+                    {cat.shortLabel}
+                  </span>
+                  <span className={`text-sm font-bold tabular-nums ${cat.colorClass}`}>{val}%</span>
+                </div>
+                <p className="mt-1 text-[11px] leading-snug text-muted-foreground line-clamp-2">
+                  {cat.description}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Editable Cost Items List */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-foreground">
+            Cost Line Items ({visibleEntries.length}
+            {categoryFilter !== 'all' ? ` in ${PRODUCTION_COST_CATEGORY_MAP.get(categoryFilter)?.shortLabel}` : ''})
+          </h3>
+          <span className="text-[11px] text-muted-foreground">
+            Tip: Click any category card above to filter items.
+          </span>
+        </div>
+
+        <div className="space-y-2.5">
+          {visibleEntries.map(({ slice, idx, category }) => {
+            const meta = PRODUCTION_COST_CATEGORY_MAP.get(category);
+            return (
+              <div
+                key={`slice-${idx}`}
+                className="rounded-lg border border-border bg-background p-3 space-y-2"
+              >
+                <div className="grid gap-2 md:grid-cols-[170px_1fr_110px_auto] items-center">
+                  <select
+                    disabled={readOnly}
+                    aria-label={`Category for ${slice.name}`}
+                    value={category}
+                    onChange={(e) =>
+                      setSlices((prev) =>
+                        prev.map((s, i) =>
+                          i === idx
+                            ? { ...s, category: e.target.value as ProductionCostCategory }
+                            : s
+                        )
+                      )
+                    }
+                    className="h-9 rounded-md border border-input bg-card px-2 text-xs font-medium disabled:opacity-70"
+                  >
+                    {PRODUCTION_COST_CATEGORIES.map((c) => (
+                      <option key={c.key} value={c.key}>
+                        {c.shortLabel}
+                      </option>
+                    ))}
+                  </select>
+
+                  <input
+                    disabled={readOnly}
+                    value={slice.name}
+                    onChange={(e) =>
+                      setSlices((prev) =>
+                        prev.map((s, i) => (i === idx ? { ...s, name: e.target.value } : s))
+                      )
+                    }
+                    placeholder="Cost component name"
+                    className="h-9 w-full rounded-md border border-input bg-card px-2.5 text-sm font-medium disabled:border-transparent disabled:bg-transparent disabled:px-0"
+                  />
+
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      disabled={readOnly}
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="100"
+                      value={slice.percent}
+                      onChange={(e) =>
+                        setSlices((prev) =>
+                          prev.map((s, i) =>
+                            i === idx ? { ...s, percent: Number(e.target.value || 0) } : s
+                          )
+                        )
+                      }
+                      className="h-9 w-20 rounded-md border border-input bg-card px-2 text-right font-mono text-sm tabular-nums disabled:border-transparent disabled:bg-transparent"
+                    />
+                    <span className="text-xs text-muted-foreground">%</span>
+                  </div>
+
+                  {!readOnly && slices.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={() => setSlices((prev) => prev.filter((_, i) => i !== idx))}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer justify-self-end"
+                      aria-label={`Remove ${slice.name}`}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="h-1.5 flex-1 min-w-[120px] rounded-full bg-muted overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${meta?.barClass || 'bg-primary'}`}
+                      style={{ width: `${Math.min(100, Math.max(0, Number(slice.percent || 0) * 2.5))}%` }}
+                    />
+                  </div>
+                  <input
+                    disabled={readOnly}
+                    value={slice.notes || ''}
+                    onChange={(e) =>
+                      setSlices((prev) =>
+                        prev.map((s, i) => (i === idx ? { ...s, notes: e.target.value } : s))
+                      )
+                    }
+                    placeholder="Optional notes (e.g. vendors, machines, allowances...)"
+                    className="h-7 w-full sm:w-80 rounded border border-input/70 bg-card/60 px-2 text-[11px] text-muted-foreground focus:text-foreground disabled:border-transparent disabled:bg-transparent disabled:px-0"
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Add New Cost Item + Save */}
+      {!readOnly && (
+        <div className="border-t border-border pt-4 space-y-4">
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-foreground">Add Production Cost Item</div>
+            <div className="grid gap-2 md:grid-cols-[160px_1fr_100px_1fr_auto] items-center">
+              <select
+                value={newCategory}
+                onChange={(e) => setNewCategory(e.target.value as ProductionCostCategory)}
+                className="h-9 rounded-md border border-input bg-background px-2 text-xs font-medium"
+              >
+                {PRODUCTION_COST_CATEGORIES.map((c) => (
+                  <option key={c.key} value={c.key}>
+                    {c.shortLabel}
+                  </option>
+                ))}
+              </select>
+              <input
+                placeholder="Cost name (e.g. CTP Plates)"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+              />
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                max="100"
+                value={newPct}
+                onChange={(e) => setNewPct(e.target.value)}
+                placeholder="%"
+                className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm font-mono tabular-nums text-right"
+              />
+              <input
+                placeholder="Notes (optional)"
+                value={newNotes}
+                onChange={(e) => setNewNotes(e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+              />
+              <button
+                type="button"
+                onClick={addSlice}
+                className="inline-flex h-9 items-center justify-center gap-1 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-secondary cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="size-3.5" />
+                Add Item
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs text-muted-foreground">
+              Labour lines sum to <strong className="text-foreground">{labourPercent}%</strong> — daily salary reserve will be{' '}
+              <strong className="text-primary">{totalSalaryReservePct}%</strong> of declared sales.
+            </span>
+            <button
+              type="submit"
+              disabled={saving}
+              className="min-h-[40px] rounded-md bg-primary px-5 text-sm font-semibold text-primary-foreground cursor-pointer disabled:opacity-50"
+            >
+              {saving ? 'Saving...' : 'Save Production Cost & Salary Rule'}
             </button>
           </div>
-          <button
-            type="submit"
-            disabled={saving}
-            className="min-h-[40px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer disabled:opacity-50"
-          >
-            {saving ? 'Saving...' : 'Save production cost'}
-          </button>
-        </>
+        </div>
       )}
     </form>
   );

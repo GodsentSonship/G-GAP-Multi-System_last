@@ -55,9 +55,21 @@ export interface UserAccount {
   createdAt: string;
 }
 
+export type ProductionCostCategory =
+  | 'materials'
+  | 'labour'
+  | 'utilities'
+  | 'equipment'
+  | 'packaging'
+  | 'waste_qa'
+  | 'logistics'
+  | 'overhead';
+
 export interface ProductionCostSlice {
   name: string;
   percent: number;
+  category?: ProductionCostCategory;
+  notes?: string;
 }
 
 export interface BusinessSmsSettings {
@@ -235,6 +247,8 @@ export interface Business {
   flexyPricePerSqftDesigner: number;
   productionCostPercent: number;
   productionCostBreakdown: ProductionCostSlice[];
+  /** CEO-designated bank account dedicated to saving employee salaries from daily sales */
+  salaryReserveBankAccountId?: string;
   debtLimit: number;
   smsSettings?: BusinessSmsSettings;
   whatsappSettings?: BusinessWhatsappSettings;
@@ -825,6 +839,31 @@ export interface DailyClosingRecord {
   lastEditedBy?: string;
   lastEditedAt?: string;
   editReason?: string;
+  /** Automatic employee salary reserve allocation from declared daily sales (labour % + 5%) */
+  salaryReserveBankAccountId?: string;
+  salaryReserveBankAccountName?: string;
+  salaryReserveSalesBase?: number;
+  salaryReserveLabourPercent?: number;
+  salaryReserveExtraPercent?: number;
+  salaryReserveTotalPercent?: number;
+  salaryReserveLabourAmount?: number;
+  salaryReserveExtraAmount?: number;
+  salaryReserveTotalAmount?: number;
+}
+
+export interface SalaryReserveTransfer {
+  id: string;
+  businessId: string;
+  fromAccountId: string;
+  fromAccountName: string;
+  toAccountId: string;
+  toAccountName: string;
+  amount: number;
+  transferDate: string;
+  reference?: string;
+  notes?: string;
+  recordedBy: string;
+  createdAt: string;
 }
 
 export interface OpeningCashConfirmation {

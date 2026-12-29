@@ -20,6 +20,7 @@ import {
 } from './DailyClosingDaybook';
 import { DailyClosingAiAssistant } from './DailyClosingAiAssistant';
 import { DailyClosingHistory } from './DailyClosingHistory';
+import { computeSalaryReserve } from '../lib/productionCost';
 import type {
   DailyClosingBankReconciliation,
   DailyClosingChannel,
@@ -853,6 +854,17 @@ export function DailyClosingPage() {
   const totalBankReceivedToday = round2(systemReceiptsData.bank + offSystemBank);
   const totalMoneyReceivedToday = round2(
     totalCashReceivedToday + totalMomoReceivedToday + totalBankReceivedToday
+  );
+  const salaryReserveBank = useMemo(
+    () =>
+      activeBusiness?.salaryReserveBankAccountId
+        ? bankAccounts.find((a) => a.id === activeBusiness.salaryReserveBankAccountId) || null
+        : null,
+    [activeBusiness?.salaryReserveBankAccountId, bankAccounts]
+  );
+  const salaryReservePreview = useMemo(
+    () => computeSalaryReserve(totalMoneyReceivedToday, activeBusiness),
+    [totalMoneyReceivedToday, activeBusiness]
   );
 
   // Expense category breakdown (for optional extra checks)
@@ -1991,6 +2003,32 @@ export function DailyClosingPage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {/* Dedicated Employee Salary Reserve Preview */}
+            {salaryReserveBank && (
+              <div className="rounded-lg border border-primary/30 bg-primary/[0.04] p-3.5 text-xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-foreground">
+                    <ShieldCheck className="size-4 text-primary shrink-0" />
+                    <span>Employee Salary Reserve (Auto-saved on close)</span>
+                  </div>
+                  <span className="font-bold text-primary tabular-nums text-sm">
+                    {formatMoney(salaryReservePreview.totalAmount, currency)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground tabular-nums">
+                  <span>
+                    Destination: <strong className="text-foreground">{salaryReserveBank.name}</strong>
+                  </span>
+                  <span>
+                    {salaryReservePreview.labourPercent}% labour ({formatMoney(salaryReservePreview.labourAmount, currency)}) +{' '}
+                    {salaryReservePreview.extraPercent}% extra ({formatMoney(salaryReservePreview.extraAmount, currency)}) ={' '}
+                    <strong className="text-foreground">{salaryReservePreview.totalPercent}%</strong> of{' '}
+                    {formatMoney(salaryReservePreview.salesBase, currency)}
+                  </span>
+                </div>
               </div>
             )}
 

@@ -658,6 +658,38 @@ export function DailyClosingHistory({
                 </table>
               </div>
 
+              {viewingClosing.salaryReserveTotalAmount !== undefined && (
+                <div className="rounded-lg border border-primary/30 bg-primary/[0.04] p-3.5 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                      <ShieldCheck className="size-4 text-primary shrink-0" />
+                      <span>Employee Salary Reserve Allocation</span>
+                    </div>
+                    <span className="text-sm font-bold text-primary tabular-nums">
+                      {formatMoney(Number(viewingClosing.salaryReserveTotalAmount || 0), currency)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground tabular-nums">
+                    <span>
+                      Bank:{' '}
+                      <strong className="text-foreground">
+                        {viewingClosing.salaryReserveBankAccountName || 'Not assigned at close'}
+                      </strong>
+                    </span>
+                    <span>
+                      {viewingClosing.salaryReserveLabourPercent ?? 0}% labour (
+                      {formatMoney(Number(viewingClosing.salaryReserveLabourAmount || 0), currency)}) +{' '}
+                      {viewingClosing.salaryReserveExtraPercent ?? 0}% extra (
+                      {formatMoney(Number(viewingClosing.salaryReserveExtraAmount || 0), currency)}) ={' '}
+                      <strong className="text-foreground">
+                        {viewingClosing.salaryReserveTotalPercent ?? 0}%
+                      </strong>{' '}
+                      of {formatMoney(Number(viewingClosing.salaryReserveSalesBase || 0), currency)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               {viewingClosing.bankReconciliations && viewingClosing.bankReconciliations.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="font-semibold">Bank Account Reconciliation</div>
