@@ -1806,6 +1806,7 @@ function buildJobStageEmail(
     interviewLocation?: string;
     interviewNotes?: string;
     offeredSalary?: number;
+    employeeSavingsDeduction?: number;
   },
   extra?: { staffNumber?: string; loginEmail?: string; letterUrl?: string; expiresAt?: string }
 ): { subject: string; text: string; html: string } {
@@ -1867,6 +1868,12 @@ function buildJobStageEmail(
       if (appRec.offeredSalary && appRec.offeredSalary > 0) {
         details.push({ label: 'Offered Salary', value: `GH₵${appRec.offeredSalary.toFixed(2)}` });
       }
+      if (typeof appRec.employeeSavingsDeduction === 'number') {
+        details.push({
+          label: 'Monthly Employee Savings Deduction',
+          value: `GH₵${Math.max(0, appRec.employeeSavingsDeduction).toFixed(2)}`,
+        });
+      }
       if (deadlineLabel) {
         details.push({ label: 'Response Deadline (24h)', value: deadlineLabel });
       }
@@ -1886,6 +1893,12 @@ function buildJobStageEmail(
           : 'Your default staff portal account has been created. Please obtain your temporary password from HR or use the Set Password page with your registered email and phone number.',
       ];
       if (extra?.staffNumber) details.push({ label: 'Staff Number', value: extra.staffNumber });
+      if (typeof appRec.employeeSavingsDeduction === 'number') {
+        details.push({
+          label: 'Monthly Employee Savings Deduction',
+          value: `GH₵${Math.max(0, appRec.employeeSavingsDeduction).toFixed(2)}`,
+        });
+      }
       if (extra?.loginEmail) details.push({ label: 'Portal Login Email', value: extra.loginEmail });
       if (extra?.letterUrl) details.push({ label: 'Appointment Letter', value: extra.letterUrl });
       break;
@@ -2061,6 +2074,7 @@ function buildJobStageSms(
     interviewTime?: string;
     interviewLocation?: string;
     offeredSalary?: number;
+    employeeSavingsDeduction?: number;
   },
   extra?: { staffNumber?: string; loginEmail?: string; letterUrl?: string; expiresAt?: string }
 ): string {
@@ -2081,13 +2095,17 @@ function buildJobStageSms(
         appRec.offeredSalary && appRec.offeredSalary > 0
           ? ` Salary: GHS ${appRec.offeredSalary.toFixed(2)}.`
           : '';
+      const savingsPart =
+        typeof appRec.employeeSavingsDeduction === 'number'
+          ? ` Monthly Employee Savings: GHS ${Math.max(0, appRec.employeeSavingsDeduction).toFixed(2)}.`
+          : '';
       const deadlineText = extra?.expiresAt
         ? ` Respond within 24 hours (closes ${formatOfferDeadlineGmt(extra.expiresAt)}).`
         : ' Respond within 24 hours of receiving this offer.';
       const linkPart = extra?.letterUrl
         ? ` Read & respond (Accept, Reject, or Accept with a Condition): ${extra.letterUrl}`
         : ' Check your email/HR office for your official offer letter.';
-      return `${orgName}: Congratulations ${first}! You have a JOB OFFER for ${appRec.vacancyTitle}.${pay}${deadlineText}${linkPart}`;
+      return `${orgName}: Congratulations ${first}! You have a JOB OFFER for ${appRec.vacancyTitle}.${pay}${savingsPart}${deadlineText}${linkPart}`;
     }
     case 'hired': {
       const staff = extra?.staffNumber ? ` Staff No: ${extra.staffNumber}.` : '';
@@ -2103,18 +2121,54 @@ function buildJobStageSms(
   }
 }
 
+function ensureSavingsClauseInBody(body: string, savingsGhs: number): string {
+  const cleanSavings = Math.max(0, Number.isFinite(savingsGhs) ? savingsGhs : 0);
+  const formatted = `GHS ${cleanSavings.toFixed(2)}`;
+  const replaced = String(body || '').replace(/\{\{\s*employee_savings\s*\}\}/gi, formatted);
+  if (/employee savings|savings deduction/i.test(replaced)) {
+    return replaced;
+  }
+  const clause =
+    cleanSavings > 0
+      ? `Employee Savings Deduction: A monthly amount of ${formatted} will be deducted from your salary and credited to your dedicated employee savings balance.`
+      : `Employee Savings Deduction: ${formatted} per month (no monthly employee savings deduction is currently set).`;
+  const signoffMatch = replaced.search(/\n\n(Sincerely|Yours faithfully|Warm regards|Best wishes|Kind regards),/i);
+  if (signoffMatch > 0) {
+    return `${replaced.slice(0, signoffMatch)}\n\n${clause}${replaced.slice(signoffMatch)}`;
+  }
+  return `${replaced.trim()}\n\n${clause}`;
+}
+
+function canSetOfferSavings(user: UserAccount): boolean {
+  return (
+    user.role === 'ceo' ||
+    user.role === 'hr_manager' ||
+    user.role === 'business_manager' ||
+    user.role === 'branch_manager'
+  );
+}
+
 function ensureJobHrLetter(
   db: ReturnType<typeof getDb>,
   bizId: string,
   appRec: JobApplication,
   letterType: 'offer' | 'appointment',
   req: Request,
-  extra?: { salaryGhs?: number; startDate?: string; staffNumber?: string }
+  extra?: {
+    salaryGhs?: number;
+    employeeSavingsDeduction?: number;
+    startDate?: string;
+    staffNumber?: string;
+  }
 ): { letter: HrLetter; url: string } {
   const biz = db.businesses.find((x) => x.id === bizId);
   const orgName = biz?.name || db.settings.groupName || "G'GAP";
   const linkedToken =
     letterType === 'offer' ? appRec.offerLetterToken : appRec.appointmentLetterToken;
+  const savingsGhs = Math.max(
+    0,
+    Number(extra?.employeeSavingsDeduction ?? appRec.employeeSavingsDeduction ?? 0)
+  );
   let existing = db.hrLetters.find(
     (l) =>
       (linkedToken && l.token === linkedToken) ||
@@ -2136,12 +2190,16 @@ function ensureJobHrLetter(
       letterType === 'offer'
         ? `Offer of Employment — ${appRec.vacancyTitle}`
         : `Letter of Appointment — ${appRec.vacancyTitle}`;
+    const savingsText =
+      savingsGhs > 0
+        ? `Monthly Employee Savings Deduction: GHS ${savingsGhs.toFixed(2)} (deducted monthly from your salary into your dedicated employee savings balance).`
+        : `Monthly Employee Savings Deduction: GHS 0.00 (no monthly employee savings deduction currently set).`;
     const defaultBody =
       letterType === 'offer'
-        ? `Dear ${appRec.fullName},\n\nWe are pleased to offer you the position of ${appRec.vacancyTitle} at ${orgName}, with an indicative monthly salary of GHS ${salaryGhs.toFixed(2)}, expected to commence on ${startDate}.\n\nPlease read the terms of this offer carefully and submit your response (Accept, Reject, or Accept with a Condition) using the buttons below within 24 hours (one full working day) of receiving this offer.\n\nWe look forward to welcoming you to the team.\n\nSincerely,\nHuman Resources\n${orgName}`
-        : `Dear ${appRec.fullName},\n\nWe are pleased to formally confirm your appointment as ${appRec.vacancyTitle} at ${orgName}${extra?.staffNumber ? ` (Staff No: ${extra.staffNumber})` : ''}, effective ${startDate}, at a monthly basic salary of GHS ${salaryGhs.toFixed(2)}.\n\nPlease keep a copy of this official appointment letter for your records and contact HR for your onboarding schedule.\n\nWelcome to the team!\n\nSincerely,\nHuman Resources\n${orgName}`;
+        ? `Dear ${appRec.fullName},\n\nWe are pleased to offer you the position of ${appRec.vacancyTitle} at ${orgName}, with an indicative monthly salary of GHS ${salaryGhs.toFixed(2)}, expected to commence on ${startDate}.\n\n${savingsText}\n\nPlease read the terms of this offer carefully and submit your response (Accept, Reject, or Accept with a Condition) using the buttons below within 24 hours (one full working day) of receiving this offer.\n\nWe look forward to welcoming you to the team.\n\nSincerely,\nHuman Resources\n${orgName}`
+        : `Dear ${appRec.fullName},\n\nWe are pleased to formally confirm your appointment as ${appRec.vacancyTitle} at ${orgName}${extra?.staffNumber ? ` (Staff No: ${extra.staffNumber})` : ''}, effective ${startDate}, at a monthly basic salary of GHS ${salaryGhs.toFixed(2)}.\n\n${savingsText}\n\nPlease keep a copy of this official appointment letter for your records and contact HR for your onboarding schedule.\n\nWelcome to the team!\n\nSincerely,\nHuman Resources\n${orgName}`;
     const finalSubject = (customSubject || defaultSubject).trim();
-    const finalBody = (customBody || defaultBody).trim();
+    const finalBody = ensureSavingsClauseInBody((customBody || defaultBody).trim(), savingsGhs);
     const nowMs = Date.now();
     existing = {
       id: `let-${nowMs}-${crypto.randomBytes(2).toString('hex')}`,
@@ -2154,6 +2212,7 @@ function ensureJobHrLetter(
       recipientPhone: appRec.phone || '',
       roleTitle: appRec.vacancyTitle || 'Staff',
       salaryGhs,
+      employeeSavingsDeduction: savingsGhs,
       startDate,
       body: finalBody.toLowerCase().startsWith(finalSubject.toLowerCase())
         ? finalBody
@@ -2165,8 +2224,14 @@ function ensureJobHrLetter(
       createdAt: new Date(nowMs).toISOString(),
     };
     db.hrLetters.unshift(existing);
-  } else if (letterType === 'offer' && existing.status === 'pending' && !existing.expiresAt) {
-    existing.expiresAt = new Date(Date.now() + OFFER_WINDOW_MS).toISOString();
+  } else {
+    if (extra?.employeeSavingsDeduction !== undefined || appRec.employeeSavingsDeduction !== undefined) {
+      existing.employeeSavingsDeduction = savingsGhs;
+      existing.body = ensureSavingsClauseInBody(existing.body, savingsGhs);
+    }
+    if (letterType === 'offer' && existing.status === 'pending' && !existing.expiresAt) {
+      existing.expiresAt = new Date(Date.now() + OFFER_WINDOW_MS).toISOString();
+    }
   }
   if (letterType === 'offer') {
     appRec.offerLetterToken = existing.token;
@@ -19500,6 +19565,44 @@ async function startServer() {
       }
     }
 
+    const settingSavings = b.employeeSavingsDeduction !== undefined;
+    if (settingSavings && !canSetOfferSavings(req.authUser!)) {
+      res.status(403).json({
+        error: 'Only the CEO or Hiring Officer can set the monthly employee savings deduction.',
+      });
+      return;
+    }
+
+    let parsedSavings: number | undefined;
+    if (settingSavings) {
+      const raw = String(b.employeeSavingsDeduction ?? '').trim();
+      const num = Number(raw);
+      if (raw === '' || !Number.isFinite(num) || num < 0) {
+        res.status(400).json({
+          error: 'Enter a valid non-negative monthly employee savings deduction amount.',
+        });
+        return;
+      }
+      parsedSavings = Math.round(num * 100) / 100;
+    }
+
+    if (requestedStatus === 'offer' && prevStatus !== 'offer') {
+      if (!canSetOfferSavings(req.authUser!)) {
+        res.status(403).json({
+          error: 'Only the CEO or Hiring Officer can move an applicant to Offer and set employee savings.',
+        });
+        return;
+      }
+      const effectiveSavings = parsedSavings ?? appRec.employeeSavingsDeduction;
+      if (effectiveSavings === undefined || effectiveSavings === null || !Number.isFinite(effectiveSavings)) {
+        res.status(400).json({
+          error:
+            'Please set the monthly employee savings deduction amount before moving this applicant to the Offer stage.',
+        });
+        return;
+      }
+    }
+
     if (b.status !== undefined && allowed.includes(b.status as (typeof allowed)[number])) {
       appRec.status = b.status as (typeof allowed)[number];
       if (appRec.status !== 'submitted') appRec.reviewed = true;
@@ -19508,6 +19611,7 @@ async function startServer() {
     if (b.rating !== undefined) appRec.rating = Math.min(5, Math.max(0, Number(b.rating) || 0));
     if (b.expectedSalary !== undefined) appRec.expectedSalary = Math.max(0, Number(b.expectedSalary) || 0);
     if (b.offeredSalary !== undefined) appRec.offeredSalary = Math.max(0, Number(b.offeredSalary) || 0);
+    if (parsedSavings !== undefined) appRec.employeeSavingsDeduction = parsedSavings;
     if (b.interviewDate !== undefined) appRec.interviewDate = nextInterviewDate;
     if (b.interviewTime !== undefined) appRec.interviewTime = nextInterviewTime;
     if (b.interviewLocation !== undefined) appRec.interviewLocation = nextInterviewLocation;
@@ -19545,11 +19649,18 @@ async function startServer() {
       const bizId = vac?.businessId || db.businesses[0]?.id || '';
       const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
       if (appRec.status === 'offer') {
-        const offerRes = ensureJobHrLetter(db, bizId, appRec, 'offer', req);
+        const offerRes = ensureJobHrLetter(db, bizId, appRec, 'offer', req, {
+          salaryGhs: appRec.offeredSalary,
+          employeeSavingsDeduction: appRec.employeeSavingsDeduction,
+          startDate: typeof b.startDate === 'string' && b.startDate.trim() ? b.startDate.trim() : undefined,
+        });
         letterUrl = offerRes.url;
         offerExpiresAt = offerRes.letter.expiresAt;
       } else if (appRec.status === 'hired') {
-        letterUrl = ensureJobHrLetter(db, bizId, appRec, 'appointment', req).url;
+        letterUrl = ensureJobHrLetter(db, bizId, appRec, 'appointment', req, {
+          salaryGhs: appRec.offeredSalary,
+          employeeSavingsDeduction: appRec.employeeSavingsDeduction,
+        }).url;
       }
       if (appRec.email) {
         const mail = buildJobStageEmail(orgName, appRec, { letterUrl, expiresAt: offerExpiresAt });
@@ -19648,6 +19759,10 @@ async function startServer() {
       momoNumber: String(b.momoNumber || appRec.phone || ''),
       bankName: String(b.bankName || ''),
       bankAccount: String(b.bankAccount || ''),
+      savingsDeduction: Math.max(
+        0,
+        Number(b.savingsDeduction ?? b.employeeSavingsDeduction ?? appRec.employeeSavingsDeduction ?? 0)
+      ),
       savingsBalance: 0,
       loanBalance: 0,
       status: 'active' as const,
@@ -19656,19 +19771,21 @@ async function startServer() {
     appRec.status = 'hired';
     appRec.reviewed = true;
     appRec.offeredSalary = employee.basicSalary;
+    appRec.employeeSavingsDeduction = employee.savingsDeduction;
     appRec.hiredEmployeeId = employee.id;
     appendAudit(
       db,
       req.authUser!,
       'hired applicant onto payroll',
       appRec.fullName,
-      `${employee.jobTitle} · GHS ${employee.basicSalary.toFixed(2)} · login ${defaultLogin.email}`
+      `${employee.jobTitle} · GHS ${employee.basicSalary.toFixed(2)} · savings GHS ${employee.savingsDeduction.toFixed(2)} · login ${defaultLogin.email}`
     );
     let emailNotification: EmailNotificationLog | null = null;
     let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
     const orgName = db.businesses.find((x) => x.id === bizId)?.name || db.settings.groupName || "G'GAP";
     const { url: letterUrl } = ensureJobHrLetter(db, bizId, appRec, 'appointment', req, {
       salaryGhs: employee.basicSalary,
+      employeeSavingsDeduction: employee.savingsDeduction,
       startDate: employee.hireDate,
       staffNumber: employee.staffNumber,
     });
@@ -26404,6 +26521,18 @@ async function startServer() {
     const nowMs = Date.now();
     const expiresAt =
       letterType === 'offer' ? new Date(nowMs + OFFER_WINDOW_MS).toISOString() : undefined;
+    const linkedApp = applicationId
+      ? db.jobApplications.find((a) => a.id === applicationId)
+      : undefined;
+    const employeeSavingsDeduction = Math.max(
+      0,
+      Number(req.body.employeeSavingsDeduction ?? linkedApp?.employeeSavingsDeduction ?? 0)
+    );
+    const rawBody = String(req.body.body || '').trim();
+    const finalBody =
+      letterType === 'offer' || letterType === 'appointment'
+        ? ensureSavingsClauseInBody(rawBody, employeeSavingsDeduction)
+        : rawBody;
     const letter: HrLetter = {
       id: `let-${nowMs}`,
       businessId: req.body.businessId,
@@ -26415,18 +26544,19 @@ async function startServer() {
       recipientPhone: String(req.body.recipientPhone || '').trim(),
       roleTitle: String(req.body.roleTitle || 'Staff').trim(),
       salaryGhs: Math.max(0, Number(req.body.salaryGhs || 0)),
+      employeeSavingsDeduction,
       startDate: req.body.startDate || new Date(nowMs).toISOString().slice(0, 10),
-      body: String(req.body.body || '').trim(),
+      body: finalBody,
       status: 'pending' as const,
       ...(expiresAt ? { expiresAt } : {}),
       createdAt: new Date(nowMs).toISOString(),
     };
     db.hrLetters.unshift(letter);
-    if (applicationId) {
-      const appRec = db.jobApplications.find((a) => a.id === applicationId);
-      if (appRec) {
-        if (letterType === 'offer') appRec.offerLetterToken = token;
-        else appRec.appointmentLetterToken = token;
+    if (linkedApp) {
+      if (letterType === 'offer') linkedApp.offerLetterToken = token;
+      else linkedApp.appointmentLetterToken = token;
+      if (req.body.employeeSavingsDeduction !== undefined && canSetOfferSavings(req.authUser!)) {
+        linkedApp.employeeSavingsDeduction = employeeSavingsDeduction;
       }
     }
     const biz = db.businesses.find((x) => x.id === letter.businessId);
@@ -26436,10 +26566,14 @@ async function startServer() {
     let smsNotification: { ok: boolean; detail: string; recipient?: string } | null = null;
     if (letter.recipientPhone) {
       const first = letter.recipientName.trim().split(/\s+/)[0];
+      const savingsSms =
+        employeeSavingsDeduction > 0
+          ? ` Monthly Employee Savings: GHS ${employeeSavingsDeduction.toFixed(2)}.`
+          : '';
       const msg =
         letterType === 'offer'
-          ? `${orgName}: Dear ${first}, your official OFFER LETTER for ${letter.roleTitle} is ready. Respond within 24 hours (closes ${formatOfferDeadlineGmt(expiresAt)}). Read & respond (Accept, Reject, or Accept with a Condition): ${publicUrl}`
-          : `${orgName}: Dear ${first}, your official APPOINTMENT LETTER for ${letter.roleTitle} is ready. View & download here: ${publicUrl}`;
+          ? `${orgName}: Dear ${first}, your official OFFER LETTER for ${letter.roleTitle} is ready.${savingsSms} Respond within 24 hours (closes ${formatOfferDeadlineGmt(expiresAt)}). Read & respond (Accept, Reject, or Accept with a Condition): ${publicUrl}`
+          : `${orgName}: Dear ${first}, your official APPOINTMENT LETTER for ${letter.roleTitle} is ready.${savingsSms} View & download here: ${publicUrl}`;
       smsNotification = await sendApplicantProgressSms(db, {
         businessId: letter.businessId,
         phone: letter.recipientPhone,
@@ -26467,8 +26601,17 @@ async function startServer() {
     if (b.letterType === 'offer' || b.letterType === 'appointment') letter.letterType = b.letterType;
     if (b.roleTitle !== undefined && String(b.roleTitle).trim()) letter.roleTitle = String(b.roleTitle).trim();
     if (b.salaryGhs !== undefined) letter.salaryGhs = Math.max(0, Number(b.salaryGhs || 0));
+    if (b.employeeSavingsDeduction !== undefined) {
+      letter.employeeSavingsDeduction = Math.max(0, Number(b.employeeSavingsDeduction || 0));
+    }
     if (b.startDate !== undefined) letter.startDate = String(b.startDate || '').trim();
-    if (b.body !== undefined) letter.body = String(b.body || '').trim();
+    if (b.body !== undefined) {
+      const nextBody = String(b.body || '').trim();
+      letter.body =
+        letter.letterType === 'offer' || letter.letterType === 'appointment'
+          ? ensureSavingsClauseInBody(nextBody, letter.employeeSavingsDeduction || 0)
+          : nextBody;
+    }
     appendAudit(db, req.authUser!, `edited ${letter.letterType} letter`, letter.recipientName, letter.roleTitle);
     saveDb(db);
     res.json(letter);

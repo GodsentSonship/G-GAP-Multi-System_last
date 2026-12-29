@@ -306,6 +306,11 @@ function ModalShell({
 export function RecruitmentAdminPage() {
   const { workspace, activeBusiness, user, refreshWorkspace, refreshPublic, navigate, toast } = useApp();
   const isCeo = user?.role === 'ceo';
+  const canSetOfferSavings =
+    user?.role === 'ceo' ||
+    user?.role === 'hr_manager' ||
+    user?.role === 'business_manager' ||
+    user?.role === 'branch_manager';
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
 
@@ -337,6 +342,7 @@ export function RecruitmentAdminPage() {
     interviewNotes: '',
     expectedSalary: '',
     offeredSalary: '',
+    employeeSavingsDeduction: '',
   });
   const [interviewPrompt, setInterviewPrompt] = useState<{
     app: JobApplication;
@@ -344,6 +350,12 @@ export function RecruitmentAdminPage() {
     time: string;
     location: string;
     notes: string;
+  } | null>(null);
+  const [offerPrompt, setOfferPrompt] = useState<{
+    app: JobApplication;
+    offeredSalary: string;
+    employeeSavingsDeduction: string;
+    startDate: string;
   } | null>(null);
   const [reviewDraft, setReviewDraft] = useState<{
     letterId: string;
@@ -367,6 +379,7 @@ export function RecruitmentAdminPage() {
     hireDate: new Date().toISOString().slice(0, 10),
     basicSalary: '1200',
     allowances: '150',
+    savingsDeduction: '0',
     ssnitMember: true,
     payoutMethod: 'momo' as 'momo' | 'bank',
     momoNetwork: 'MTN MoMo',
@@ -511,6 +524,10 @@ export function RecruitmentAdminPage() {
       interviewNotes: app.interviewNotes || '',
       expectedSalary: app.expectedSalary ? String(app.expectedSalary) : '',
       offeredSalary: app.offeredSalary ? String(app.offeredSalary) : '',
+      employeeSavingsDeduction:
+        typeof app.employeeSavingsDeduction === 'number'
+          ? String(app.employeeSavingsDeduction)
+          : '',
     });
     const defaultTpl = templates.find((t) =>
       app.status === 'interview'
@@ -560,6 +577,7 @@ export function RecruitmentAdminPage() {
       job_title: app.vacancyTitle,
       business_name: activeBusiness?.name || "G'GAP Group",
       salary: formatMoney(app.offeredSalary || app.expectedSalary || 0, currency),
+      employee_savings: formatMoney(app.employeeSavingsDeduction || 0, currency),
       start_date: startDate || new Date().toISOString().slice(0, 10),
       interview_date: app.interviewDate || 'TBD',
       interview_time: app.interviewTime || '10:00 AM',
@@ -609,6 +627,22 @@ export function RecruitmentAdminPage() {
       });
       return;
     }
+    if (status === 'offer' && targetApp && targetApp.status !== 'offer') {
+      if (!canSetOfferSavings) {
+        toast('Only the CEO or Hiring Officer can move an applicant to Offer and set employee savings.', 'error');
+        return;
+      }
+      setOfferPrompt({
+        app: targetApp,
+        offeredSalary: String(targetApp.offeredSalary || targetApp.expectedSalary || ''),
+        employeeSavingsDeduction:
+          typeof targetApp.employeeSavingsDeduction === 'number'
+            ? String(targetApp.employeeSavingsDeduction)
+            : '',
+        startDate: letterStartDate || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      });
+      return;
+    }
     try {
       const res = (await api.updateJobApplication(appId, {
         status,
@@ -628,6 +662,57 @@ export function RecruitmentAdminPage() {
       toast(`Moved applicant to ${stageLabel}${linkNote}${smsNote}`);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Failed to update stage', 'error');
+    }
+  };
+
+  const confirmMoveToOffer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!offerPrompt) return;
+    const rawSavings = offerPrompt.employeeSavingsDeduction.trim();
+    const savingsVal = Number(rawSavings);
+    if (rawSavings === '' || !Number.isFinite(savingsVal) || savingsVal < 0) {
+      toast('Please enter the monthly employee savings deduction amount (enter 0 for none).', 'error');
+      return;
+    }
+    const rawSalary = offerPrompt.offeredSalary.trim();
+    const salaryVal = rawSalary === '' ? undefined : Number(rawSalary);
+    if (salaryVal !== undefined && (!Number.isFinite(salaryVal) || salaryVal < 0)) {
+      toast('Enter a valid non-negative offered salary.', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = (await api.updateJobApplication(offerPrompt.app.id, {
+        status: 'offer',
+        offeredSalary: salaryVal,
+        employeeSavingsDeduction: Math.round(savingsVal * 100) / 100,
+        startDate: offerPrompt.startDate || undefined,
+        reviewed: true,
+      })) as JobApplication & {
+        smsNotification?: { ok: boolean; detail: string } | null;
+        letterUrl?: string;
+      };
+      await refreshWorkspace();
+      if (selectedAppId === offerPrompt.app.id) {
+        setInterviewDraft((prev) => ({
+          ...prev,
+          offeredSalary: salaryVal !== undefined ? String(salaryVal) : prev.offeredSalary,
+          employeeSavingsDeduction: String(Math.round(savingsVal * 100) / 100),
+        }));
+        if (offerPrompt.startDate) setLetterStartDate(offerPrompt.startDate);
+      }
+      setOfferPrompt(null);
+      const smsNote = res?.smsNotification
+        ? res.smsNotification.ok
+          ? ' · SMS sent to applicant'
+          : ' · SMS not sent (check SMS settings)'
+        : '';
+      const linkNote = res?.letterUrl ? ' · Offer letter link generated' : '';
+      toast(`Moved to Offer (Savings: ${formatMoney(savingsVal, currency)}/mo)${linkNote}${smsNote}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not move applicant to Offer', 'error');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -706,6 +791,9 @@ export function RecruitmentAdminPage() {
         interviewNotes: interviewDraft.interviewNotes,
         expectedSalary: interviewDraft.expectedSalary ? Number(interviewDraft.expectedSalary) : undefined,
         offeredSalary: interviewDraft.offeredSalary ? Number(interviewDraft.offeredSalary) : undefined,
+        ...(canSetOfferSavings && interviewDraft.employeeSavingsDeduction.trim() !== ''
+          ? { employeeSavingsDeduction: Math.max(0, Number(interviewDraft.employeeSavingsDeduction) || 0) }
+          : {}),
         status: movingToInterview ? 'interview' : selectedApp.status,
         reviewed: true,
       })) as JobApplication & { smsNotification?: { ok: boolean; detail: string } | null };
@@ -740,6 +828,7 @@ export function RecruitmentAdminPage() {
         letterType,
         roleTitle: selectedApp.vacancyTitle,
         salaryGhs: selectedApp.offeredSalary || selectedApp.expectedSalary || 0,
+        employeeSavingsDeduction: selectedApp.employeeSavingsDeduction || 0,
         startDate: letterStartDate,
         body: `${letterSubject}\n\n${letterBody}`,
       });
@@ -769,6 +858,7 @@ export function RecruitmentAdminPage() {
       hireDate: new Date().toISOString().slice(0, 10),
       basicSalary: String(app.offeredSalary || app.expectedSalary || 1200),
       allowances: '150',
+      savingsDeduction: String(app.employeeSavingsDeduction ?? 0),
       ssnitMember: true,
       payoutMethod: 'momo',
       momoNetwork: 'MTN MoMo',
@@ -790,6 +880,7 @@ export function RecruitmentAdminPage() {
         hireDate: hireForm.hireDate,
         basicSalary: Number(hireForm.basicSalary) || 0,
         allowances: Number(hireForm.allowances) || 0,
+        savingsDeduction: Math.max(0, Number(hireForm.savingsDeduction) || 0),
         ssnitMember: hireForm.ssnitMember,
         payoutMethod: hireForm.payoutMethod,
         momoNetwork: hireForm.momoNetwork,
@@ -946,7 +1037,7 @@ export function RecruitmentAdminPage() {
         name: '',
         category: 'offer',
         subject: 'Employment Offer — {{job_title}} at {{business_name}}',
-        body: 'Dear {{candidate_name}},\n\nWe are pleased to offer you the role of {{job_title}} at {{business_name}} starting {{start_date}} on a monthly salary of {{salary}}.\n\nWarm regards,\nHuman Resources\n{{business_name}}',
+        body: 'Dear {{candidate_name}},\n\nWe are pleased to offer you the role of {{job_title}} at {{business_name}} starting {{start_date}} on a monthly salary of {{salary}}.\n\nMonthly Employee Savings Deduction: {{employee_savings}}\n(The amount stated above will be deducted monthly from your salary into your dedicated employee savings balance.)\n\nWarm regards,\nHuman Resources\n{{business_name}}',
       });
     }
     setShowTemplateModal(true);
@@ -2265,6 +2356,14 @@ export function RecruitmentAdminPage() {
                                   {statusLabel}
                                 </span>
                               </div>
+                              {typeof ltr.employeeSavingsDeduction === 'number' && (
+                                <p className="text-[11px] text-muted-foreground">
+                                  Monthly employee savings deduction:{' '}
+                                  <span className="font-semibold text-foreground tabular-nums">
+                                    {formatMoney(ltr.employeeSavingsDeduction, currency)}
+                                  </span>
+                                </p>
+                              )}
                               {ltr.letterType === 'offer' &&
                                 effectiveStatus === 'pending' &&
                                 ltr.expiresAt && (
@@ -2539,7 +2638,7 @@ export function RecruitmentAdminPage() {
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-semibold mb-1">
                       Expected salary ({currency})
@@ -2566,6 +2665,26 @@ export function RecruitmentAdminPage() {
                         setInterviewDraft({ ...interviewDraft, offeredSalary: e.target.value })
                       }
                       className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">
+                      Employee savings / mo ({currency})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      disabled={!canSetOfferSavings}
+                      value={interviewDraft.employeeSavingsDeduction}
+                      onChange={(e) =>
+                        setInterviewDraft({
+                          ...interviewDraft,
+                          employeeSavingsDeduction: e.target.value,
+                        })
+                      }
+                      placeholder="Set at offer stage"
+                      className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm tabular-nums disabled:opacity-60"
                     />
                   </div>
                 </div>
@@ -2776,7 +2895,7 @@ export function RecruitmentAdminPage() {
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold mb-1">Hire date</label>
                 <input
@@ -2807,6 +2926,19 @@ export function RecruitmentAdminPage() {
                   value={hireForm.allowances}
                   onChange={(e) => setHireForm({ ...hireForm, allowances: e.target.value })}
                   className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">
+                  Employee savings / mo ({currency})
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={hireForm.savingsDeduction}
+                  onChange={(e) => setHireForm({ ...hireForm, savingsDeduction: e.target.value })}
+                  className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm tabular-nums"
                 />
               </div>
             </div>
@@ -2966,6 +3098,113 @@ export function RecruitmentAdminPage() {
                 className="h-10 rounded-sm bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60 cursor-pointer"
               >
                 {busy ? 'Scheduling…' : 'Schedule & send SMS'}
+              </button>
+            </div>
+          </form>
+        </ModalShell>
+      )}
+
+      {/* MOVE TO OFFER MODAL (Set monthly employee savings deduction & salary before issuing offer) */}
+      {offerPrompt && (
+        <ModalShell
+          title="Move applicant to Offer"
+          subtitle={`${offerPrompt.app.fullName} · ${offerPrompt.app.vacancyTitle}`}
+          onClose={() => setOfferPrompt(null)}
+          maxWidth="max-w-lg"
+        >
+          <form onSubmit={confirmMoveToOffer} className="space-y-4">
+            <div className="rounded-sm border border-primary/25 bg-primary/[0.05] px-3.5 py-2.5 text-xs text-foreground leading-relaxed">
+              Set the <strong>monthly employee savings deduction</strong> for this applicant. It
+              will be stated clearly on both the <strong>Offer Letter</strong> and{' '}
+              <strong>Appointment Letter</strong>, included in the offer SMS/email, and carried onto
+              payroll when hired.
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-foreground mb-1">
+                  Offered monthly salary ({currency})
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={offerPrompt.offeredSalary}
+                  onChange={(e) =>
+                    setOfferPrompt((prev) =>
+                      prev ? { ...prev, offeredSalary: e.target.value } : prev
+                    )
+                  }
+                  placeholder="e.g. 1500"
+                  className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-foreground mb-1">
+                  Monthly employee savings ({currency}) *
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  required
+                  value={offerPrompt.employeeSavingsDeduction}
+                  onChange={(e) =>
+                    setOfferPrompt((prev) =>
+                      prev ? { ...prev, employeeSavingsDeduction: e.target.value } : prev
+                    )
+                  }
+                  placeholder="e.g. 100 (or 0 for none)"
+                  className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm tabular-nums"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-foreground mb-1">
+                Proposed start date
+              </label>
+              <input
+                type="date"
+                value={offerPrompt.startDate}
+                onChange={(e) =>
+                  setOfferPrompt((prev) =>
+                    prev ? { ...prev, startDate: e.target.value } : prev
+                  )
+                }
+                className="w-full h-10 rounded-sm border border-border bg-background px-3 text-sm"
+              />
+            </div>
+            {offerPrompt.offeredSalary.trim() !== '' &&
+              offerPrompt.employeeSavingsDeduction.trim() !== '' && (
+                <div className="rounded-sm border border-border bg-muted/35 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-muted-foreground">
+                    Estimated salary after savings (before statutory deductions):
+                  </span>
+                  <strong className="tabular-nums text-foreground">
+                    {formatMoney(
+                      Math.max(
+                        0,
+                        (Number(offerPrompt.offeredSalary) || 0) -
+                          (Number(offerPrompt.employeeSavingsDeduction) || 0)
+                      ),
+                      currency
+                    )}
+                  </strong>
+                </div>
+              )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setOfferPrompt(null)}
+                className="h-10 rounded-sm border border-border px-4 text-sm font-medium hover:bg-secondary cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="h-10 rounded-sm bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60 cursor-pointer"
+              >
+                {busy ? 'Sending offer…' : 'Move to offer & send letter'}
               </button>
             </div>
           </form>
@@ -3371,6 +3610,7 @@ export function RecruitmentAdminPage() {
               job_title: vacancies[0]?.title || 'Printing Press Operator',
               business_name: activeBusiness?.name || "G'GAP Group",
               salary: formatMoney(1500, currency),
+              employee_savings: formatMoney(100, currency),
               start_date: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
               interview_date: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
               interview_time: '10:00 AM',

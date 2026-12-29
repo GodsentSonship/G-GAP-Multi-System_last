@@ -661,6 +661,7 @@ export function HrCentrePage() {
     recipientEmail: '',
     roleTitle: '',
     salaryGhs: '650',
+    employeeSavingsDeduction: '0',
     body: "We are pleased to offer you an appointment with G'GAP Multi-System at Ekumfi Essarkyir. Please review and accept below.",
   });
   const [resForm, setResForm] = useState({ employeeId: employees[0]?.id || '', lastWorkingDay: '', reason: '' });
@@ -773,8 +774,16 @@ export function HrCentrePage() {
         businessId: bizId,
         ...letterForm,
         salaryGhs: Number(letterForm.salaryGhs || 0),
+        employeeSavingsDeduction: Math.max(0, Number(letterForm.employeeSavingsDeduction || 0)),
       });
-      setLetterForm((f) => ({ ...f, recipientName: '', recipientPhone: '', recipientEmail: '', roleTitle: '' }));
+      setLetterForm((f) => ({
+        ...f,
+        recipientName: '',
+        recipientPhone: '',
+        recipientEmail: '',
+        roleTitle: '',
+        employeeSavingsDeduction: '0',
+      }));
       await refreshWorkspace();
       toast(`HR letter issued (token: ${created.token}).`);
     } catch (err) {
@@ -1123,7 +1132,7 @@ export function HrCentrePage() {
               <FileSignature className="size-4 text-primary" />
               Issue Offer / Appointment Letter (Generates Shareable /offer/:token Link)
             </h2>
-            <div className="grid gap-3 sm:grid-cols-4">
+            <div className="grid gap-3 sm:grid-cols-5">
               <select
                 value={letterForm.letterType}
                 onChange={(e) => setLetterForm({ ...letterForm, letterType: e.target.value })}
@@ -1150,9 +1159,22 @@ export function HrCentrePage() {
               />
               <input
                 type="number"
+                min="0"
+                step="0.01"
                 placeholder="Monthly Salary (GHS)"
                 value={letterForm.salaryGhs}
                 onChange={(e) => setLetterForm({ ...letterForm, salaryGhs: e.target.value })}
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+              />
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="Savings / mo (GHS)"
+                value={letterForm.employeeSavingsDeduction}
+                onChange={(e) =>
+                  setLetterForm({ ...letterForm, employeeSavingsDeduction: e.target.value })
+                }
                 className="h-10 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
               />
             </div>
@@ -1176,6 +1198,10 @@ export function HrCentrePage() {
                   </div>
                   <div className="text-xs text-muted-foreground">
                     Status: <span className="capitalize font-medium">{l.status}</span> · Starting {formatMoney(l.salaryGhs)} / month
+                    {(l.letterType === 'offer' || l.letterType === 'appointment') &&
+                    typeof l.employeeSavingsDeduction === 'number'
+                      ? ` · Employee savings: ${formatMoney(l.employeeSavingsDeduction)} / mo`
+                      : ''}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

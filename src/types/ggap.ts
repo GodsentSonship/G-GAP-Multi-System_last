@@ -1298,6 +1298,7 @@ export interface JobApplication {
   rating?: number;
   expectedSalary?: number;
   offeredSalary?: number;
+  employeeSavingsDeduction?: number;
   interviewDate?: string;
   interviewTime?: string;
   interviewLocation?: string;
@@ -2036,6 +2037,7 @@ export interface HrLetter {
   recipientPhone: string;
   roleTitle: string;
   salaryGhs: number;
+  employeeSavingsDeduction?: number;
   startDate: string;
   body: string;
   status: 'pending' | 'accepted' | 'accepted_with_conditions' | 'declined' | 'expired';

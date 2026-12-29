@@ -219,7 +219,7 @@ export function getDefaultLetterTemplates(businessId = 'c5c0789e-787a-456c-958e-
       name: 'Conditional Employment Offer',
       category: 'offer',
       subject: 'Offer of Employment — {{job_title}}',
-      body: `Dear {{candidate_name}},\n\nFollowing your recent interview, we are pleased to offer you the position of {{job_title}} at {{business_name}}.\n\nMonthly Basic Salary: {{salary}}\nProposed Start Date: {{start_date}}\n\nThis offer is subject to successful verification of your references and signing of our standard employment terms upon reporting. Kindly confirm acceptance within 5 working days.\n\nCongratulations and welcome to the team!\n\nSincerely,\nCEO / Human Resources\n{{business_name}}`,
+      body: `Dear {{candidate_name}},\n\nFollowing your recent interview, we are pleased to offer you the position of {{job_title}} at {{business_name}}.\n\nMonthly Basic Salary: {{salary}}\nMonthly Employee Savings Deduction: {{employee_savings}}\nProposed Start Date: {{start_date}}\n\nThe monthly employee savings amount stated above will be deducted from your monthly salary and credited to your dedicated employee savings balance.\n\nThis offer is subject to successful verification of your references and signing of our standard employment terms upon reporting. Kindly confirm acceptance within 24 hours (one full working day).\n\nCongratulations and welcome to the team!\n\nSincerely,\nCEO / Human Resources\n{{business_name}}`,
       updatedAt: now,
     },
     {
@@ -228,7 +228,7 @@ export function getDefaultLetterTemplates(businessId = 'c5c0789e-787a-456c-958e-
       name: 'Formal Appointment Letter',
       category: 'appointment',
       subject: 'Letter of Appointment — {{job_title}}',
-      body: `Dear {{candidate_name}},\n\nWe are delighted to formally appoint you as {{job_title}} with {{business_name}}, effective {{start_date}}.\n\nYour starting monthly remuneration is {{salary}}, subject to statutory SSNIT and PAYE tax regulations in Ghana. Your duties, working hours, and probation terms (3 months) are detailed in our Staff Handbook.\n\nWe wish you a productive and fulfilling career with us.\n\nYours faithfully,\nManagement, {{business_name}}`,
+      body: `Dear {{candidate_name}},\n\nWe are delighted to formally appoint you as {{job_title}} with {{business_name}}, effective {{start_date}}.\n\nYour starting monthly remuneration is {{salary}}, subject to statutory SSNIT and PAYE tax regulations in Ghana. In addition, a monthly employee savings deduction of {{employee_savings}} will be deducted from your salary and credited to your dedicated employee savings account. Your duties, working hours, and probation terms (3 months) are detailed in our Staff Handbook.\n\nWe wish you a productive and fulfilling career with us.\n\nYours faithfully,\nManagement, {{business_name}}`,
       updatedAt: now,
     },
     {

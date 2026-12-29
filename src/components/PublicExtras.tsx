@@ -1688,6 +1688,38 @@ export function PublicOfferPage({ token }: { token: string }) {
               </div>
             )}
 
+            {(data.letter.letterType === 'offer' || data.letter.letterType === 'appointment') && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-lg border border-border bg-muted/30 p-3.5 text-xs">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Monthly Basic Salary
+                  </div>
+                  <div className="mt-0.5 text-sm font-bold tabular-nums text-foreground">
+                    {formatMoney(data.letter.salaryGhs || 0, data.business?.currency || 'GHS')}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Monthly Employee Savings
+                  </div>
+                  <div className="mt-0.5 text-sm font-bold tabular-nums text-primary">
+                    {formatMoney(
+                      data.letter.employeeSavingsDeduction || 0,
+                      data.business?.currency || 'GHS'
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Effective / Start Date
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold text-foreground">
+                    {data.letter.startDate || '—'}
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="whitespace-pre-line text-sm leading-7 text-foreground">{data.letter.body}</div>
 
             {(data.business?.signatureUrl || data.business?.stampUrl || data.business?.signatoryName) && (
