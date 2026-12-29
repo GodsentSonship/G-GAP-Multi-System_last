@@ -5,7 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { GoogleGenAI } from '@google/genai';
-import { registerPrintingAccountingRoutes } from './server/printingAccountingRoutes.ts';
+import {
+  postPrintingPayrollJournalIfNeeded,
+  registerPrintingAccountingRoutes,
+} from './server/printingAccountingRoutes.ts';
 import {
   appendAudit,
   awaitRequestSave,
@@ -1874,6 +1877,10 @@ function buildJobStageEmail(
           value: `GH₵${Math.max(0, appRec.employeeSavingsDeduction).toFixed(2)}`,
         });
       }
+      details.push({
+        label: 'SSNIT Contribution (Statutory)',
+        value: 'Employee 5.5% / Employer 13% = 18.5% total (applicable after probation)',
+      });
       if (deadlineLabel) {
         details.push({ label: 'Response Deadline (24h)', value: deadlineLabel });
       }
@@ -1899,6 +1906,10 @@ function buildJobStageEmail(
           value: `GH₵${Math.max(0, appRec.employeeSavingsDeduction).toFixed(2)}`,
         });
       }
+      details.push({
+        label: 'SSNIT Contribution (Statutory)',
+        value: 'Employee 5.5% / Employer 13% = 18.5% total (applicable after probation)',
+      });
       if (extra?.loginEmail) details.push({ label: 'Portal Login Email', value: extra.loginEmail });
       if (extra?.letterUrl) details.push({ label: 'Appointment Letter', value: extra.letterUrl });
       break;
@@ -2105,14 +2116,14 @@ function buildJobStageSms(
       const linkPart = extra?.letterUrl
         ? ` Read & respond (Accept, Reject, or Accept with a Condition): ${extra.letterUrl}`
         : ' Check your email/HR office for your official offer letter.';
-      return `${orgName}: Congratulations ${first}! You have a JOB OFFER for ${appRec.vacancyTitle}.${pay}${savingsPart}${deadlineText}${linkPart}`;
+      return `${orgName}: Congratulations ${first}! You have a JOB OFFER for ${appRec.vacancyTitle}.${pay}${savingsPart} SSNIT: 5.5% Emp / 13% Er (18.5%) after probation.${deadlineText}${linkPart}`;
     }
     case 'hired': {
       const staff = extra?.staffNumber ? ` Staff No: ${extra.staffNumber}.` : '';
       const linkPart = extra?.letterUrl
         ? ` View & download your appointment letter: ${extra.letterUrl}`
         : ' Contact HR for onboarding details.';
-      return `${orgName}: Welcome aboard, ${first}! You are officially HIRED as ${appRec.vacancyTitle}.${staff}${linkPart}`;
+      return `${orgName}: Welcome aboard, ${first}! You are officially HIRED as ${appRec.vacancyTitle}.${staff} SSNIT: 5.5% Emp / 13% Er (18.5%) after probation.${linkPart}`;
     }
     case 'declined':
       return `${orgName}: Dear ${first}, thank you for applying for ${appRec.vacancyTitle}. After careful review, we are unable to proceed with your application at this time. We wish you the best.`;
@@ -2137,6 +2148,21 @@ function ensureSavingsClauseInBody(body: string, savingsGhs: number): string {
     return `${replaced.slice(0, signoffMatch)}\n\n${clause}${replaced.slice(signoffMatch)}`;
   }
   return `${replaced.trim()}\n\n${clause}`;
+}
+
+const SSNIT_TERMS_TEXT =
+  'SSNIT Contribution (Statutory Pension): 5.5% of your monthly basic salary will be deducted as your employee contribution, and the company will contribute an additional 13.0% on top (total 18.5% remitted to SSNIT). SSNIT applies after successful completion of any probation period.';
+
+function ensureSsnitClauseInBody(body: string): string {
+  const replaced = String(body || '').replace(/\{\{\s*ssnit_terms\s*\}\}/gi, SSNIT_TERMS_TEXT);
+  if (/\bssnit\b/i.test(replaced) && /5\.5%|13(\.0)?%|18\.5%/i.test(replaced)) {
+    return replaced;
+  }
+  const signoffMatch = replaced.search(/\n\n(Sincerely|Yours faithfully|Warm regards|Best wishes|Kind regards),/i);
+  if (signoffMatch > 0) {
+    return `${replaced.slice(0, signoffMatch)}\n\n${SSNIT_TERMS_TEXT}${replaced.slice(signoffMatch)}`;
+  }
+  return `${replaced.trim()}\n\n${SSNIT_TERMS_TEXT}`;
 }
 
 function canSetOfferSavings(user: UserAccount): boolean {
@@ -2196,10 +2222,12 @@ function ensureJobHrLetter(
         : `Monthly Employee Savings Deduction: GHS 0.00 (no monthly employee savings deduction currently set).`;
     const defaultBody =
       letterType === 'offer'
-        ? `Dear ${appRec.fullName},\n\nWe are pleased to offer you the position of ${appRec.vacancyTitle} at ${orgName}, with an indicative monthly salary of GHS ${salaryGhs.toFixed(2)}, expected to commence on ${startDate}.\n\n${savingsText}\n\nPlease read the terms of this offer carefully and submit your response (Accept, Reject, or Accept with a Condition) using the buttons below within 24 hours (one full working day) of receiving this offer.\n\nWe look forward to welcoming you to the team.\n\nSincerely,\nHuman Resources\n${orgName}`
-        : `Dear ${appRec.fullName},\n\nWe are pleased to formally confirm your appointment as ${appRec.vacancyTitle} at ${orgName}${extra?.staffNumber ? ` (Staff No: ${extra.staffNumber})` : ''}, effective ${startDate}, at a monthly basic salary of GHS ${salaryGhs.toFixed(2)}.\n\n${savingsText}\n\nPlease keep a copy of this official appointment letter for your records and contact HR for your onboarding schedule.\n\nWelcome to the team!\n\nSincerely,\nHuman Resources\n${orgName}`;
+        ? `Dear ${appRec.fullName},\n\nWe are pleased to offer you the position of ${appRec.vacancyTitle} at ${orgName}, with an indicative monthly salary of GHS ${salaryGhs.toFixed(2)}, expected to commence on ${startDate}.\n\n${savingsText}\n\n${SSNIT_TERMS_TEXT}\n\nPlease read the terms of this offer carefully and submit your response (Accept, Reject, or Accept with a Condition) using the buttons below within 24 hours (one full working day) of receiving this offer.\n\nWe look forward to welcoming you to the team.\n\nSincerely,\nHuman Resources\n${orgName}`
+        : `Dear ${appRec.fullName},\n\nWe are pleased to formally confirm your appointment as ${appRec.vacancyTitle} at ${orgName}${extra?.staffNumber ? ` (Staff No: ${extra.staffNumber})` : ''}, effective ${startDate}, at a monthly basic salary of GHS ${salaryGhs.toFixed(2)}.\n\n${savingsText}\n\n${SSNIT_TERMS_TEXT}\n\nPlease keep a copy of this official appointment letter for your records and contact HR for your onboarding schedule.\n\nWelcome to the team!\n\nSincerely,\nHuman Resources\n${orgName}`;
     const finalSubject = (customSubject || defaultSubject).trim();
-    const finalBody = ensureSavingsClauseInBody((customBody || defaultBody).trim(), savingsGhs);
+    const finalBody = ensureSsnitClauseInBody(
+      ensureSavingsClauseInBody((customBody || defaultBody).trim(), savingsGhs)
+    );
     const nowMs = Date.now();
     existing = {
       id: `let-${nowMs}-${crypto.randomBytes(2).toString('hex')}`,
@@ -2228,6 +2256,9 @@ function ensureJobHrLetter(
     if (extra?.employeeSavingsDeduction !== undefined || appRec.employeeSavingsDeduction !== undefined) {
       existing.employeeSavingsDeduction = savingsGhs;
       existing.body = ensureSavingsClauseInBody(existing.body, savingsGhs);
+    }
+    if (letterType === 'offer' || letterType === 'appointment') {
+      existing.body = ensureSsnitClauseInBody(existing.body);
     }
     if (letterType === 'offer' && existing.status === 'pending' && !existing.expiresAt) {
       existing.expiresAt = new Date(Date.now() + OFFER_WINDOW_MS).toISOString();
@@ -16701,6 +16732,9 @@ async function startServer() {
           }
           run.savingsCredited = true;
         }
+        // Automatically post balanced double-entry payroll journal (incl. SSNIT 5.5% + 13% = 18.5%, PAYE, savings)
+        // Idempotent: skips if already posted manually or via sync-post.
+        postPrintingPayrollJournalIfNeeded(db, run, req.authUser!.fullName);
 
         // Immediately send SMS notification to every employee in this payroll run
         if (!wasPaid || !run.salarySmsSent) {
@@ -16892,7 +16926,13 @@ async function startServer() {
       moneyAccount.balance = Math.max(0, Math.round((moneyAccount.balance - amount) * 100) / 100);
     }
 
-    // 2. Record in Expenses (appears in Expenses, Cashflow, Monthly Reports, Profit & Loss)
+    // 2. Record remittance record (for Printing Press, source='paye_payment' settles liability 2300 — never counted as P&L expense)
+    const payeBiz = db.businesses.find((bz) => bz.id === businessId);
+    const isPrintingPressPaye = payeBiz?.industry === 'printing_press';
+    const payeDebitCode = isPrintingPressPaye ? '2300' : '2110';
+    const payeDebitLabel = isPrintingPressPaye
+      ? '2300 PAYE & Tax Payable (GRA)'
+      : '2110 PAYE tax payable (GRA)';
     const expDesc = `GRA PAYE Tax Remittance — ${periodLabel} (Ref: ${reference})${notes ? ` · ${notes}` : ''}`;
     const expense = {
       id: expId,
@@ -16901,7 +16941,7 @@ async function startServer() {
       category: 'PAYE Tax Remittance (GRA)',
       description: expDesc,
       amount,
-      accountCode: '2110',
+      accountCode: payeDebitCode,
       moneyAccountId: moneyAccount?.id || requestedAccountId || 'acc-bank',
       vendor: 'Ghana Revenue Authority (GRA)',
       source: 'paye_payment' as const,
@@ -16912,16 +16952,27 @@ async function startServer() {
     db.expenses.unshift(expense);
 
     // 3. Update Ledger Accounts balances if present
+    const isMtnMomo =
+      moneyAccount?.kind === 'momo' &&
+      `${moneyAccount.provider || ''} ${moneyAccount.name || ''}`.toLowerCase().includes('mtn');
     const creditAccountLabel =
       moneyAccount?.kind === 'bank' || paymentMethod === 'bank_transfer' || paymentMethod === 'cheque'
-        ? '1020 Bank accounts'
+        ? isPrintingPressPaye
+          ? '1010 Bank Account'
+          : '1020 Bank accounts'
         : moneyAccount?.kind === 'momo' || paymentMethod === 'momo'
-        ? '1030 Mobile money wallets'
+        ? isPrintingPressPaye
+          ? isMtnMomo
+            ? '1020 MTN Mobile Money'
+            : '1030 Other Mobile Money Accounts'
+          : '1030 Mobile money wallets'
+        : isPrintingPressPaye
+        ? '1000 Cash in Hand'
         : '1000 Cash on hand';
     const creditCode = creditAccountLabel.slice(0, 4);
 
     const payeLedger =
-      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '2110') ||
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === payeDebitCode) ||
       db.ledgerAccounts.find((a) => a.businessId === businessId && /paye|tax/i.test(a.name));
     if (payeLedger) {
       payeLedger.balance =
@@ -16942,7 +16993,7 @@ async function startServer() {
       businessId,
       entryNo: jeNo,
       entryDate: paymentDate,
-      debitAccount: '2110 PAYE tax payable (GRA)',
+      debitAccount: payeDebitLabel,
       creditAccount: creditAccountLabel,
       amount,
       memo: `CEO recorded GRA PAYE payment for ${periodLabel} · Ref: ${reference}${notes ? ` · ${notes}` : ''}`,
@@ -17111,7 +17162,13 @@ async function startServer() {
       moneyAccount.balance = Math.max(0, Math.round((moneyAccount.balance - totalAmount) * 100) / 100);
     }
 
-    // 2. Record in Expenses (appears in Expenses, Cashflow, Monthly Reports, P&L)
+    // 2. Record remittance record (for Printing Press, source='ssnit_payment' settles liability 2310 — never counted as P&L expense)
+    const ssnitBiz = db.businesses.find((bz) => bz.id === businessId);
+    const isPrintingPressSsnit = ssnitBiz?.industry === 'printing_press';
+    const ssnitDebitCode = isPrintingPressSsnit ? '2310' : '2120';
+    const ssnitDebitLabel = isPrintingPressSsnit
+      ? '2310 SSNIT Payable (18.5%)'
+      : '2120 SSNIT contributions payable (18.5%)';
     const expDesc = `SSNIT Remittance (18.5%) — ${periodLabel} [Emp 5.5%: ${employeeSsnit.toFixed(2)} + Er 13%: ${employerSsnit.toFixed(2)}]${probationExcludedCount > 0 ? ` · ${probationExcludedCount} probation staff excluded` : ''} (Ref: ${reference})${notes ? ` · ${notes}` : ''}`;
     const expense = {
       id: expId,
@@ -17120,7 +17177,7 @@ async function startServer() {
       category: 'SSNIT Contribution Remittance (18.5%)',
       description: expDesc,
       amount: totalAmount,
-      accountCode: '2120',
+      accountCode: ssnitDebitCode,
       moneyAccountId: moneyAccount?.id || requestedAccountId || 'acc-bank',
       vendor: 'Social Security & National Insurance Trust (SSNIT)',
       source: 'ssnit_payment' as const,
@@ -17131,16 +17188,27 @@ async function startServer() {
     db.expenses.unshift(expense);
 
     // 3. Update Ledger Accounts
+    const isSsnitMtnMomo =
+      moneyAccount?.kind === 'momo' &&
+      `${moneyAccount.provider || ''} ${moneyAccount.name || ''}`.toLowerCase().includes('mtn');
     const creditAccountLabel =
       moneyAccount?.kind === 'bank' || paymentMethod === 'bank_transfer' || paymentMethod === 'cheque'
-        ? '1020 Bank accounts'
+        ? isPrintingPressSsnit
+          ? '1010 Bank Account'
+          : '1020 Bank accounts'
         : moneyAccount?.kind === 'momo' || paymentMethod === 'momo'
-        ? '1030 Mobile money wallets'
+        ? isPrintingPressSsnit
+          ? isSsnitMtnMomo
+            ? '1020 MTN Mobile Money'
+            : '1030 Other Mobile Money Accounts'
+          : '1030 Mobile money wallets'
+        : isPrintingPressSsnit
+        ? '1000 Cash in Hand'
         : '1000 Cash on hand';
     const creditCode = creditAccountLabel.slice(0, 4);
 
     const ssnitLedger =
-      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === '2120') ||
+      db.ledgerAccounts.find((a) => a.businessId === businessId && a.code === ssnitDebitCode) ||
       db.ledgerAccounts.find((a) => a.businessId === businessId && /ssnit|pension/i.test(a.name));
     if (ssnitLedger) {
       ssnitLedger.balance =
@@ -17164,7 +17232,7 @@ async function startServer() {
       businessId,
       entryNo: jeNo,
       entryDate: paymentDate,
-      debitAccount: '2120 SSNIT contributions payable (18.5%)',
+      debitAccount: ssnitDebitLabel,
       creditAccount: creditAccountLabel,
       amount: totalAmount,
       memo: `CEO paid SSNIT for ${periodLabel} (Emp 5.5%: ${employeeSsnit.toFixed(2)} + Employer 13%: ${employerSsnit.toFixed(2)}) · Ref: ${reference}`,
@@ -26531,7 +26599,7 @@ async function startServer() {
     const rawBody = String(req.body.body || '').trim();
     const finalBody =
       letterType === 'offer' || letterType === 'appointment'
-        ? ensureSavingsClauseInBody(rawBody, employeeSavingsDeduction)
+        ? ensureSsnitClauseInBody(ensureSavingsClauseInBody(rawBody, employeeSavingsDeduction))
         : rawBody;
     const letter: HrLetter = {
       id: `let-${nowMs}`,
@@ -26609,7 +26677,9 @@ async function startServer() {
       const nextBody = String(b.body || '').trim();
       letter.body =
         letter.letterType === 'offer' || letter.letterType === 'appointment'
-          ? ensureSavingsClauseInBody(nextBody, letter.employeeSavingsDeduction || 0)
+          ? ensureSsnitClauseInBody(
+              ensureSavingsClauseInBody(nextBody, letter.employeeSavingsDeduction || 0)
+            )
           : nextBody;
     }
     appendAudit(db, req.authUser!, `edited ${letter.letterType} letter`, letter.recipientName, letter.roleTitle);

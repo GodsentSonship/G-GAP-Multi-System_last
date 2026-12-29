@@ -441,26 +441,43 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             },
           ],
         },
-        {
-          label: 'Finance',
-          icon: Wallet,
-          items: [
-            { to: '/finance/expense-entry', label: 'Expenses', icon: Wallet },
-            { to: '/finance/liquidity', label: 'Bank, MoMo & Liquidity', icon: Landmark },
-            { to: '/finance/accounts', label: 'Chart of Accounts', icon: BookOpen },
-            { to: '/finance/ledger', label: 'Ledger & Trial Balance', icon: Scale },
-            { to: '/finance/journal', label: 'General Journal', icon: BookOpenCheck },
-            { to: '/finance/taxes', label: 'PAYE & GRA Taxes', icon: Landmark },
-            { to: '/finance/audit', label: 'Audit Log', icon: ShieldCheck },
-            { to: '/finance/monthly', label: 'Monthly Report', icon: ChartColumn },
-            { to: '/finance/reports', label: 'Financial Summary', icon: FileChartColumn },
-            { to: '/finance/closing', label: 'Daily Closing', icon: HandCoins },
-            { to: '/finance/year-end', label: 'Year-End / Period Close', icon: CalendarCheck },
-            { to: '/finance/assets', label: 'Fixed Assets', icon: HardDrive },
-            { to: '/finance/loans', label: 'Business Loans', icon: Landmark },
-            { to: '/finance/insurance', label: 'Personal Insurance', icon: ShieldCheck },
-          ],
-        },
+        ...(isPrinting
+          ? [
+              {
+                label: 'Tax, Closing & Assets',
+                icon: Wallet,
+                items: [
+                  { to: '/finance/taxes', label: 'PAYE, GRA Taxes & SSNIT', icon: Landmark },
+                  { to: '/finance/closing', label: 'Daily Closing', icon: HandCoins },
+                  { to: '/finance/year-end', label: 'Year-End / Period Close', icon: CalendarCheck },
+                  { to: '/finance/assets', label: 'Manage Fixed Assets', icon: HardDrive },
+                  { to: '/finance/loans', label: 'Business Loans', icon: Landmark },
+                  { to: '/finance/insurance', label: 'Personal Insurance', icon: ShieldCheck },
+                ],
+              },
+            ]
+          : [
+              {
+                label: 'Finance',
+                icon: Wallet,
+                items: [
+                  { to: '/finance/expense-entry', label: 'Expenses', icon: Wallet },
+                  { to: '/finance/liquidity', label: 'Bank, MoMo & Liquidity', icon: Landmark },
+                  { to: '/finance/accounts', label: 'Chart of Accounts', icon: BookOpen },
+                  { to: '/finance/ledger', label: 'Ledger & Trial Balance', icon: Scale },
+                  { to: '/finance/journal', label: 'General Journal', icon: BookOpenCheck },
+                  { to: '/finance/taxes', label: 'PAYE & GRA Taxes', icon: Landmark },
+                  { to: '/finance/audit', label: 'Audit Log', icon: ShieldCheck },
+                  { to: '/finance/monthly', label: 'Monthly Report', icon: ChartColumn },
+                  { to: '/finance/reports', label: 'Financial Summary', icon: FileChartColumn },
+                  { to: '/finance/closing', label: 'Daily Closing', icon: HandCoins },
+                  { to: '/finance/year-end', label: 'Year-End / Period Close', icon: CalendarCheck },
+                  { to: '/finance/assets', label: 'Fixed Assets', icon: HardDrive },
+                  { to: '/finance/loans', label: 'Business Loans', icon: Landmark },
+                  { to: '/finance/insurance', label: 'Personal Insurance', icon: ShieldCheck },
+                ],
+              },
+            ]),
         {
           label: 'Payroll',
           icon: BadgeCent,

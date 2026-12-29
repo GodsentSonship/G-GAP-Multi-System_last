@@ -6,6 +6,7 @@ import type {
   JournalEntry,
   JournalLine,
   LedgerAccount,
+  PayrollRun,
   SupplierBill,
   UserAccount,
 } from '../src/types/ggap.ts';
@@ -163,6 +164,117 @@ function getLedgerLabel(db: DatabaseState, businessId: string, code: string) {
   return stored?.name || tpl?.name || code;
 }
 
+/**
+ * Idempotently posts a balanced double-entry journal for a G'GAP Printing Press payroll run.
+ * Debits 6010 Staff Salaries (Gross + Employer 13% SSNIT)
+ * Credits 1010 Bank (if paid) or 2200 Outstanding Salaries (if approved),
+ * 2300 PAYE & Tax Payable (GRA), 2310 SSNIT Payable (18.5% = Emp 5.5% + Er 13%),
+ * and 2400 Other Liabilities (employee savings / loan deductions).
+ */
+export function postPrintingPayrollJournalIfNeeded(
+  db: DatabaseState,
+  run: PayrollRun,
+  recordedBy: string
+): JournalEntry | null {
+  const biz = db.businesses.find((b) => b.id === run.businessId);
+  if (!biz || biz.industry !== 'printing_press') return null;
+  if (run.status === 'draft' || Number(run.totalGross || 0) <= 0) return null;
+  const already = db.journalEntries.some(
+    (j) =>
+      j.businessId === run.businessId &&
+      j.sourceType === 'payroll' &&
+      j.sourceId === run.id &&
+      j.status !== 'reversed'
+  );
+  if (already) return null;
+
+  const gross = round2(run.totalGross);
+  const empSsnit = round2(run.totalSsnitEmployee);
+  const employerSsnit = round2(run.totalSsnitEmployer);
+  const ssnitTotal = round2(empSsnit + employerSsnit);
+  const paye = round2(run.totalPaye);
+  const netPay = round2(run.totalNet);
+  const totalDebit = round2(gross + employerSsnit);
+  const otherDeductions = round2(Math.max(0, totalDebit - paye - ssnitTotal - netPay));
+  const payDate = run.paidDate || run.runDate;
+  const isPaid = run.status === 'paid';
+  const netCreditCode = isPaid ? '1010' : '2200';
+
+  const lines: JournalLine[] = [
+    {
+      accountCode: '6010',
+      accountName: getLedgerLabel(db, run.businessId, '6010'),
+      debit: totalDebit,
+      credit: 0,
+      memo: `Gross salaries + employer 13% SSNIT (${run.monthLabel})`,
+    },
+    ...(netPay > 0
+      ? [
+          {
+            accountCode: netCreditCode,
+            accountName: getLedgerLabel(db, run.businessId, netCreditCode),
+            debit: 0,
+            credit: netPay,
+            memo: `Net salary ${isPaid ? 'paid' : 'payable'} (${run.monthLabel})`,
+          },
+        ]
+      : []),
+    ...(paye > 0
+      ? [
+          {
+            accountCode: '2300',
+            accountName: getLedgerLabel(db, run.businessId, '2300'),
+            debit: 0,
+            credit: paye,
+            memo: `PAYE withheld (${run.monthLabel})`,
+          },
+        ]
+      : []),
+    ...(ssnitTotal > 0
+      ? [
+          {
+            accountCode: '2310',
+            accountName: getLedgerLabel(db, run.businessId, '2310'),
+            debit: 0,
+            credit: ssnitTotal,
+            memo: `SSNIT 18.5% payable [Emp 5.5%: ${empSsnit.toFixed(2)} + Er 13%: ${employerSsnit.toFixed(2)}] (${run.monthLabel})`,
+          },
+        ]
+      : []),
+    ...(otherDeductions > 0
+      ? [
+          {
+            accountCode: '2400',
+            accountName: getLedgerLabel(db, run.businessId, '2400'),
+            debit: 0,
+            credit: otherDeductions,
+            memo: `Employee savings & loan deductions (${run.monthLabel})`,
+          },
+        ]
+      : []),
+  ];
+
+  // Guarantee exact rounding balance on the largest credit line if off by <= 0.02
+  const sumCr = round2(lines.reduce((s, l) => s + l.credit, 0));
+  const diff = round2(totalDebit - sumCr);
+  if (Math.abs(diff) > 0 && Math.abs(diff) <= 0.05 && lines.length > 1) {
+    lines[1].credit = round2(lines[1].credit + diff);
+  }
+
+  const journal = buildJournalEntry(db, {
+    businessId: run.businessId,
+    entryDate: payDate,
+    memo: `Payroll ${run.monthLabel} (${run.staffCount} staff · SSNIT 18.5%: ${ssnitTotal.toFixed(2)} · PAYE: ${paye.toFixed(2)})`,
+    sourceType: 'payroll',
+    sourceId: run.id,
+    recordedBy,
+    lines,
+  });
+  db.journalEntries.unshift(journal);
+  applyLinesToLedgerBalances(db, run.businessId, lines);
+  return journal;
+}
+
 export function registerPrintingAccountingRoutes(app: Express, deps: Deps) {
   const { requireAuth, assertBusinessAccess, getDb, saveDb, appendAudit } = deps;
 
@@ -247,6 +359,7 @@ export function registerPrintingAccountingRoutes(app: Express, deps: Deps) {
       journalEntries: isCashierOnly ? [] : byBiz(db.journalEntries).slice(0, 250),
       accountTransfers: byBiz(db.accountTransfers).slice(0, 150),
       suppliers: byBiz(db.suppliers),
+      payrollRuns: isCashierOnly ? [] : byBiz(db.payrollRuns),
       auditLogs: isCashierOnly ? [] : accountingAuditLogs,
     });
   });
@@ -1067,40 +1180,18 @@ export function registerPrintingAccountingRoutes(app: Express, deps: Deps) {
       return;
     }
 
-    const gross = round2(run.totalGross);
-    const empSsnit = round2(run.totalSsnitEmployee);
-    const employerSsnit = round2(run.totalSsnitEmployer);
-    const paye = round2(run.totalPaye);
-    const totalTaxes = round2(empSsnit + employerSsnit + paye);
-    const netPay = round2(run.totalNet);
-    const otherDeductions = round2(Math.max(0, gross + employerSsnit - totalTaxes - netPay));
-    const payDate = run.paidDate || run.runDate;
-    const isPaid = run.status === 'paid';
-    const netCreditCode = isPaid ? '1010' : '2200'; // Bank Account if paid, Outstanding Salaries if approved
-
-    const lines: JournalLine[] = [
-      { accountCode: '6010', accountName: getLedgerLabel(db, run.businessId, '6010'), debit: round2(gross + employerSsnit), credit: 0, memo: `Gross salaries + employer SSNIT (${run.monthLabel})` },
-      { accountCode: netCreditCode, accountName: getLedgerLabel(db, run.businessId, netCreditCode), debit: 0, credit: netPay, memo: `Net salary ${isPaid ? 'payment' : 'payable'} (${run.monthLabel})` },
-      ...(totalTaxes > 0
-        ? [{ accountCode: '2300', accountName: getLedgerLabel(db, run.businessId, '2300'), debit: 0, credit: totalTaxes, memo: `PAYE & SSNIT payable (${run.monthLabel})` }]
-        : []),
-      ...(otherDeductions > 0
-        ? [{ accountCode: '2400', accountName: getLedgerLabel(db, run.businessId, '2400'), debit: 0, credit: otherDeductions, memo: `Savings/loan deductions (${run.monthLabel})` }]
-        : []),
-    ];
-
-    const journal = buildJournalEntry(db, {
-      businessId: run.businessId,
-      entryDate: payDate,
-      memo: `Payroll ${run.monthLabel} (${run.staffCount} staff)`,
-      sourceType: 'payroll',
-      sourceId: run.id,
-      recordedBy: user.fullName,
-      lines,
-    });
-    db.journalEntries.unshift(journal);
-    applyLinesToLedgerBalances(db, run.businessId, lines);
-    appendAudit(db, user, 'posted payroll journal', run.monthLabel, `GHS ${(gross + employerSsnit).toFixed(2)} — ${journal.entryNo}`);
+    const journal = postPrintingPayrollJournalIfNeeded(db, run, user.fullName);
+    if (!journal) {
+      res.status(409).json({ error: 'This payroll run has already been posted to the accounting journal.' });
+      return;
+    }
+    appendAudit(
+      db,
+      user,
+      'posted payroll journal',
+      run.monthLabel,
+      `GHS ${round2(run.totalGross + run.totalSsnitEmployer).toFixed(2)} (incl. SSNIT 18.5% GHS ${round2(run.totalSsnitEmployee + run.totalSsnitEmployer).toFixed(2)}) — ${journal.entryNo}`
+    );
     saveDb(db);
     res.status(201).json({ journal });
   });
@@ -1188,14 +1279,20 @@ export function registerPrintingAccountingRoutes(app: Express, deps: Deps) {
         e.source !== 'supplier_bill_payment'
     )) {
       if (postedKeys.has(`expense:${exp.id}`)) continue;
-      const drCode = inferPrintingExpenseCode(exp);
+      // Remittances settle liability accounts (2310 SSNIT / 2300 PAYE), never operating expense 6010
+      const drCode =
+        exp.source === 'ssnit_payment'
+          ? '2310'
+          : exp.source === 'paye_payment'
+          ? '2300'
+          : inferPrintingExpenseCode(exp);
       const ma = db.moneyAccounts.find((m) => m.id === exp.moneyAccountId && m.businessId === businessId);
       const crCode = exp.paymentMethod === 'credit' ? '2210' : getMoneyAccountLedgerCode(ma);
       const amt = round2(exp.amount);
       const je = buildJournalEntry(db, {
         businessId,
         entryDate: exp.date,
-        memo: `Expense: ${exp.description}${exp.vendor ? ` (${exp.vendor})` : ''}`,
+        memo: `${exp.source === 'ssnit_payment' ? 'SSNIT Remittance' : exp.source === 'paye_payment' ? 'PAYE Remittance' : 'Expense'}: ${exp.description}${exp.vendor ? ` (${exp.vendor})` : ''}`,
         sourceType: 'expense',
         sourceId: exp.id,
         recordedBy: user.fullName,
@@ -1210,38 +1307,14 @@ export function registerPrintingAccountingRoutes(app: Express, deps: Deps) {
       postedKeys.add(`expense:${exp.id}`);
     }
 
-    // Approved / paid payroll runs
+    // Approved / paid payroll runs (split PAYE 2300 + SSNIT 18.5% 2310)
     for (const run of db.payrollRuns.filter((r) => r.businessId === businessId && r.status !== 'draft' && r.totalGross > 0)) {
       if (postedKeys.has(`payroll:${run.id}`)) continue;
-      const gross = round2(run.totalGross);
-      const employerSsnit = round2(run.totalSsnitEmployer);
-      const totalTaxes = round2(run.totalSsnitEmployee + employerSsnit + run.totalPaye);
-      const netPay = round2(run.totalNet);
-      const otherDed = round2(Math.max(0, gross + employerSsnit - totalTaxes - netPay));
-      const netCr = run.status === 'paid' ? '1010' : '2200';
-      const lines: JournalLine[] = [
-        { accountCode: '6010', accountName: getLedgerLabel(db, businessId, '6010'), debit: round2(gross + employerSsnit), credit: 0 },
-        { accountCode: netCr, accountName: getLedgerLabel(db, businessId, netCr), debit: 0, credit: netPay },
-        ...(totalTaxes > 0
-          ? [{ accountCode: '2300', accountName: getLedgerLabel(db, businessId, '2300'), debit: 0, credit: totalTaxes }]
-          : []),
-        ...(otherDed > 0
-          ? [{ accountCode: '2400', accountName: getLedgerLabel(db, businessId, '2400'), debit: 0, credit: otherDed }]
-          : []),
-      ];
-      const je = buildJournalEntry(db, {
-        businessId,
-        entryDate: run.paidDate || run.runDate,
-        memo: `Payroll ${run.monthLabel} (${run.staffCount} staff)`,
-        sourceType: 'payroll',
-        sourceId: run.id,
-        recordedBy: user.fullName,
-        lines,
-      });
-      db.journalEntries.unshift(je);
-      applyLinesToLedgerBalances(db, businessId, lines);
-      created.push(je);
-      postedKeys.add(`payroll:${run.id}`);
+      const je = postPrintingPayrollJournalIfNeeded(db, run, user.fullName);
+      if (je) {
+        created.push(je);
+        postedKeys.add(`payroll:${run.id}`);
+      }
     }
 
     if (created.length > 0) {

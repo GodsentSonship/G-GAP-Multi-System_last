@@ -1689,7 +1689,7 @@ export function PublicOfferPage({ token }: { token: string }) {
             )}
 
             {(data.letter.letterType === 'offer' || data.letter.letterType === 'appointment') && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-lg border border-border bg-muted/30 p-3.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 rounded-lg border border-border bg-muted/30 p-3.5 text-xs">
                 <div>
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                     Monthly Basic Salary
@@ -1708,6 +1708,15 @@ export function PublicOfferPage({ token }: { token: string }) {
                       data.business?.currency || 'GHS'
                     )}
                   </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    SSNIT (Statutory Pension)
+                  </div>
+                  <div className="mt-0.5 text-xs font-bold text-foreground leading-snug">
+                    5.5% Emp + 13% Er = 18.5%
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">Applies after probation</div>
                 </div>
                 <div>
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">

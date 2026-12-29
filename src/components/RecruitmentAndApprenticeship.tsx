@@ -578,6 +578,8 @@ export function RecruitmentAdminPage() {
       business_name: activeBusiness?.name || "G'GAP Group",
       salary: formatMoney(app.offeredSalary || app.expectedSalary || 0, currency),
       employee_savings: formatMoney(app.employeeSavingsDeduction || 0, currency),
+      ssnit_terms:
+        'SSNIT Contribution (Statutory Pension): 5.5% of your monthly basic salary will be deducted as your employee contribution, and the company will contribute an additional 13.0% on top (total 18.5% remitted to SSNIT). SSNIT applies after successful completion of any probation period.',
       start_date: startDate || new Date().toISOString().slice(0, 10),
       interview_date: app.interviewDate || 'TBD',
       interview_time: app.interviewTime || '10:00 AM',
@@ -3191,6 +3193,11 @@ export function RecruitmentAdminPage() {
                   </strong>
                 </div>
               )}
+            <div className="rounded-sm border border-blue-500/25 bg-blue-500/[0.06] px-3 py-2 text-[11px] text-foreground">
+              <strong>SSNIT Statutory Pension:</strong> The offer letter will automatically state{' '}
+              <strong>5.5% employee</strong> deduction + <strong>13.0% employer</strong> contribution (
+              <strong>18.5% total</strong>, applicable after probation).
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"

@@ -1202,6 +1202,9 @@ export function HrCentrePage() {
                     typeof l.employeeSavingsDeduction === 'number'
                       ? ` · Employee savings: ${formatMoney(l.employeeSavingsDeduction)} / mo`
                       : ''}
+                    {(l.letterType === 'offer' || l.letterType === 'appointment')
+                      ? ' · SSNIT: 5.5% Emp / 13% Er (18.5% after probation)'
+                      : ''}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

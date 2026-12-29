@@ -19,8 +19,9 @@ import {
   GGAP_PRINTING_COA_TEMPLATE,
   type PrintingAccountingReport,
 } from '../lib/printingAccounting';
-import type { AccountTransfer, ExpenseRecord, Supplier, SupplierBill } from '../types/ggap';
+import type { AccountTransfer, ExpenseRecord, PayrollRun, Supplier, SupplierBill } from '../types/ggap';
 import { ASSET_CATEGORY_LABELS, DEPRECIATION_METHOD_LABELS } from '../lib/assets';
+import { SsnitPaymentModal } from './SsnitPaymentModal';
 
 export interface OpsSharedProps {
   businessId: string;
@@ -1041,21 +1042,45 @@ export function CashBankMomoView({
 }
 
 export function PayrollAccountView({
+  businessId,
   report,
+  payrollRuns,
   currency,
   canManageAccounts,
+  isCeo,
   onRefresh,
   toast,
-}: Pick<OpsSharedProps, 'report' | 'currency' | 'canManageAccounts' | 'onRefresh' | 'toast'>) {
+}: Pick<OpsSharedProps, 'businessId' | 'report' | 'currency' | 'canManageAccounts' | 'onRefresh' | 'toast'> & {
+  payrollRuns: PayrollRun[];
+  isCeo: boolean;
+}) {
   const [expandedRun, setExpandedRun] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [ssnitTargetRun, setSsnitTargetRun] = useState<PayrollRun | null>(null);
+
+  const ssnitTotals = useMemo(
+    () =>
+      report.payrollRows
+        .filter((r) => r.status !== 'draft')
+        .reduce(
+          (acc, r) => ({
+            emp: acc.emp + r.totalSsnitEmployee,
+            er: acc.er + r.totalSsnitEmployer,
+            total: acc.total + r.totalSsnit,
+            unpaid: acc.unpaid + Math.max(0, r.totalSsnit - r.ssnitPaidAmount),
+            payeUnpaid: acc.payeUnpaid + Math.max(0, r.totalPaye - r.payePaidAmount),
+          }),
+          { emp: 0, er: 0, total: 0, unpaid: 0, payeUnpaid: 0 }
+        ),
+    [report.payrollRows]
+  );
 
   async function postRun(runId: string) {
     setBusy(true);
     try {
       await api.postPrintingPayrollRun(runId);
       await onRefresh();
-      toast('Payroll run posted to double-entry accounting (no duplicates).');
+      toast('Payroll run posted to double-entry accounting (incl. SSNIT 18.5% & PAYE).');
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -1066,21 +1091,45 @@ export function PayrollAccountView({
   return (
     <div className="space-y-4">
       <div className="rounded-lg border border-primary/25 bg-primary/[0.04] p-3 text-xs">
-        <strong>Connected to HR Payroll:</strong> Records are pulled directly from your existing payroll runs with zero duplication. Click <strong>Post to Ledger</strong> to record salary expenses and statutory liabilities cleanly.
+        <strong>Connected to HR Payroll &amp; SSNIT:</strong> Salaries automatically post to double-entry accounting whenever marked paid (zero duplicates). Statutory <strong>SSNIT (5.5% Employee + 13.0% Employer = 18.5%)</strong> is tracked separately under liability <strong>2310</strong> and settled when remitted — probation staff remain exempt.
       </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-border bg-card p-3.5">
+          <div className="text-[11px] text-muted-foreground">SSNIT Employee (5.5%)</div>
+          <div className="mt-1 text-lg font-bold tabular-nums">{formatMoney(ssnitTotals.emp, currency)}</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-3.5">
+          <div className="text-[11px] text-muted-foreground">SSNIT Employer (13%)</div>
+          <div className="mt-1 text-lg font-bold tabular-nums">{formatMoney(ssnitTotals.er, currency)}</div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-3.5">
+          <div className="text-[11px] text-muted-foreground">SSNIT Payable Balance (18.5%)</div>
+          <div className={`mt-1 text-lg font-bold tabular-nums ${ssnitTotals.unpaid > 0.01 ? 'text-blue-700 dark:text-blue-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+            {formatMoney(ssnitTotals.unpaid, currency)}
+          </div>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-3.5">
+          <div className="text-[11px] text-muted-foreground">PAYE Payable Balance (GRA)</div>
+          <div className={`mt-1 text-lg font-bold tabular-nums ${ssnitTotals.payeUnpaid > 0.01 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+            {formatMoney(ssnitTotals.payeUnpaid, currency)}
+          </div>
+        </div>
+      </div>
+
       <div className="overflow-x-auto rounded-xl border border-border bg-card">
         <table className="w-full text-xs tabular-nums">
           <thead className="bg-muted/50 text-muted-foreground border-b border-border">
             <tr>
               <th className="px-3 py-2.5 text-left font-medium">Month</th>
               <th className="px-3 py-2.5 text-right font-medium">Staff</th>
-              <th className="px-3 py-2.5 text-right font-medium">Gross Salary</th>
-              <th className="px-3 py-2.5 text-right font-medium">Allowances</th>
-              <th className="px-3 py-2.5 text-right font-medium">Deductions</th>
-              <th className="px-3 py-2.5 text-right font-medium">Advances</th>
+              <th className="px-3 py-2.5 text-right font-medium">Gross</th>
+              <th className="px-3 py-2.5 text-right font-medium">SSNIT (18.5%)</th>
+              <th className="px-3 py-2.5 text-right font-medium">PAYE</th>
+              <th className="px-3 py-2.5 text-right font-medium">Savings</th>
               <th className="px-3 py-2.5 text-right font-medium">Net Salary</th>
               <th className="px-3 py-2.5 text-left font-medium">Status</th>
-              <th className="px-3 py-2.5 text-right font-medium">Accounting</th>
+              <th className="px-3 py-2.5 text-right font-medium">Accounting &amp; SSNIT</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -1089,76 +1138,126 @@ export function PayrollAccountView({
                 <td colSpan={9} className="px-4 py-8 text-center text-muted-foreground">No payroll runs created yet for G&apos;GAP Printing Press.</td>
               </tr>
             ) : (
-              report.payrollRows.map((run) => (
-                <React.Fragment key={run.runId}>
-                  <tr className="hover:bg-muted/30">
-                    <td className="px-3 py-2 font-medium">{run.monthLabel}</td>
-                    <td className="px-3 py-2 text-right">{run.employeeCount}</td>
-                    <td className="px-3 py-2 text-right">{formatMoney(run.totalGross, currency)}</td>
-                    <td className="px-3 py-2 text-right">{formatMoney(run.totalAllowances, currency)}</td>
-                    <td className="px-3 py-2 text-right">{formatMoney(run.totalDeductions, currency)}</td>
-                    <td className="px-3 py-2 text-right">{formatMoney(run.totalAdvances, currency)}</td>
-                    <td className="px-3 py-2 text-right font-bold">{formatMoney(run.totalNet, currency)}</td>
-                    <td className="px-3 py-2 capitalize">{run.status}</td>
-                    <td className="px-3 py-2 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        {run.isPosted ? (
-                          <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                            <CheckCircle2 className="size-3" /> Posted
-                          </span>
-                        ) : run.status !== 'draft' && canManageAccounts ? (
-                          <button type="button" disabled={busy} onClick={() => void postRun(run.runId)} className="h-7 rounded bg-primary px-2.5 text-[11px] font-semibold text-primary-foreground cursor-pointer">
-                            Post to Ledger
-                          </button>
-                        ) : (
-                          <span className="text-[10px] text-muted-foreground">Draft</span>
+              report.payrollRows.map((run) => {
+                const rawRun = payrollRuns.find((p) => p.id === run.runId) || null;
+                return (
+                  <React.Fragment key={run.runId}>
+                    <tr className="hover:bg-muted/30">
+                      <td className="px-3 py-2 font-medium whitespace-nowrap">{run.monthLabel}</td>
+                      <td className="px-3 py-2 text-right">{run.employeeCount}</td>
+                      <td className="px-3 py-2 text-right">{formatMoney(run.totalGross, currency)}</td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <div className="font-medium">{formatMoney(run.totalSsnit, currency)}</div>
+                        {run.totalSsnit > 0 && (
+                          <div className={`text-[10px] font-semibold ${run.ssnitStatus === 'paid' ? 'text-emerald-700 dark:text-emerald-400' : 'text-blue-700 dark:text-blue-400'}`}>
+                            {run.ssnitStatus === 'paid' ? 'SSNIT Paid' : 'SSNIT Due'}
+                          </div>
                         )}
-                        <button type="button" onClick={() => setExpandedRun(expandedRun === run.runId ? null : run.runId)} className="h-7 rounded border border-border px-2 text-[11px] cursor-pointer">
-                          Staff
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                  {expandedRun === run.runId && (
-                    <tr className="bg-muted/20">
-                      <td colSpan={9} className="p-3">
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-[11px] tabular-nums">
-                            <thead>
-                              <tr className="text-muted-foreground">
-                                <th className="py-1 text-left">Employee</th>
-                                <th className="py-1 text-right">Basic</th>
-                                <th className="py-1 text-right">Allowances</th>
-                                <th className="py-1 text-right">Deductions</th>
-                                <th className="py-1 text-right">Advances</th>
-                                <th className="py-1 text-right">Net Pay</th>
-                                <th className="py-1 text-left pl-3">Method</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-border/50">
-                              {run.employees.map((emp) => (
-                                <tr key={emp.employeeId}>
-                                  <td className="py-1 font-medium">{emp.fullName} ({emp.staffNumber})</td>
-                                  <td className="py-1 text-right">{formatMoney(emp.basicSalary, currency)}</td>
-                                  <td className="py-1 text-right">{formatMoney(emp.allowances, currency)}</td>
-                                  <td className="py-1 text-right">{formatMoney(emp.deductions, currency)}</td>
-                                  <td className="py-1 text-right">{formatMoney(emp.advances, currency)}</td>
-                                  <td className="py-1 text-right font-semibold">{formatMoney(emp.netSalary, currency)}</td>
-                                  <td className="py-1 pl-3 uppercase">{emp.paymentMethod}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                      </td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <div>{formatMoney(run.totalPaye, currency)}</div>
+                        {run.totalPaye > 0 && (
+                          <div className={`text-[10px] font-semibold ${run.payeStatus === 'paid' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                            {run.payeStatus === 'paid' ? 'Paid' : run.payeStatus === 'partial' ? 'Partial' : 'Due'}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right">{formatMoney(run.totalSavings, currency)}</td>
+                      <td className="px-3 py-2 text-right font-bold">{formatMoney(run.totalNet, currency)}</td>
+                      <td className="px-3 py-2 capitalize">{run.status}</td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {isCeo && rawRun && run.totalSsnit > 0 && run.ssnitStatus !== 'paid' && (
+                            <button
+                              type="button"
+                              onClick={() => setSsnitTargetRun(rawRun)}
+                              className="inline-flex h-7 items-center gap-1 rounded bg-blue-700 px-2.5 text-[11px] font-semibold text-white hover:bg-blue-800 cursor-pointer"
+                            >
+                              <ShieldCheck className="size-3" /> Pay SSNIT
+                            </button>
+                          )}
+                          {run.isPosted ? (
+                            <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                              <CheckCircle2 className="size-3" /> Posted
+                            </span>
+                          ) : run.status !== 'draft' && canManageAccounts ? (
+                            <button type="button" disabled={busy} onClick={() => void postRun(run.runId)} className="h-7 rounded bg-primary px-2.5 text-[11px] font-semibold text-primary-foreground cursor-pointer">
+                              Post to Ledger
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-muted-foreground">Draft</span>
+                          )}
+                          <button type="button" onClick={() => setExpandedRun(expandedRun === run.runId ? null : run.runId)} className="h-7 rounded border border-border px-2 text-[11px] cursor-pointer">
+                            Staff
+                          </button>
                         </div>
                       </td>
                     </tr>
-                  )}
-                </React.Fragment>
-              ))
+                    {expandedRun === run.runId && (
+                      <tr className="bg-muted/20">
+                        <td colSpan={9} className="p-3">
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-[11px] tabular-nums">
+                              <thead>
+                                <tr className="text-muted-foreground">
+                                  <th className="py-1 text-left">Employee</th>
+                                  <th className="py-1 text-right">Basic</th>
+                                  <th className="py-1 text-right">Allowances</th>
+                                  <th className="py-1 text-right">SSNIT (5.5%)</th>
+                                  <th className="py-1 text-right">Er. SSNIT (13%)</th>
+                                  <th className="py-1 text-right">PAYE</th>
+                                  <th className="py-1 text-right">Savings</th>
+                                  <th className="py-1 text-right">Advances</th>
+                                  <th className="py-1 text-right">Net Pay</th>
+                                  <th className="py-1 text-left pl-3">Method</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-border/50">
+                                {run.employees.map((emp) => (
+                                  <tr key={emp.employeeId}>
+                                    <td className="py-1 font-medium">
+                                      {emp.fullName} ({emp.staffNumber})
+                                      {emp.onProbation && (
+                                        <span className="ml-1.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800 dark:text-amber-300">
+                                          Probation · SSNIT Exempt
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-1 text-right">{formatMoney(emp.basicSalary, currency)}</td>
+                                    <td className="py-1 text-right">{formatMoney(emp.allowances, currency)}</td>
+                                    <td className="py-1 text-right">{formatMoney(emp.ssnitEmployee, currency)}</td>
+                                    <td className="py-1 text-right text-blue-700 dark:text-blue-400">{formatMoney(emp.ssnitEmployer, currency)}</td>
+                                    <td className="py-1 text-right">{formatMoney(emp.paye, currency)}</td>
+                                    <td className="py-1 text-right">{formatMoney(emp.employeeSavings, currency)}</td>
+                                    <td className="py-1 text-right">{formatMoney(emp.advances, currency)}</td>
+                                    <td className="py-1 text-right font-semibold">{formatMoney(emp.netSalary, currency)}</td>
+                                    <td className="py-1 pl-3 uppercase">{emp.paymentMethod}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
+
+      <SsnitPaymentModal
+        open={Boolean(ssnitTargetRun)}
+        businessId={businessId}
+        currency={currency}
+        run={ssnitTargetRun}
+        onClose={() => {
+          setSsnitTargetRun(null);
+          void onRefresh();
+        }}
+      />
     </div>
   );
 }

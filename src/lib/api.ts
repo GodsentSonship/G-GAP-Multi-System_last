@@ -2370,6 +2370,7 @@ export const api = {
       journalEntries: JournalEntry[];
       accountTransfers: AccountTransfer[];
       suppliers: Supplier[];
+      payrollRuns: PayrollRun[];
       auditLogs: AuditLogEntry[];
     }>(`/api/printing-accounting/overview?${qs.toString()}`);
   },

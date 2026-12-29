@@ -71,8 +71,9 @@ export const GGAP_PRINTING_COA_TEMPLATE: PrintingAccountTemplate[] = [
   { code: '2100', name: 'Business Loans', type: 'liability', subtype: 'long_term_liability', description: 'Outstanding principal remaining on bank or institutional business loans.' },
   { code: '2200', name: 'Outstanding Salaries', type: 'liability', subtype: 'current_liability', description: 'Approved staff salaries and wages not yet paid out.' },
   { code: '2210', name: 'Outstanding Expenses', type: 'liability', subtype: 'current_liability', description: 'Approved operating bills (rent, utilities, services) awaiting payment.' },
-  { code: '2300', name: 'Tax Payable', type: 'liability', subtype: 'current_liability', description: 'GRA taxes, VAT/NHIL/GETFund, PAYE, and SSNIT collected or due to authorities.' },
-  { code: '2400', name: 'Other Liabilities', type: 'liability', subtype: 'current_liability', description: 'Customer deposits/credits and other amounts owed by the business.' },
+  { code: '2300', name: 'PAYE & Tax Payable (GRA)', type: 'liability', subtype: 'current_liability', description: 'GRA taxes, VAT/NHIL/GETFund, and PAYE withheld from staff salaries awaiting remittance.' },
+  { code: '2310', name: 'SSNIT Payable (18.5%)', type: 'liability', subtype: 'current_liability', description: 'Combined statutory SSNIT due (Employee 5.5% + Employer 13% = 18.5%) awaiting remittance.' },
+  { code: '2400', name: 'Other Liabilities', type: 'liability', subtype: 'current_liability', description: 'Customer deposits/credits, staff savings held, and other amounts owed by the business.' },
 
   // C. CAPITAL / EQUITY (3000–3300)
   { code: '3000', name: "Owner's Capital", type: 'equity', subtype: 'equity', description: 'Original money and equipment invested by the owner to start the press.' },
@@ -257,8 +258,11 @@ export function inferPrintingExpenseCode(exp: Pick<ExpenseRecord, 'accountCode' 
   if (/plate|ctp/.test(text)) return '5060';
   if (/direct.*labou?r|operator.*wage|finishing.*wage|piecework/.test(text)) return '5080';
   if (exp.source === 'supplier_payment' || exp.source === 'purchase_order' || /laminat|coil|binding|frame|material|consumable|chemical|stock/.test(text)) return '5070';
+  // Statutory remittance records are liability settlements (not new operating expenses)
+  if (exp.source === 'ssnit_payment') return '2310';
+  if (exp.source === 'paye_payment') return '2300';
   // Operating Expenses
-  if (/salar|payroll|wage|allowance|ssnit|paye/.test(text)) return '6010';
+  if (/salar|payroll|wage|allowance/.test(text)) return '6010';
   if (/ecg|electric|power/.test(text)) return '6020';
   if (/water|gwcl/.test(text)) return '6030';
   if (/internet|wifi|data|airtime|sms|telecom|phone|communication/.test(text)) return '6040';
@@ -531,6 +535,17 @@ export interface PrintingAccountingReport {
     employeeCount: number;
     totalGross: number;
     totalAllowances: number;
+    totalSsnitEmployee: number;
+    totalSsnitEmployer: number;
+    totalSsnit: number;
+    ssnitStatus: 'unpaid' | 'paid';
+    ssnitPaidAmount: number;
+    ssnitPaidDate?: string;
+    ssnitPaymentRef?: string;
+    totalPaye: number;
+    payeStatus: 'unpaid' | 'partial' | 'paid';
+    payePaidAmount: number;
+    totalSavings: number;
     totalDeductions: number;
     totalAdvances: number;
     totalNet: number;
@@ -540,9 +555,15 @@ export interface PrintingAccountingReport {
       staffNumber: string;
       basicSalary: number;
       allowances: number;
+      ssnitEmployee: number;
+      ssnitEmployer: number;
+      paye: number;
+      employeeSavings: number;
+      otherDeductions: number;
       deductions: number;
       advances: number;
       netSalary: number;
+      onProbation: boolean;
       paymentMethod: string;
       paymentDate: string;
     }>;
@@ -640,8 +661,13 @@ export function buildPrintingAccountingReport(
   const activePayrolls = input.payrollRuns.filter((r) => r.status !== 'draft');
   const periodPayrolls = activePayrolls.filter((r) => inRange(r.paidDate || r.runDate));
 
-  // Avoid double counting expenses linked to payroll or supplier bill payments
-  const nonDupExpenses = approvedExpenses.filter((e) => e.source !== 'supplier_bill_payment');
+  // Avoid double counting liability settlements (supplier bill, PAYE & SSNIT remittances) as P&L expenses
+  const nonDupExpenses = approvedExpenses.filter(
+    (e) =>
+      e.source !== 'supplier_bill_payment' &&
+      e.source !== 'ssnit_payment' &&
+      e.source !== 'paye_payment'
+  );
   const periodNonDupExpenses = nonDupExpenses.filter((e) => inRange(e.date));
 
   // 1. INCOME STATEMENT (Real recorded figures in selected range)
@@ -933,14 +959,17 @@ export function buildPrintingAccountingReport(
       .filter((r) => r.status === 'approved')
       .reduce((s, r) => s + Number(r.totalNet || 0), 0)
   );
-  const taxPayableTotal = round2(
+  const payePayableTotal = round2(
+    input.payrollRuns
+      .filter((r) => r.status !== 'draft')
+      .reduce((s, r) => s + Math.max(0, Number(r.totalPaye || 0) - Number(r.payePaidAmount || 0)), 0)
+  );
+  const ssnitPayableTotal = round2(
     input.payrollRuns
       .filter((r) => r.status !== 'draft')
       .reduce((s, r) => {
-        const payeUnpaid = Math.max(0, Number(r.totalPaye || 0) - Number(r.payePaidAmount || 0));
         const ssnitTotal = Number(r.totalSsnitEmployee || 0) + Number(r.totalSsnitEmployer || 0);
-        const ssnitUnpaid = Math.max(0, ssnitTotal - Number(r.ssnitPaidAmount || 0));
-        return s + payeUnpaid + ssnitUnpaid;
+        return s + Math.max(0, ssnitTotal - Number(r.ssnitPaidAmount || 0));
       }, 0)
   );
   const loansTotal = round2(
@@ -951,7 +980,8 @@ export function buildPrintingAccountingReport(
   const currentLiabilities: StatementLine[] = [
     { code: '2000', name: 'Supplier Debts', amount: supplierDebts },
     ...(unpaidPayrollTotal > 0 ? [{ code: '2200', name: 'Outstanding Salaries', amount: unpaidPayrollTotal }] : []),
-    ...(taxPayableTotal > 0 ? [{ code: '2300', name: 'Tax Payable (PAYE & SSNIT)', amount: taxPayableTotal }] : []),
+    ...(payePayableTotal > 0 ? [{ code: '2300', name: 'PAYE & Tax Payable (GRA)', amount: payePayableTotal }] : []),
+    ...(ssnitPayableTotal > 0 ? [{ code: '2310', name: 'SSNIT Payable (18.5%)', amount: ssnitPayableTotal }] : []),
   ];
   const longTermLiabilities: StatementLine[] =
     loansTotal > 0 ? [{ code: '2100', name: 'Business Loans', amount: loansTotal }] : [];
@@ -1159,6 +1189,13 @@ export function buildPrintingAccountingReport(
       const totalAllowances = round2(
         (r.items || []).reduce((s, it) => s + Number(it.allowances || 0), 0)
       );
+      const totalSsnitEmployee = round2(r.totalSsnitEmployee || 0);
+      const totalSsnitEmployer = round2(r.totalSsnitEmployer || 0);
+      const totalSsnit = round2(totalSsnitEmployee + totalSsnitEmployer);
+      const totalPaye = round2(r.totalPaye || 0);
+      const totalSavings = round2(
+        (r.items || []).reduce((s, it) => s + Number(it.employeeSavings || 0), 0)
+      );
       const totalDeductions = round2(
         (r.items || []).reduce(
           (s, it) =>
@@ -1179,6 +1216,17 @@ export function buildPrintingAccountingReport(
         employeeCount: r.staffCount || r.items?.length || 0,
         totalGross: round2(r.totalGross),
         totalAllowances,
+        totalSsnitEmployee,
+        totalSsnitEmployer,
+        totalSsnit,
+        ssnitStatus: (r.ssnitStatus === 'paid' ? 'paid' : 'unpaid') as 'unpaid' | 'paid',
+        ssnitPaidAmount: round2(r.ssnitPaidAmount || 0),
+        ssnitPaidDate: r.ssnitPaidDate,
+        ssnitPaymentRef: r.ssnitPaymentRef,
+        totalPaye,
+        payeStatus: (r.payeStatus === 'paid' ? 'paid' : r.payeStatus === 'partial' ? 'partial' : 'unpaid') as 'unpaid' | 'partial' | 'paid',
+        payePaidAmount: round2(r.payePaidAmount || 0),
+        totalSavings,
         totalDeductions,
         totalAdvances,
         totalNet: round2(r.totalNet),
@@ -1188,11 +1236,17 @@ export function buildPrintingAccountingReport(
           staffNumber: it.staffNumber,
           basicSalary: round2(it.basicSalary ?? it.gross ?? 0),
           allowances: round2(it.allowances || 0),
+          ssnitEmployee: round2(it.ssnitEmployee || 0),
+          ssnitEmployer: round2(it.ssnitEmployer || 0),
+          paye: round2(it.paye || 0),
+          employeeSavings: round2(it.employeeSavings || 0),
+          otherDeductions: round2(it.otherDeductions || 0),
           deductions: round2(
             Number(it.ssnitEmployee || 0) + Number(it.paye || 0) + Number(it.otherDeductions || 0) + Number(it.employeeSavings || 0)
           ),
           advances: round2(it.loanDeduction || 0),
           netSalary: round2(it.netPay || 0),
+          onProbation: Boolean(it.onProbation),
           paymentMethod: it.payoutMethod || 'bank',
           paymentDate: r.paidDate || r.runDate,
         })),

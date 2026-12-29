@@ -44,7 +44,7 @@ import {
   type AccountingDatePreset,
   type PrintingAccountingReport,
 } from '../lib/printingAccounting';
-import type { AccountTransfer, AuditLogEntry, JournalEntry, LedgerAccount, Supplier } from '../types/ggap';
+import type { AccountTransfer, AuditLogEntry, JournalEntry, LedgerAccount, PayrollRun, Supplier } from '../types/ggap';
 import {
   CashBankMomoView,
   DailyExpensesAccountView,
@@ -138,6 +138,7 @@ export function PrintingAccountingPage() {
     journalEntries: JournalEntry[];
     accountTransfers: AccountTransfer[];
     suppliers: Supplier[];
+    payrollRuns: PayrollRun[];
     auditLogs: AuditLogEntry[];
   } | null>(null);
 
@@ -421,9 +422,12 @@ export function PrintingAccountingPage() {
         />
       ) : activeTab === 'payroll' ? (
         <PayrollAccountView
+          businessId={activeBusiness.id}
           report={report}
+          payrollRuns={data.payrollRuns || []}
           currency={currency}
           canManageAccounts={data.canManageAccounts}
+          isCeo={user?.role === 'ceo'}
           onRefresh={loadOverview}
           toast={toast}
         />
