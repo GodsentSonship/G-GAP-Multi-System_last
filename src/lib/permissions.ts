@@ -515,6 +515,18 @@ export function getRequiredPermissionForPath(rawPath: string): RequiredAccess {
     return 'audit';
   }
 
+  // G'GAP Printing Press Accounting Module
+  if (path === '/accounting' || path.startsWith('/accounting/')) {
+    if (
+      path === '/accounting/sales' ||
+      path === '/accounting/receivables' ||
+      path === '/accounting/expenses'
+    ) {
+      return 'sales';
+    }
+    return 'finance';
+  }
+
   // Finance & Mobile Money
   if (path.startsWith('/finance/') || path.startsWith('/momo/')) {
     return 'finance';

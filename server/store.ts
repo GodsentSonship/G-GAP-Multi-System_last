@@ -14,6 +14,7 @@ import {
   syncAllTablesToSupabase,
 } from './supabaseSync.ts';
 import type {
+  AccountTransfer,
   ApplicationFormConfig,
   ApprenticeshipApplication,
   ApprenticeshipFormVoucher,
@@ -73,6 +74,7 @@ import type {
   StockCountRecord,
   StockItem,
   Supplier,
+  SupplierBill,
   SupplierPayment,
   UserAccount,
   Vacancy,
@@ -101,6 +103,8 @@ export interface DatabaseState {
   customerCreditEntries?: CustomerCreditEntry[];
   suppliers: Supplier[];
   supplierPayments: SupplierPayment[];
+  supplierBills?: SupplierBill[];
+  accountTransfers?: AccountTransfer[];
   items: CatalogItem[];
   catalogCategories?: CatalogCategoryDefinition[];
   quotations: Quotation[];
@@ -1469,6 +1473,8 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
       : [],
     suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
     supplierPayments: Array.isArray(parsed.supplierPayments) ? parsed.supplierPayments : [],
+    supplierBills: Array.isArray(parsed.supplierBills) ? parsed.supplierBills : [],
+    accountTransfers: Array.isArray(parsed.accountTransfers) ? parsed.accountTransfers : [],
     items: Array.isArray(parsed.items) ? parsed.items : [],
     catalogCategories: Array.isArray(parsed.catalogCategories) ? parsed.catalogCategories : [],
     quotations: Array.isArray(parsed.quotations) ? parsed.quotations : [],

@@ -1,5 +1,6 @@
 import type {
   AccountAuditReport,
+  AccountTransfer,
   ApplicationFormConfig,
   ApprenticeshipApplication,
   ApprenticeshipFormVoucher,
@@ -66,6 +67,7 @@ import type {
   StockCountRecord,
   StockItem,
   Supplier,
+  SupplierBill,
   SupplierPayment,
   UserAccount,
   Vacancy,
@@ -2346,4 +2348,103 @@ export const api = {
     }),
   getFiscalPeriodReport: (id: string) =>
     request<FiscalPeriodClosingRecord>(`/api/workspace/fiscal-periods/${encodeURIComponent(id)}`),
+  getPrintingAccountingOverview: (params: {
+    businessId: string;
+    preset?: string;
+    startDate?: string;
+    endDate?: string;
+  }) => {
+    const qs = new URLSearchParams({
+      businessId: params.businessId,
+      ...(params.preset ? { preset: params.preset } : {}),
+      ...(params.startDate ? { startDate: params.startDate } : {}),
+      ...(params.endDate ? { endDate: params.endDate } : {}),
+    });
+    return request<{
+      accessLevel: 'full' | 'cashier';
+      canApproveExpenses: boolean;
+      canManageAccounts: boolean;
+      canReverseEntries: boolean;
+      report: import('./printingAccounting').PrintingAccountingReport;
+      ledgerAccounts: LedgerAccount[];
+      journalEntries: JournalEntry[];
+      accountTransfers: AccountTransfer[];
+      suppliers: Supplier[];
+      auditLogs: AuditLogEntry[];
+    }>(`/api/printing-accounting/overview?${qs.toString()}`);
+  },
+  seedPrintingAccounts: (businessId: string) =>
+    request<{ addedCount: number; updatedCount: number }>('/api/printing-accounting/accounts/seed', {
+      method: 'POST',
+      body: JSON.stringify({ businessId }),
+    }),
+  createPrintingAccount: (body: Record<string, unknown>) =>
+    request<LedgerAccount>('/api/printing-accounting/accounts', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updatePrintingAccount: (id: string, body: Record<string, unknown>) =>
+    request<LedgerAccount>(`/api/printing-accounting/accounts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  createPrintingExpense: (body: Record<string, unknown>) =>
+    request<{ expense: ExpenseRecord; journal?: JournalEntry }>('/api/printing-accounting/expenses', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  approvePrintingExpense: (id: string) =>
+    request<{ expense: ExpenseRecord; journal?: JournalEntry }>(
+      `/api/printing-accounting/expenses/${encodeURIComponent(id)}/approve`,
+      { method: 'POST' }
+    ),
+  rejectPrintingExpense: (id: string, reason: string) =>
+    request<{ expense: ExpenseRecord }>(
+      `/api/printing-accounting/expenses/${encodeURIComponent(id)}/reject`,
+      { method: 'POST', body: JSON.stringify({ reason }) }
+    ),
+  reversePrintingExpense: (id: string, reason: string) =>
+    request<{ expense: ExpenseRecord; reversalJournal?: JournalEntry }>(
+      `/api/printing-accounting/expenses/${encodeURIComponent(id)}/reverse`,
+      { method: 'POST', body: JSON.stringify({ reason }) }
+    ),
+  createPrintingSupplierBill: (body: Record<string, unknown>) =>
+    request<{ bill: SupplierBill; journal: JournalEntry }>('/api/printing-accounting/supplier-bills', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  payPrintingSupplierBill: (id: string, body: Record<string, unknown>) =>
+    request<{ bill: SupplierBill; journal: JournalEntry }>(
+      `/api/printing-accounting/supplier-bills/${encodeURIComponent(id)}/pay`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  createPrintingTransfer: (body: Record<string, unknown>) =>
+    request<{ transfer: AccountTransfer; journal: JournalEntry }>('/api/printing-accounting/transfers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createPrintingJournalEntry: (body: {
+    businessId: string;
+    entryDate: string;
+    memo: string;
+    lines: Array<{ accountCode: string; accountName?: string; debit: number; credit: number; memo?: string }>;
+  }) =>
+    request<JournalEntry>('/api/printing-accounting/journal-entries', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reversePrintingJournalEntry: (id: string, reason: string) =>
+    request<{ original: JournalEntry; reversal: JournalEntry }>(
+      `/api/printing-accounting/journal-entries/${encodeURIComponent(id)}/reverse`,
+      { method: 'POST', body: JSON.stringify({ reason }) }
+    ),
+  postPrintingPayrollRun: (id: string) =>
+    request<{ journal: JournalEntry }>(`/api/printing-accounting/payroll/${encodeURIComponent(id)}/post`, {
+      method: 'POST',
+    }),
+  syncPostPrintingJournals: (businessId: string) =>
+    request<{ createdCount: number }>('/api/printing-accounting/sync-post', {
+      method: 'POST',
+      body: JSON.stringify({ businessId }),
+    }),
 };

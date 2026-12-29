@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { GoogleGenAI } from '@google/genai';
+import { registerPrintingAccountingRoutes } from './server/printingAccountingRoutes.ts';
 import {
   appendAudit,
   awaitRequestSave,
@@ -25397,6 +25398,14 @@ async function startServer() {
     );
     saveDb(db);
     res.json(report);
+  });
+
+  registerPrintingAccountingRoutes(app, {
+    requireAuth,
+    assertBusinessAccess,
+    getDb,
+    saveDb,
+    appendAudit,
   });
 
   // Accounting Year / Period Close — Preview (CEO-only)

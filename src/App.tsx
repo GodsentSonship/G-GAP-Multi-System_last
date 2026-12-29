@@ -74,6 +74,7 @@ import {
   ServiceReviewsPage,
 } from './components/FinanceModules';
 import { AssetRegisterPage } from './components/AssetRegisterPage';
+import { PrintingAccountingPage } from './components/PrintingAccountingPage';
 import { InsuranceManagementPage } from './components/InsuranceManagementPage';
 import {
   GlobalSettingsPage,
@@ -550,6 +551,7 @@ function AppRouter() {
     if (path === '/finance/insurance') return <InsuranceManagementPage />;
     if (path === '/finance/year-end') return <YearEndClosePage />;
     if (path === '/finance/audit') return <AuditLogPage />;
+    if (path === '/accounting' || path.startsWith('/accounting/')) return <PrintingAccountingPage />;
 
     // Payroll & HR
     if (path === '/payroll/employees') return <EmployeesDirectoryView />;

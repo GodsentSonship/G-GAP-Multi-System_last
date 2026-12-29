@@ -408,6 +408,25 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 icon: Printer,
                 items: [{ to: '/industry/print-jobs', label: 'Print Jobs', icon: Printer }],
               },
+              {
+                label: 'Printing Press Accounting',
+                icon: BookOpenCheck,
+                items: [
+                  { to: '/accounting', label: 'Accounting Dashboard', icon: LayoutGrid },
+                  { to: '/accounting/accounts', label: 'Chart of Accounts', icon: BookOpen },
+                  { to: '/accounting/sales', label: 'Daily Sales Account', icon: Receipt },
+                  { to: '/accounting/expenses', label: 'Daily Expenses Account', icon: Wallet },
+                  { to: '/accounting/receivables', label: 'Customer Debts (AR)', icon: HandCoins },
+                  { to: '/accounting/payables', label: 'Supplier Debts (AP)', icon: Truck },
+                  { to: '/accounting/cash-bank', label: 'Cash, Bank & MoMo', icon: Landmark },
+                  { to: '/accounting/payroll', label: 'Payroll Account', icon: BadgeCent },
+                  { to: '/accounting/assets', label: 'Fixed Assets', icon: HardDrive },
+                  { to: '/accounting/statements', label: 'Financial Statements', icon: FileChartColumn },
+                  { to: '/accounting/ledger', label: 'General Ledger & Journal', icon: Scale },
+                  { to: '/accounting/reports', label: 'Reports & Export', icon: FileSpreadsheet },
+                  { to: '/accounting/audit', label: 'Audit Trail', icon: ShieldCheck },
+                ],
+              },
             ]
           : []),
         {

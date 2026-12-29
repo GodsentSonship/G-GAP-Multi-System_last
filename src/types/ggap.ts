@@ -903,8 +903,21 @@ export interface LedgerAccount {
   code: string;
   name: string;
   type: 'asset' | 'liability' | 'equity' | 'income' | 'expense';
+  subtype?:
+    | 'current_asset'
+    | 'fixed_asset'
+    | 'contra_asset'
+    | 'current_liability'
+    | 'long_term_liability'
+    | 'equity'
+    | 'drawings'
+    | 'operating_income'
+    | 'cost_of_sales'
+    | 'operating_expense';
   description?: string;
   balance: number;
+  active?: boolean;
+  isSystem?: boolean;
 }
 
 export interface ExpenseRecord {
@@ -917,10 +930,86 @@ export interface ExpenseRecord {
   accountCode: string;
   moneyAccountId: string;
   vendor: string;
-  source?: 'manual' | 'supplier_payment' | 'purchase_order' | 'daily_closing' | 'paye_payment' | 'ssnit_payment';
+  paymentMethod?: 'cash' | 'bank_transfer' | 'mobile_money' | 'credit';
+  responsiblePerson?: string;
+  receiptUrl?: string;
+  receiptFileName?: string;
+  approvalStatus?: 'pending' | 'approved' | 'rejected' | 'reversed';
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectedBy?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
+  reversedAt?: string;
+  reversedBy?: string;
+  reversalReason?: string;
+  reversalJournalId?: string;
+  source?: 'manual' | 'supplier_payment' | 'purchase_order' | 'daily_closing' | 'paye_payment' | 'ssnit_payment' | 'supplier_bill_payment';
   sourceId?: string;
   reference?: string;
   recordedBy?: string;
+  createdAt: string;
+}
+
+export interface SupplierBillPayment {
+  id: string;
+  amount: number;
+  paymentDate: string;
+  moneyAccountId: string;
+  moneyAccountName: string;
+  method: 'cash' | 'bank_transfer' | 'mobile_money';
+  reference?: string;
+  notes?: string;
+  recordedBy: string;
+  journalEntryId?: string;
+  reversedAt?: string;
+  reversedBy?: string;
+  reversalReason?: string;
+  createdAt: string;
+}
+
+export interface SupplierBill {
+  id: string;
+  businessId: string;
+  supplierId?: string;
+  supplierName: string;
+  invoiceNumber: string;
+  description: string;
+  accountCode: string;
+  billDate: string;
+  dueDate: string;
+  totalAmount: number;
+  paidAmount: number;
+  status: 'unpaid' | 'partial' | 'paid' | 'reversed';
+  payments: SupplierBillPayment[];
+  notes?: string;
+  recordedBy: string;
+  journalEntryId?: string;
+  reversedAt?: string;
+  reversedBy?: string;
+  reversalReason?: string;
+  createdAt: string;
+}
+
+export interface AccountTransfer {
+  id: string;
+  businessId: string;
+  transferNo: string;
+  transferDate: string;
+  kind: 'transfer' | 'deposit' | 'withdrawal' | 'capital_injection' | 'owner_drawings';
+  fromAccountId?: string;
+  fromAccountName?: string;
+  toAccountId?: string;
+  toAccountName?: string;
+  amount: number;
+  reference?: string;
+  description: string;
+  recordedBy: string;
+  journalEntryId?: string;
+  status: 'posted' | 'reversed';
+  reversedAt?: string;
+  reversedBy?: string;
+  reversalReason?: string;
   createdAt: string;
 }
 
@@ -1819,6 +1908,14 @@ export interface MomoJournalEntry {
   createdAt: string;
 }
 
+export interface JournalLine {
+  accountCode: string;
+  accountName: string;
+  debit: number;
+  credit: number;
+  memo?: string;
+}
+
 export interface JournalEntry {
   id: string;
   businessId: string;
@@ -1828,9 +1925,29 @@ export interface JournalEntry {
   creditAccount: string;
   amount: number;
   memo: string;
-  sourceType?: 'manual' | 'invoice' | 'payment' | 'expense' | 'payroll' | 'closing' | 'opening_balance';
+  lines?: JournalLine[];
+  sourceType?:
+    | 'manual'
+    | 'invoice'
+    | 'payment'
+    | 'expense'
+    | 'payroll'
+    | 'closing'
+    | 'opening_balance'
+    | 'supplier_bill'
+    | 'supplier_bill_payment'
+    | 'transfer'
+    | 'reversal'
+    | 'depreciation'
+    | 'salary_reserve';
   sourceId?: string;
   closedPeriodId?: string;
+  status?: 'posted' | 'reversed';
+  reversalOfId?: string;
+  reversedById?: string;
+  reversedAt?: string;
+  reversedBy?: string;
+  reversalReason?: string;
   recordedBy: string;
   createdAt: string;
   archivedAt?: string;
