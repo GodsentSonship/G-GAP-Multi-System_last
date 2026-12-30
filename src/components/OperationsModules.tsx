@@ -21,6 +21,8 @@ import { useApp } from '../context/AppContext';
 import { api, extractBlacklistAlert } from '../lib/api';
 import { findBlacklistedCustomerMatch, type BlacklistMatch } from '../lib/blacklist';
 import { computeGraLevies, formatDate, formatDateTime, formatMoney } from '../lib/format';
+import { findLinkedInvoiceForJob } from '../lib/invoiceJobGate';
+import { getInvoiceCollectibleBalance } from '../lib/writtenOffDebt';
 import { enqueueOutbox } from '../lib/outbox';
 import type {
   PrintJob,
@@ -61,10 +63,13 @@ const NEXT_STATUS: Partial<Record<PrintJobStatus, PrintJobStatus>> = {
 };
 
 export function PrintJobsPage() {
-  const { workspace, activeBusiness, refreshWorkspace, toast } = useApp();
+  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const jobs = (workspace?.printJobs || []).filter((j) => j.businessId === bizId);
+  const invoices = (workspace?.invoices || []).filter(
+    (inv) => inv.businessId === bizId && inv.status !== 'draft' && inv.status !== 'written_off'
+  );
   const customers = (workspace?.customers || []).filter((c) => c.businessId === bizId);
   const employees = (workspace?.employees || []).filter((e) => e.businessId === bizId);
 
@@ -102,6 +107,7 @@ export function PrintJobsPage() {
   const [customerId, setCustomerId] = useState(customers[0]?.id || '');
   const [empId, setEmpId] = useState(employees[0]?.id || '');
   const [dueDate, setDueDate] = useState(new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10));
+  const [linkedInvoiceId, setLinkedInvoiceId] = useState('');
   const [notes, setNotes] = useState('');
   const [blacklistModalMatch, setBlacklistModalMatch] = useState<BlacklistMatch | null>(null);
 
@@ -167,9 +173,11 @@ export function PrintJobsPage() {
         baseAmount: calculatedQuote,
         quotedAmount: calculatedQuote,
         dueDate,
+        invoiceId: linkedInvoiceId || null,
         notes,
       });
       setTitle('');
+      setLinkedInvoiceId('');
       setNotes('');
       setShowNew(false);
       await refreshWorkspace();
@@ -190,6 +198,8 @@ export function PrintJobsPage() {
       await refreshWorkspace();
       if (status === 'ready') {
         toast(`${job.jobNumber} is Ready for pickup — customer pickup SMS triggered.`);
+      } else if (status === 'delivered') {
+        toast(`${job.jobNumber} marked Delivered — any linked unpaid invoice can now enter Debtors.`);
       } else {
         toast(`${job.jobNumber} moved to ${JOB_STATUS_LABELS[status]} (no SMS sent).`);
       }
@@ -208,6 +218,7 @@ export function PrintJobsPage() {
         assignedEmployeeId: editingJob.assignedEmployeeId,
         quotedAmount: Number(editingJob.quotedAmount),
         dueDate: editingJob.dueDate,
+        invoiceId: editingJob.invoiceId || null,
         notes: editingJob.notes,
         status: editingJob.status,
       });
@@ -417,11 +428,23 @@ export function PrintJobsPage() {
               onChange={(e) => setDueDate(e.target.value)}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             />
+            <select
+              value={linkedInvoiceId}
+              onChange={(e) => setLinkedInvoiceId(e.target.value)}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="">No linked invoice (optional)</option>
+              {invoices.map((inv) => (
+                <option key={inv.id} value={inv.id}>
+                  {inv.invoiceNumber} · {inv.customerName}
+                </option>
+              ))}
+            </select>
             <input
               placeholder="Finishing notes (eyelets, hem, etc.)"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
             />
           </div>
           {liveBlacklistMatch && (
@@ -504,11 +527,28 @@ export function PrintJobsPage() {
               onChange={(e) => setEditingJob({ ...editingJob, dueDate: e.target.value })}
               className="h-10 rounded-md border border-input bg-background px-3 text-sm"
             />
+            <select
+              value={editingJob.invoiceId || findLinkedInvoiceForJob(editingJob, invoices)?.id || ''}
+              onChange={(e) =>
+                setEditingJob({
+                  ...editingJob,
+                  invoiceId: e.target.value || null,
+                })
+              }
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="">No linked invoice</option>
+              {invoices.map((inv) => (
+                <option key={inv.id} value={inv.id}>
+                  {inv.invoiceNumber} · {inv.customerName}
+                </option>
+              ))}
+            </select>
             <input
               placeholder="Notes"
               value={editingJob.notes}
               onChange={(e) => setEditingJob({ ...editingJob, notes: e.target.value })}
-              className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm sm:col-span-2"
             />
             <button
               type="submit"
@@ -592,6 +632,27 @@ export function PrintJobsPage() {
                         <span className="font-medium text-foreground">{job.assignedEmployeeName || 'Unassigned'}</span>
                       </div>
                       {job.dueDate && <div>Due: {job.dueDate}</div>}
+                      {(() => {
+                        const linkedInv = findLinkedInvoiceForJob(job, invoices);
+                        if (!linkedInv) return null;
+                        const invBal = getInvoiceCollectibleBalance(linkedInv);
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/sales/invoices/${linkedInv.id}`)}
+                              className="font-mono font-semibold text-primary hover:underline cursor-pointer"
+                            >
+                              Invoice {linkedInv.invoiceNumber}
+                            </button>
+                            {invBal > 0.01 && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                                Held from Debtors ({formatMoney(invBal, currency)})
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {job.pickupSmsSentAt && (
                         <div className="inline-flex items-center gap-1 text-emerald-700 font-medium pt-0.5">
                           <MessageSquare className="size-3" />
@@ -638,6 +699,8 @@ export function PrintJobsPage() {
                     >
                       {next === 'ready'
                         ? 'Mark Ready for Pickup (Sends SMS) →'
+                        : next === 'delivered'
+                        ? 'Mark Delivered (Releases to Debtors) →'
                         : `Move to ${JOB_STATUS_LABELS[next]} →`}
                     </button>
                   )}

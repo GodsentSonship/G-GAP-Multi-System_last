@@ -72,6 +72,7 @@ import type {
 } from '../types/ggap';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
 import { getInvoiceCollectibleBalance } from '../lib/writtenOffDebt';
+import { getDebtorCollectibleBalance } from '../lib/invoiceJobGate';
 import { BankAndMomoPanel } from './BankAndMomoPanel';
 import { ClockTimerSettingsPanel } from './ClockTimerSettingsPanel';
 import { LoansManagementPanel } from './LoansManagementPanel';
@@ -272,9 +273,9 @@ export function GlobalHubPage() {
     const invoiced = invoices.reduce((s, i) => s + i.total, 0);
     const collected = payments.reduce((s, p) => s + p.amount, 0);
     const spent = expenses.reduce((s, e) => s + e.amount, 0);
-    const receivables = invoices.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
+    const receivables = invoices.reduce((s, i) => s + getDebtorCollectibleBalance(i, printJobs), 0);
     const netProfit = collected - spent;
-    const unpaidCount = invoices.filter((i) => getInvoiceCollectibleBalance(i) > 0.01).length;
+    const unpaidCount = invoices.filter((i) => getDebtorCollectibleBalance(i, printJobs) > 0.01).length;
     const activeJobsCount = printJobs.filter((j) => j.status !== 'delivered' && j.status !== 'cancelled').length;
     const pendingTx = unpaidCount + activeJobsCount;
     const activeCustomersCount = customers.length;
@@ -285,7 +286,7 @@ export function GlobalHubPage() {
       const bSpent = expenses.filter((e) => e.businessId === biz.id).reduce((s, e) => s + e.amount, 0);
       const bDebt = invoices
         .filter((i) => i.businessId === biz.id)
-        .reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
+        .reduce((s, i) => s + getDebtorCollectibleBalance(i, printJobs), 0);
       return {
         id: biz.id,
         name: biz.name,
@@ -1427,13 +1428,14 @@ export function BusinessDetailPage({
   const moneyAccounts = (workspace?.moneyAccounts || []).filter((m) => m.businessId === biz.id);
   const loans = (workspace?.businessLoans || []).filter((l) => l.businessId === biz.id);
 
-  const debtors = invoices.filter((i) => getInvoiceCollectibleBalance(i) > 0.01);
-  const owed = debtors.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
+  const bizPrintJobs = (workspace?.printJobs || []).filter((j) => j.businessId === biz.id);
+  const debtors = invoices.filter((i) => getDebtorCollectibleBalance(i, bizPrintJobs) > 0.01);
+  const owed = debtors.reduce((s, i) => s + getDebtorCollectibleBalance(i, bizPrintJobs), 0);
   const groupedDebtors = Array.from(
     debtors
       .reduce((map, inv) => {
         const key = inv.customerId || `name:${inv.customerName.trim().toLowerCase()}`;
-        const bal = getInvoiceCollectibleBalance(inv);
+        const bal = getDebtorCollectibleBalance(inv, bizPrintJobs);
         const existing = map.get(key);
         if (!existing) {
           map.set(key, {

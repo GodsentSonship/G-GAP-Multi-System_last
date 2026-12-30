@@ -7,6 +7,7 @@ import type {
   PrintJob,
   Quotation,
 } from '../types/ggap';
+import { getInvoicePrintJobGate } from './invoiceJobGate';
 
 export const BULK_SMS_CUSTOMER_PERIODS: {
   key: BulkSmsCustomerPeriod;
@@ -194,8 +195,9 @@ export function collectBulkSmsDebtors(params: {
   businesses: Business[];
   customers: Customer[];
   invoices: Invoice[];
+  printJobs?: PrintJob[];
 }): BulkSmsDebtorEntry[] {
-  const { allowedBizIds, businesses, customers, invoices } = params;
+  const { allowedBizIds, businesses, customers, invoices, printJobs = [] } = params;
   const bizMap = new Map(businesses.map((b) => [b.id, b]));
   const grouped = new Map<
     string,
@@ -211,6 +213,7 @@ export function collectBulkSmsDebtors(params: {
   for (const inv of invoices) {
     if (!allowedBizIds.has(inv.businessId)) continue;
     if (inv.status === 'draft' || inv.status === 'written_off') continue;
+    if (!getInvoicePrintJobGate(inv, printJobs).eligibleForDebtors) continue;
     const due = Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100;
     if (due <= 0.01) continue;
     const normName = String(inv.customerName || '').trim().toLowerCase();

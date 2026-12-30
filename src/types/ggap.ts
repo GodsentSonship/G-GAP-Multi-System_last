@@ -647,6 +647,8 @@ export interface PrintJob {
   dueDate: string;
   assignedEmployeeId: string | null;
   assignedEmployeeName: string;
+  invoiceId?: string | null;
+  invoiceNumber?: string | null;
   createdByName?: string;
   pickupSmsSentAt?: string;
   stageUpdatedAt?: string;

@@ -24,6 +24,7 @@ interface AppContextValue {
   dark: boolean;
   toggleDark: () => void;
   refreshTick: number;
+  loginSessionTick: number;
   refreshApp: () => Promise<void>;
   refreshPublic: () => Promise<void>;
   refreshWorkspace: (opts?: { silent?: boolean }) => Promise<void>;
@@ -57,6 +58,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [loginSessionTick, setLoginSessionTick] = useState(0);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -274,6 +276,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (u: SafeUser | null) => {
       setUser(u);
       if (u) {
+        setLoginSessionTick((t) => t + 1);
         void refreshWorkspace();
       } else {
         setWorkspace(null);
@@ -286,6 +289,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await api.logout();
     setUser(null);
     setWorkspace(null);
+    setLoginSessionTick(0);
     toast('Signed out of G’GAP Multi-System.', 'info');
     navigate('/auth', { replace: true });
   }, [navigate, toast]);
@@ -316,6 +320,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         dark,
         toggleDark: () => setDark((d) => !d),
         refreshTick,
+        loginSessionTick,
         refreshApp,
         refreshPublic,
         refreshWorkspace,

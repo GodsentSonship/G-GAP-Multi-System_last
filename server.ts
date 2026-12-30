@@ -147,6 +147,7 @@ import {
   customerWorkedInPeriod,
   normalizeSmsPhoneKey,
 } from './src/lib/bulkSmsAudience.ts';
+import { getInvoicePrintJobGate } from './src/lib/invoiceJobGate.ts';
 import { computeCatalogItemPricing } from './src/lib/catalogPricing.ts';
 import {
   DEFAULT_NEW_YEAR_CUSTOMER_SMS_TEMPLATE,
@@ -7615,6 +7616,18 @@ async function startServer() {
         });
         return;
       }
+      if (kind === 'debtor_reminder') {
+        const blocked = targetInvoices.find(
+          (i) => !getInvoicePrintJobGate(i, db.printJobs || []).eligibleForDebtors
+        );
+        if (blocked) {
+          const gate = getInvoicePrintJobGate(blocked, db.printJobs || []);
+          res.status(400).json({
+            error: `Cannot send debt recovery SMS for ${blocked.invoiceNumber}: ${gate.reason || 'the linked print job has not been delivered yet.'}`,
+          });
+          return;
+        }
+      }
     }
 
     if (kind === 'invoice' || kind === 'debtor_reminder') {
@@ -7631,6 +7644,24 @@ async function startServer() {
         return;
       }
 
+      if (kind === 'debtor_reminder') {
+        const mentionedHeld = (db.invoices || []).find((inv) => {
+          if (inv.businessId !== bizId || inv.status === 'draft' || inv.status === 'written_off') {
+            return false;
+          }
+          const num = String(inv.invoiceNumber || '').trim().toLowerCase();
+          if (!num || !msgLower.includes(num)) return false;
+          return !getInvoicePrintJobGate(inv, db.printJobs || []).eligibleForDebtors;
+        });
+        if (mentionedHeld) {
+          const gate = getInvoicePrintJobGate(mentionedHeld, db.printJobs || []);
+          res.status(400).json({
+            error: `Cannot send debt recovery SMS for ${mentionedHeld.invoiceNumber}: ${gate.reason || 'the linked print job has not been delivered yet.'}`,
+          });
+          return;
+        }
+      }
+
       if (kind === 'debtor_reminder' && rawInvoiceIds.length === 0) {
         const normTargetPhone = normalizeSmsPhoneKey(phone);
         if (normTargetPhone) {
@@ -7640,13 +7671,16 @@ async function startServer() {
               normalizeSmsPhoneKey(String(c.phone || '')) === normTargetPhone
           );
           const matchingCustomerIds = new Set(matchingCustomers.map((c) => c.id));
-          const hasActiveUnpaid = (db.invoices || []).some(
+          const activeUnpaidInvoices = (db.invoices || []).filter(
             (inv) =>
               inv.businessId === bizId &&
               matchingCustomerIds.has(inv.customerId) &&
               inv.status !== 'draft' &&
               inv.status !== 'written_off' &&
               Number(inv.total || 0) - Number(inv.paidAmount || 0) > 0.01
+          );
+          const hasEligibleUnpaid = activeUnpaidInvoices.some(
+            (inv) => getInvoicePrintJobGate(inv, db.printJobs || []).eligibleForDebtors
           );
           const hasWrittenOff = (db.invoices || []).some(
             (inv) =>
@@ -7655,7 +7689,13 @@ async function startServer() {
               (matchingCustomerIds.has(inv.customerId) ||
                 normalizeSmsPhoneKey(String(inv.writtenOffCustomerPhone || '')) === normTargetPhone)
           );
-          if (hasWrittenOff && !hasActiveUnpaid) {
+          if (activeUnpaidInvoices.length > 0 && !hasEligibleUnpaid) {
+            res.status(400).json({
+              error: 'Cannot send debt recovery SMS: the customer’s unpaid invoice(s) have print jobs that are not yet completed and delivered.',
+            });
+            return;
+          }
+          if (hasWrittenOff && !hasEligibleUnpaid) {
             res.status(400).json({
               error: 'Cannot send SMS reminder for written-off invoices.',
             });
@@ -7816,6 +7856,7 @@ async function startServer() {
         businesses: db.businesses || [],
         customers: db.customers || [],
         invoices: db.invoices || [],
+        printJobs: db.printJobs || [],
       });
       for (const d of debtors) {
         if (selectedKeySet && !selectedKeySet.has(d.key)) continue;
@@ -8311,6 +8352,7 @@ async function startServer() {
         businesses: db.businesses || [],
         customers: db.customers || [],
         invoices: db.invoices || [],
+        printJobs: db.printJobs || [],
       });
       for (const d of debtors) {
         if (selectedKeySet && !selectedKeySet.has(d.key)) continue;
@@ -14055,6 +14097,10 @@ async function startServer() {
     }
     const emp = db.employees.find((e) => e.id === req.body.assignedEmployeeId);
     const bizForJob = db.businesses.find((item) => item.id === req.body.businessId);
+    const requestedInvId = typeof req.body.invoiceId === 'string' ? req.body.invoiceId.trim() : '';
+    const linkedInvoice = requestedInvId
+      ? db.invoices.find((i) => i.id === requestedInvId && i.businessId === req.body.businessId)
+      : undefined;
     const baseAmount = Math.max(
       0,
       Math.round(Number(req.body.baseAmount ?? req.body.quotedAmount ?? 0) * 100) / 100
@@ -14099,6 +14145,8 @@ async function startServer() {
       dueDate: req.body.dueDate || new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
       assignedEmployeeId: emp?.id || null,
       assignedEmployeeName: emp?.fullName || String(req.body.assignedEmployeeName || 'Unassigned'),
+      invoiceId: linkedInvoice?.id || null,
+      invoiceNumber: linkedInvoice?.invoiceNumber || (String(req.body.invoiceNumber || '').trim() || null),
       createdByName: req.authUser!.fullName,
       stageUpdatedAt: new Date().toISOString(),
       status: 'new' as const,
@@ -14146,6 +14194,19 @@ async function startServer() {
       if (emp) {
         job.assignedEmployeeId = emp.id;
         job.assignedEmployeeName = emp.fullName;
+      }
+    }
+    if (b.invoiceId !== undefined) {
+      const nextInvId = String(b.invoiceId || '').trim();
+      if (!nextInvId) {
+        job.invoiceId = null;
+        job.invoiceNumber = null;
+      } else {
+        const linkedInv = db.invoices.find((i) => i.id === nextInvId && i.businessId === job.businessId);
+        if (linkedInv) {
+          job.invoiceId = linkedInv.id;
+          job.invoiceNumber = linkedInv.invoiceNumber;
+        }
       }
     }
     // STRICT SMS RULE: Customer ONLY receives SMS when job transitions to 'ready' for pick up.
@@ -27215,13 +27276,17 @@ async function dispatchDailyDebtorSmsForBusiness(
   const baseUrl = getPaymentBaseUrl(biz, options?.req);
   const scope = biz.smsSettings?.debtorSmsScope === 'overdue_only' ? 'overdue_only' : 'all_unpaid';
 
-  const unpaidInvoices = (db.invoices || []).filter(
+  const allUnpaidInvoices = (db.invoices || []).filter(
     (inv) =>
       inv.businessId === biz.id &&
       inv.status !== 'draft' &&
       inv.status !== 'written_off' &&
       Number(inv.total || 0) - Number(inv.paidAmount || 0) > 0.01
   );
+  const unpaidInvoices = allUnpaidInvoices.filter(
+    (inv) => getInvoicePrintJobGate(inv, db.printJobs || []).eligibleForDebtors
+  );
+  const skippedUndeliveredJobCount = allUnpaidInvoices.length - unpaidInvoices.length;
 
   let sent = 0;
   let failed = 0;
@@ -27316,12 +27381,14 @@ async function dispatchDailyDebtorSmsForBusiness(
   }
 
   const allFailedThisRun = failed > 0 && sent === 0;
+  const heldSuffix =
+    skippedUndeliveredJobCount > 0
+      ? ` · ${skippedUndeliveredJobCount} held (job not delivered)`
+      : '';
   const summary =
     totalEligibleDebtors === 0
-      ? scope === 'overdue_only'
-        ? 'No overdue debtors today'
-        : 'No unpaid debtors today'
-      : `Sent ${sent}/${totalEligibleDebtors} debtor(s) · Skipped ${skippedAlreadySent} already sent${skippedNoPhone > 0 ? ` · ${skippedNoPhone} no phone` : ''}${failed > 0 ? ` · ${failed} failed` : ''}`;
+      ? `${scope === 'overdue_only' ? 'No overdue debtors today' : 'No unpaid debtors today'}${heldSuffix}`
+      : `Sent ${sent}/${totalEligibleDebtors} debtor(s) · Skipped ${skippedAlreadySent} already sent${skippedNoPhone > 0 ? ` · ${skippedNoPhone} no phone` : ''}${failed > 0 ? ` · ${failed} failed` : ''}${heldSuffix}`;
 
   if (biz.smsSettings) {
     biz.smsSettings.lastDailyDebtorSmsAt = now.toISOString();

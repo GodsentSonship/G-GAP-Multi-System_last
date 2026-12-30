@@ -140,6 +140,11 @@ import {
   getInvoiceWrittenOffOriginalAmount,
 } from '../lib/writtenOffDebt';
 import {
+  PRINT_JOB_STATUS_LABELS,
+  getDebtorCollectibleBalance,
+  getInvoicePrintJobGate,
+} from '../lib/invoiceJobGate';
+import {
   RecoverWrittenOffDebtModal,
   WriteOffDebtModal,
   WrittenOffDebtInlineWarning,
@@ -5921,7 +5926,9 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     pickAccountIdForMethod(moneyAccounts, 'mobile_money')
   );
   const [depositReference, setDepositReference] = useState('');
-  const [createPrintJobToo, setCreatePrintJobToo] = useState(false);
+  const [createPrintJobToo, setCreatePrintJobToo] = useState(
+    () => activeBusiness?.industry === 'printing_press'
+  );
 
   const activeCustomTaxRules = useMemo(
     () =>
@@ -6787,6 +6794,8 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
             baseAmount: Math.max(0, Number(created.subtotal || 0) - Number(created.discountTotal || 0)),
             quotedAmount: Math.max(0, Number(created.subtotal || 0) - Number(created.discountTotal || 0)),
             dueDate: deliveryDate || endDate,
+            invoiceId: created.id,
+            invoiceNumber: created.invoiceNumber,
             notes: `Linked to ${created.invoiceNumber}${jobReference ? ` · Ref: ${jobReference}` : ''}`,
           });
         }
@@ -8679,16 +8688,18 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   const payOrigin =
     activeBusiness?.paymentSettings?.paymentLinkBaseUrl?.replace(/\/+$/, '') || window.location.origin;
   const payLink = `${payOrigin}/pay/${inv.id}`;
+  const allPrintJobs = workspace?.printJobs || [];
+  const jobGate = getInvoicePrintJobGate(inv, allPrintJobs);
   const otherUnpaidInvoices = (workspace?.invoices || []).filter(
     (other) =>
       other.id !== inv.id &&
       other.businessId === inv.businessId &&
       other.customerId === inv.customerId &&
-      getInvoiceCollectibleBalance(other) > 0.01
+      getDebtorCollectibleBalance(other, allPrintJobs) > 0.01
   );
   const previousDebtTotal =
     Math.round(
-      otherUnpaidInvoices.reduce((s, o) => s + getInvoiceCollectibleBalance(o), 0) * 100
+      otherUnpaidInvoices.reduce((s, o) => s + getDebtorCollectibleBalance(o, allPrintJobs), 0) * 100
     ) / 100;
   const combinedDebtTotal = Math.round((previousDebtTotal + balance) * 100) / 100;
   const prevInvNums = otherUnpaidInvoices.map((o) => o.invoiceNumber);
@@ -9051,6 +9062,78 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               <span className="text-muted-foreground">Artwork status: </span>
               <span className="font-medium">{inv.artworkStatus || 'Not specified'}</span>
             </div>
+          </div>
+        )}
+
+        {(jobGate.linkedJobs.length > 0 ||
+          (activeBusiness?.industry === 'printing_press' && !inv.isOpeningBalance && inv.status !== 'draft')) && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs ${
+              jobGate.linkedJobs.length === 0
+                ? 'border-border bg-muted/30'
+                : jobGate.eligibleForDebtors
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                : 'border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+            }`}
+          >
+            {jobGate.linkedJobs.length === 0 ? (
+              <>
+                <span className="text-muted-foreground">
+                  No Print Job card is linked to this invoice yet. Link one if this order still needs production &amp; delivery so it stays out of Debtors until delivered.
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const createdJob = await api.createPrintJob({
+                        businessId: inv.businessId,
+                        title: inv.subject || inv.lines[0]?.description || `Order ${inv.invoiceNumber}`,
+                        customerId: inv.customerId === 'walk-in' ? null : inv.customerId,
+                        customerName: inv.customerName,
+                        quantity: inv.lines[0]?.quantity || 1,
+                        isDesignerRate: inv.pricingTier === 'designer',
+                        baseAmount: Math.max(0, Number(inv.subtotal || 0) - Number(inv.discountTotal || 0)),
+                        quotedAmount: Math.max(0, Number(inv.subtotal || 0) - Number(inv.discountTotal || 0)),
+                        dueDate: inv.deliveryDate || inv.dueDate,
+                        invoiceId: inv.id,
+                        invoiceNumber: inv.invoiceNumber,
+                        notes: `Linked to ${inv.invoiceNumber}${inv.jobReference ? ` · Ref: ${inv.jobReference}` : ''}`,
+                      });
+                      await refreshWorkspace();
+                      toast(`Created & linked print job ${createdJob.jobNumber}. Held from Debtors until Delivered.`);
+                    } catch (err) {
+                      toast((err as Error).message, 'error');
+                    }
+                  }}
+                  className="rounded-md bg-primary px-3 py-1.5 font-semibold text-primary-foreground cursor-pointer shrink-0"
+                >
+                  Create &amp; Link Print Job
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="space-y-0.5">
+                  <div className="font-semibold">
+                    Linked Print Job{jobGate.linkedJobs.length > 1 ? 's' : ''}:{' '}
+                    {jobGate.linkedJobs
+                      .map((j) => `${j.jobNumber} (${PRINT_JOB_STATUS_LABELS[j.status] || j.status})`)
+                      .join(', ')}
+                  </div>
+                  <div className="opacity-90">
+                    {jobGate.eligibleForDebtors
+                      ? 'Completed and delivered — eligible for Debtors and debt recovery.'
+                      : `${jobGate.reason} Held from Debtors and debt recovery SMS until delivered.`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/industry/print-jobs')}
+                  className="rounded-md border border-current/25 bg-card/80 px-3 py-1.5 font-semibold hover:bg-card cursor-pointer shrink-0 text-foreground"
+                >
+                  Open Print Jobs →
+                </button>
+              </>
+            )}
           </div>
         )}
 
@@ -9749,7 +9832,7 @@ export function DebtorsPage() {
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
   const [bucket, setBucket] = useState<'all' | 'current' | '31_60' | '61_90' | '90_plus'>('all');
-  const [viewTab, setViewTab] = useState<'active' | 'written_off'>('active');
+  const [viewTab, setViewTab] = useState<'active' | 'pending_jobs' | 'written_off'>('active');
   const [writeOffTarget, setWriteOffTarget] = useState<{
     customerName: string;
     invoices: Invoice[];
@@ -9832,9 +9915,19 @@ export function DebtorsPage() {
   const [bulkSourceSystem, setBulkSourceSystem] = useState('Old System');
 
   const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
+  const bizPrintJobs = useMemo(
+    () => (workspace?.printJobs || []).filter((j) => j.businessId === bizId),
+    [workspace?.printJobs, bizId]
+  );
+
   const allUnpaid = useMemo(() => {
     return (workspace?.invoices || [])
-      .filter((i) => i.businessId === bizId && getInvoiceCollectibleBalance(i) > 0.01)
+      .filter(
+        (i) =>
+          i.businessId === bizId &&
+          getInvoiceCollectibleBalance(i) > 0.01 &&
+          getInvoicePrintJobGate(i, bizPrintJobs).eligibleForDebtors
+      )
       .map((inv) => {
         const dueAmt = getInvoiceCollectibleBalance(inv);
         const dueMs = new Date(`${inv.dueDate}T00:00:00`).getTime();
@@ -9843,7 +9936,32 @@ export function DebtorsPage() {
           daysPastDue > 90 ? '90_plus' : daysPastDue > 60 ? '61_90' : daysPastDue > 30 ? '31_60' : 'current';
         return { inv, dueAmt, daysPastDue, ageBucket };
       });
-  }, [workspace?.invoices, bizId, todayMs]);
+  }, [workspace?.invoices, bizId, bizPrintJobs, todayMs]);
+
+  const heldUnpaid = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (workspace?.invoices || [])
+      .filter((i) => {
+        if (i.businessId !== bizId) return false;
+        if (getInvoiceCollectibleBalance(i) <= 0.01) return false;
+        return !getInvoicePrintJobGate(i, bizPrintJobs).eligibleForDebtors;
+      })
+      .map((inv) => ({
+        inv,
+        balance: getInvoiceCollectibleBalance(inv),
+        gate: getInvoicePrintJobGate(inv, bizPrintJobs),
+      }))
+      .filter(({ inv, gate }) => {
+        if (!q) return true;
+        const jobNums = gate.linkedJobs.map((j) => j.jobNumber).join(' ');
+        return `${inv.invoiceNumber} ${inv.customerName} ${jobNums}`.toLowerCase().includes(q);
+      });
+  }, [workspace?.invoices, bizId, bizPrintJobs, search]);
+
+  const heldTotalAmount = useMemo(
+    () => Math.round(heldUnpaid.reduce((s, x) => s + x.balance, 0) * 100) / 100,
+    [heldUnpaid]
+  );
 
   const writtenOffInvoices = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -10534,6 +10652,19 @@ export function DebtorsPage() {
             >
               Active Debtors ({groupedDebtors.length})
             </button>
+            {heldUnpaid.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setViewTab('pending_jobs')}
+                className={`rounded-md px-3 py-1 text-xs font-medium cursor-pointer ${
+                  viewTab === 'pending_jobs'
+                    ? 'bg-amber-600 text-white'
+                    : 'text-amber-800 dark:text-amber-300 hover:bg-amber-500/10'
+                }`}
+              >
+                Pending Delivery ({heldUnpaid.length})
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setViewTab('written_off')}
@@ -10584,7 +10715,110 @@ export function DebtorsPage() {
         </div>
       </div>
 
-      {viewTab === 'written_off' ? (
+      {viewTab === 'active' && heldUnpaid.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+          <span>
+            <strong>{heldUnpaid.length} unpaid invoice{heldUnpaid.length === 1 ? '' : 's'} ({formatMoney(heldTotalAmount, currency)}) excluded from Debtors &amp; SMS recovery:</strong>{' '}
+            their linked print job{heldUnpaid.length === 1 ? ' is' : 's are'} not yet completely done and delivered.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setViewTab('pending_jobs')}
+              className="rounded-md border border-amber-600/30 bg-card/80 px-2.5 py-1 font-semibold text-foreground hover:bg-card cursor-pointer"
+            >
+              View Held List
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/industry/print-jobs')}
+              className="rounded-md bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-700 cursor-pointer"
+            >
+              Open Print Jobs →
+            </button>
+          </div>
+        </div>
+      )}
+
+      {viewTab === 'pending_jobs' ? (
+        heldUnpaid.length === 0 ? (
+          <EmptyState
+            icon={CheckCircle2}
+            title="No invoices held for pending print jobs"
+            description="All linked print jobs have been completed and delivered."
+          />
+        ) : (
+          <div className="rounded-xl border border-amber-500/35 bg-card overflow-x-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-500/10 px-4 py-3 text-xs">
+              <span className="text-amber-900 dark:text-amber-200">
+                These invoices are <strong>not included in Debtors totals or debt recovery SMS</strong> until every linked print job is marked <strong>Delivered</strong>.
+              </span>
+              <button
+                type="button"
+                onClick={() => navigate('/industry/print-jobs')}
+                className="rounded-md bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700 cursor-pointer"
+              >
+                Open Print Jobs →
+              </button>
+            </div>
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border bg-muted/40 text-left text-xs uppercase tracking-wider text-muted-foreground">
+                  <th className="px-4 py-3">Invoice</th>
+                  <th className="px-4 py-3">Customer</th>
+                  <th className="px-4 py-3">Linked Print Job(s)</th>
+                  <th className="px-4 py-3">Due Date</th>
+                  <th className="px-4 py-3 text-right">Balance Held</th>
+                  <th className="px-4 py-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {heldUnpaid.map(({ inv, balance, gate }) => (
+                  <tr key={inv.id} className="hover:bg-muted/20">
+                    <td className="px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/sales/invoices/${inv.id}`)}
+                        className="font-mono text-xs font-semibold text-primary hover:underline cursor-pointer"
+                      >
+                        {inv.invoiceNumber}
+                      </button>
+                    </td>
+                    <td className="px-4 py-3 font-medium">{inv.customerName}</td>
+                    <td className="px-4 py-3 text-xs">
+                      <div className="flex flex-wrap gap-1.5">
+                        {gate.linkedJobs.map((j) => (
+                          <span
+                            key={j.id}
+                            className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800 dark:text-amber-300"
+                          >
+                            {j.jobNumber} · {PRINT_JOB_STATUS_LABELS[j.status] || j.status}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
+                      {formatDate(inv.dueDate)}
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                      {formatMoney(balance, currency)}
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => navigate('/industry/print-jobs')}
+                        className="rounded-md border border-border px-2.5 py-1 text-xs font-semibold hover:bg-secondary cursor-pointer"
+                      >
+                        Open Print Job →
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+      ) : viewTab === 'written_off' ? (
         writtenOffInvoices.length === 0 ? (
           <EmptyState
             icon={CheckCircle2}
@@ -12050,6 +12284,7 @@ export function CustomerMessagesPage() {
       businesses: workspace?.businesses || [],
       customers: workspace?.customers || [],
       invoices: workspace?.invoices || [],
+      printJobs: workspace?.printJobs || [],
     });
     let totalDebtOwed = 0;
     for (const d of debtors) {

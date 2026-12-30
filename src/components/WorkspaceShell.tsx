@@ -71,7 +71,12 @@ import { useApp } from '../context/AppContext';
 import { INDUSTRY_LABELS, formatDateTime } from '../lib/format';
 import { readOutbox } from '../lib/outbox';
 import { canAccessPath, resolveRolePermissionsForBusiness } from '../lib/permissions';
+import {
+  collectPendingPrintJobReminders,
+  getDebtorCollectibleBalance,
+} from '../lib/invoiceJobGate';
 import { AnnouncementTickerBar } from './AnnouncementTickerBar';
+import { PendingPrintJobsReminderModal } from './PendingPrintJobsReminderModal';
 
 interface NavItem {
   to: string;
@@ -516,9 +521,23 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     path === to || (to !== '/businesses' && path.startsWith(`${to}/`));
 
   const pendingInquiries = (workspace?.inquiries || []).filter((i) => i.status === 'new').length;
+  const allPrintJobs = workspace?.printJobs || [];
   const unpaidInvoices = (workspace?.invoices || []).filter(
-    (i) => i.status !== 'draft' && i.status !== 'written_off' && i.paidAmount < i.total
+    (i) => getDebtorCollectibleBalance(i, allPrintJobs) > 0.01
   ).length;
+  const pendingPrintJobReminders = useMemo(
+    () =>
+      collectPendingPrintJobReminders({
+        allowedBizIds: new Set((workspace?.businesses || []).map((b) => b.id)),
+        invoices: workspace?.invoices || [],
+        printJobs: workspace?.printJobs || [],
+      }),
+    [workspace?.businesses, workspace?.invoices, workspace?.printJobs]
+  );
+  const heldInvoiceReminderCount = useMemo(
+    () => pendingPrintJobReminders.filter((r) => r.isHeldFromDebtors).length,
+    [pendingPrintJobReminders]
+  );
   const acceptedQuotations = useMemo(
     () => (workspace?.quotations || []).filter((q) => q.status === 'accepted'),
     [workspace?.quotations]
@@ -1723,10 +1742,35 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 </button>
               </div>
             )}
+            {pendingPrintJobReminders.length > 0 && path !== '/industry/print-jobs' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                <span>
+                  <strong>Pending Print Jobs Reminder:</strong> {pendingPrintJobReminders.length} job
+                  {pendingPrintJobReminders.length === 1 ? '' : 's'} not yet completed and delivered
+                  {heldInvoiceReminderCount > 0
+                    ? ` (${heldInvoiceReminderCount} linked to unpaid invoices held from Debtors & debt recovery SMS)`
+                    : ''}
+                  .
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetBiz = pendingPrintJobReminders[0]?.job.businessId;
+                    if (targetBiz) setActiveBusinessId(targetBiz);
+                    navigate('/industry/print-jobs');
+                  }}
+                  className="rounded-md bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700 cursor-pointer"
+                >
+                  Open Print Jobs →
+                </button>
+              </div>
+            )}
             <div key={refreshTick}>{children}</div>
           </div>
         </main>
       </div>
+
+      <PendingPrintJobsReminderModal />
 
       {/* Global Search Modal */}
       {searchOpen && (
