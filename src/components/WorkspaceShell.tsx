@@ -70,7 +70,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { INDUSTRY_LABELS, formatDateTime } from '../lib/format';
 import { readOutbox } from '../lib/outbox';
-import { canAccessPath } from '../lib/permissions';
+import { canAccessPath, resolveRolePermissionsForBusiness } from '../lib/permissions';
 import { AnnouncementTickerBar } from './AnnouncementTickerBar';
 
 interface NavItem {
@@ -633,9 +633,14 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   const unreadSidebarMsgCount = sidebarMessages.filter((m) => m.unread).length;
 
+  const effectiveRolePermissions = resolveRolePermissionsForBusiness(
+    workspace?.rolePermissions,
+    workspace?.businessRolePermissions,
+    activeBusiness?.id
+  );
   const canSeeNav = (item: NavItem) => {
     if (item.adminOnly && !isAdmin) return false;
-    return canAccessPath(user?.role, workspace?.rolePermissions, item.to);
+    return canAccessPath(user?.role, effectiveRolePermissions, item.to);
   };
 
   const trimmedQuery = searchQuery.trim().toLowerCase();

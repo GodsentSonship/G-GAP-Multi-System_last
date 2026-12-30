@@ -41,7 +41,7 @@ import {
   daysUntilDate,
 } from '../lib/assets';
 import { exportCsv, formatDate, formatMoney } from '../lib/format';
-import { hasRolePermission } from '../lib/permissions';
+import { hasRolePermission, resolveRolePermissionsForBusiness } from '../lib/permissions';
 import { downloadFinancialReportPdf, type ReportPdfRow } from '../lib/receiptPdf';
 import type {
   AssetCondition,
@@ -124,7 +124,12 @@ export function AssetRegisterPage() {
   const { workspace, activeBusiness, user, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
-  const canDelete = hasRolePermission(user?.role, workspace?.rolePermissions, 'deleteRecords');
+  const effectiveRolePermissions = resolveRolePermissionsForBusiness(
+    workspace?.rolePermissions,
+    workspace?.businessRolePermissions,
+    bizId
+  );
+  const canDelete = hasRolePermission(user?.role, effectiveRolePermissions, 'deleteRecords');
 
   const assets = useMemo(
     () => (workspace?.assets || []).filter((a) => a.businessId === bizId),

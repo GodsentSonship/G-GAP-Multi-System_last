@@ -191,6 +191,7 @@ export interface WorkspaceData {
   emailProviderConfigured?: boolean;
   emailProviderName?: string;
   rolePermissions?: RolePermissionConfig;
+  businessRolePermissions?: Record<string, RolePermissionConfig>;
   announcements?: WorkspaceAnnouncementsConfig;
   users: SafeUser[];
   boardMembers: BoardMember[];
@@ -2198,14 +2199,19 @@ export const api = {
   getAccessControl: () =>
     request<{
       rolePermissions: RolePermissionConfig;
+      businessRolePermissions: Record<string, RolePermissionConfig>;
       users: SafeUser[];
       pendingSupplierReceipts: SupplierPayment[];
       archivedJournalCount: number;
     }>('/api/workspace/access-control'),
-  saveAccessControl: (rolePermissions: RolePermissionConfig) =>
-    request<{ rolePermissions: RolePermissionConfig }>('/api/workspace/access-control', {
+  saveAccessControl: (rolePermissions: RolePermissionConfig, businessId?: string) =>
+    request<{
+      businessId?: string;
+      rolePermissions: RolePermissionConfig;
+      businessRolePermissions?: Record<string, RolePermissionConfig>;
+    }>('/api/workspace/access-control', {
       method: 'PUT',
-      body: JSON.stringify({ rolePermissions }),
+      body: JSON.stringify(businessId ? { rolePermissions, businessId } : { rolePermissions }),
     }),
   runAccountAudit: (businessId: string) =>
     request<AccountAuditReport>('/api/workspace/audit/run', {

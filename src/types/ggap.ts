@@ -1973,6 +1973,9 @@ export interface RolePermissionConfig {
   };
 }
 
+/** Separate role/item permission matrices keyed by businessId. */
+export type BusinessRolePermissionMap = Record<string, RolePermissionConfig>;
+
 export interface AccountAuditFinding {
   id: string;
   severity: 'critical' | 'warning' | 'info' | 'pass';

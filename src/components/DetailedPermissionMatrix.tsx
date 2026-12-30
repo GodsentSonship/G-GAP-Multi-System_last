@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -11,10 +11,10 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Table2,
+  UserCheck,
 } from 'lucide-react';
 import {
   ACTION_PERMISSIONS,
-  ALL_PERMISSION_ITEM_KEYS,
   FALLBACK_ROLE_PERMISSIONS,
   PERMISSION_SECTIONS,
   getSectionPermissionState,
@@ -43,8 +43,11 @@ interface DetailedPermissionMatrixProps {
   onChange: React.Dispatch<React.SetStateAction<RolePermissionConfig>>;
   onSave: () => void | Promise<void>;
   saving: boolean;
+  sections?: PermissionSectionDef[];
   title?: string;
   subtitle?: string;
+  saveLabel?: string;
+  extraToolbar?: React.ReactNode;
 }
 
 export function DetailedPermissionMatrix({
@@ -52,41 +55,67 @@ export function DetailedPermissionMatrix({
   onChange,
   onSave,
   saving,
+  sections = PERMISSION_SECTIONS,
   title = 'Detailed Role & Item Permissions',
   subtitle = 'Grant or restrict individual pages under each section — for example, allow a role only Invoices under Sales or only Daily Closing under Finance.',
+  saveLabel = 'Save Permissions',
+  extraToolbar,
 }: DetailedPermissionMatrixProps) {
   const [viewMode, setViewMode] = useState<'detailed' | 'overview'>('detailed');
   const [selectedRole, setSelectedRole] = useState<UserRoleCode>('cashier');
   const [search, setSearch] = useState('');
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(PERMISSION_SECTIONS.map((s) => [s.id, true]))
+    Object.fromEntries(sections.map((s) => [s.id, true]))
   );
 
+  // Keep newly appearing industry sections expanded when switching business units
+  useEffect(() => {
+    setExpandedSections((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const s of sections) {
+        next[s.id] = Object.prototype.hasOwnProperty.call(prev, s.id) ? prev[s.id] : true;
+      }
+      return next;
+    });
+  }, [sections]);
+
   const isCeoRole = selectedRole === 'ceo';
-  const totalItems = ALL_PERMISSION_ITEM_KEYS.length;
+
+  const { totalConfigurableItems, totalAllItems } = useMemo(() => {
+    let all = 0;
+    let editable = 0;
+    for (const sec of sections) {
+      all += sec.items.length;
+      editable += sec.items.filter((it) => !it.lockMode).length;
+    }
+    return { totalConfigurableItems: editable, totalAllItems: all };
+  }, [sections]);
 
   const filteredSections = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return PERMISSION_SECTIONS;
-    return PERMISSION_SECTIONS.map((sec) => {
-      const sectionMatches =
-        sec.label.toLowerCase().includes(q) || sec.description.toLowerCase().includes(q);
-      if (sectionMatches) return sec;
-      const items = sec.items.filter(
-        (it) =>
-          it.label.toLowerCase().includes(q) ||
-          it.description.toLowerCase().includes(q) ||
-          it.key.toLowerCase().includes(q)
-      );
-      return items.length > 0 ? { ...sec, items } : null;
-    }).filter((s): s is PermissionSectionDef => Boolean(s));
-  }, [search]);
+    if (!q) return sections;
+    return sections
+      .map((sec) => {
+        const sectionMatches =
+          sec.label.toLowerCase().includes(q) || sec.description.toLowerCase().includes(q);
+        if (sectionMatches) return sec;
+        const items = sec.items.filter(
+          (it) =>
+            it.label.toLowerCase().includes(q) ||
+            it.description.toLowerCase().includes(q) ||
+            it.key.toLowerCase().includes(q)
+        );
+        return items.length > 0 ? { ...sec, items } : null;
+      })
+      .filter((s): s is PermissionSectionDef => Boolean(s));
+  }, [search, sections]);
 
   function countEnabledItemsForRole(role: UserRoleCode): number {
-    if (role === 'ceo') return totalItems;
+    if (role === 'ceo') return totalConfigurableItems;
     let count = 0;
-    for (const sec of PERMISSION_SECTIONS) {
+    for (const sec of sections) {
       for (const it of sec.items) {
+        if (it.lockMode) continue;
         if (hasItemPermission(role, matrix, it.key, it.parentKey)) count += 1;
       }
     }
@@ -95,62 +124,68 @@ export function DetailedPermissionMatrix({
 
   function hasCustomItemsForRole(role: UserRoleCode): boolean {
     if (role === 'ceo') return false;
-    return PERMISSION_SECTIONS.some(
+    return sections.some(
       (sec) => getSectionPermissionState(role, matrix, sec).state === 'some'
     );
   }
 
   function setRoleSection(role: UserRoleCode, section: PermissionSectionDef, enabled: boolean) {
     if (role === 'ceo') return;
+    const editableItems = section.items.filter((it) => !it.lockMode);
+    if (editableItems.length === 0) return;
+
     onChange((prev) => {
       const cur = prev[role] || {};
       const nextItems: Record<string, boolean> = { ...(cur.items || {}) };
-      for (const it of section.items) {
+      for (const it of editableItems) {
         nextItems[it.key] = enabled;
       }
-      // Recompute parent boolean for sections that share a single primary parentKey
       const nextRole: NonNullable<RolePermissionConfig[string]> = {
         ...cur,
         items: nextItems,
       };
-      // Only flip section.parentKey directly if all items across all sections with this parentKey agree
-      const allSameParent = PERMISSION_SECTIONS.flatMap((s) => s.items).filter(
-        (it) => it.parentKey === section.parentKey
-      );
-      const allEnabled = allSameParent.every((it) =>
-        typeof nextItems[it.key] === 'boolean'
-          ? nextItems[it.key]
-          : hasRolePermission(role, prev, it.parentKey)
-      );
-      nextRole[section.parentKey] = allEnabled;
+      const allSameParent = sections
+        .flatMap((s) => s.items)
+        .filter((it) => !it.lockMode && it.parentKey === section.parentKey);
+      if (allSameParent.length > 0) {
+        const allEnabled = allSameParent.every((it) =>
+          typeof nextItems[it.key] === 'boolean'
+            ? nextItems[it.key]
+            : hasRolePermission(role, prev, it.parentKey)
+        );
+        nextRole[section.parentKey] = allEnabled;
+      }
       return { ...prev, [role]: nextRole };
     });
   }
 
   function toggleSingleItem(role: UserRoleCode, section: PermissionSectionDef, itemKey: string) {
     if (role === 'ceo') return;
+    const itemDef = section.items.find((it) => it.key === itemKey);
+    if (!itemDef || itemDef.lockMode) return;
+
     onChange((prev) => {
       const cur = prev[role] || {};
       const nextItems: Record<string, boolean> = { ...(cur.items || {}) };
 
-      // Materialize sibling items in this section if not yet recorded, so flipping the parent flag never affects them
+      // Materialize editable sibling items in this section so flipping the parent flag never affects them
       for (const it of section.items) {
+        if (it.lockMode) continue;
         if (typeof nextItems[it.key] !== 'boolean') {
           nextItems[it.key] = hasItemPermission(role, prev, it.key, it.parentKey);
         }
       }
       nextItems[itemKey] = !nextItems[itemKey];
 
-      const itemDef = section.items.find((it) => it.key === itemKey);
       const nextRole: NonNullable<RolePermissionConfig[string]> = {
         ...cur,
         items: nextItems,
       };
 
-      if (itemDef) {
-        const siblings = PERMISSION_SECTIONS.flatMap((s) => s.items).filter(
-          (it) => it.parentKey === itemDef.parentKey
-        );
+      const siblings = sections
+        .flatMap((s) => s.items)
+        .filter((it) => !it.lockMode && it.parentKey === itemDef.parentKey);
+      if (siblings.length > 0) {
         const allEnabled = siblings.every((it) =>
           typeof nextItems[it.key] === 'boolean'
             ? nextItems[it.key]
@@ -201,7 +236,7 @@ export function DetailedPermissionMatrix({
   }
 
   function setAllExpanded(open: boolean) {
-    setExpandedSections(Object.fromEntries(PERMISSION_SECTIONS.map((s) => [s.id, open])));
+    setExpandedSections(Object.fromEntries(sections.map((s) => [s.id, open])));
   }
 
   function jumpToRoleSection(role: UserRoleCode, sectionId: string) {
@@ -249,6 +284,7 @@ export function DetailedPermissionMatrix({
               Compare All Roles
             </button>
           </div>
+          {extraToolbar}
           <button
             type="button"
             disabled={saving}
@@ -256,7 +292,7 @@ export function DetailedPermissionMatrix({
             className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
           >
             <Save className="size-3.5" />
-            {saving ? 'Saving...' : 'Save Permissions'}
+            {saving ? 'Saving...' : saveLabel}
           </button>
         </div>
       </div>
@@ -266,14 +302,16 @@ export function DetailedPermissionMatrix({
           <table className="w-full min-w-[900px] text-xs">
             <thead>
               <tr className="border-b border-border bg-muted/40 text-left uppercase tracking-wider text-muted-foreground">
-                <th className="px-3 py-3 sticky left-0 bg-muted/40 font-semibold text-foreground">
+                <th className="px-3 py-3 sticky left-0 bg-muted/40 font-semibold text-foreground z-10">
                   Role
                 </th>
-                {PERMISSION_SECTIONS.map((sec) => (
+                {sections.map((sec) => (
                   <th key={sec.id} className="px-2 py-3 text-center whitespace-nowrap font-medium">
-                    {sec.label.split(' ')[0]}
+                    <span className="block max-w-[110px] truncate mx-auto" title={sec.label}>
+                      {sec.label.split(' ')[0]}
+                    </span>
                     <div className="text-[10px] font-normal normal-case text-muted-foreground">
-                      {sec.items.length} {sec.items.length === 1 ? 'item' : 'items'}
+                      {sec.items.length} {sec.items.length === 1 ? 'page' : 'pages'}
                     </div>
                   </th>
                 ))}
@@ -287,7 +325,7 @@ export function DetailedPermissionMatrix({
             <tbody className="divide-y divide-border">
               {ACCESS_ROLE_LIST.map((r) => (
                 <tr key={r.code} className="hover:bg-muted/20">
-                  <td className="px-3 py-2.5 font-medium whitespace-nowrap sticky left-0 bg-card">
+                  <td className="px-3 py-2.5 font-medium whitespace-nowrap sticky left-0 bg-card z-10">
                     <button
                       type="button"
                       onClick={() => {
@@ -300,8 +338,8 @@ export function DetailedPermissionMatrix({
                       {r.code === 'ceo' && <Lock className="size-3 text-muted-foreground" />}
                     </button>
                   </td>
-                  {PERMISSION_SECTIONS.map((sec) => {
-                    const { state, enabledCount, totalCount } = getSectionPermissionState(
+                  {sections.map((sec) => {
+                    const { state, enabledCount, totalCount, lockedCount } = getSectionPermissionState(
                       r.code,
                       matrix,
                       sec
@@ -320,7 +358,9 @@ export function DetailedPermissionMatrix({
                           title={`Edit ${sec.label} items for ${r.label}`}
                           className={`inline-flex items-center justify-center rounded border px-2 py-0.5 text-[11px] font-semibold tabular-nums transition hover:opacity-80 cursor-pointer ${badgeClass}`}
                         >
-                          {state === 'all'
+                          {totalCount === 0
+                            ? `${lockedCount} fixed`
+                            : state === 'all'
                             ? `All (${totalCount})`
                             : state === 'some'
                             ? `${enabledCount}/${totalCount}`
@@ -350,7 +390,7 @@ export function DetailedPermissionMatrix({
             </tbody>
           </table>
           <div className="border-t border-border bg-muted/20 px-4 py-2.5 text-[11px] text-muted-foreground">
-            Click any section badge above to configure individual items inside that section for the selected role.
+            Click any section badge above to configure individual pages inside that section for the selected role. Fixed pages (CEO Only / Always On) are shown inside each section.
           </div>
         </div>
       ) : (
@@ -394,7 +434,7 @@ export function DetailedPermissionMatrix({
                         : 'bg-muted text-muted-foreground'
                     }`}
                   >
-                    {enabled}/{totalItems}
+                    {enabled}/{totalConfigurableItems}
                   </span>
                 </button>
               );
@@ -402,7 +442,7 @@ export function DetailedPermissionMatrix({
           </div>
 
           {/* Right side: sections & individual items */}
-          <div className="space-y-3">
+          <div className="space-y-3 min-w-0">
             {/* Toolbar */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3">
               <div className="flex items-center gap-2">
@@ -411,8 +451,8 @@ export function DetailedPermissionMatrix({
                   <div className="text-sm font-semibold text-foreground">{selectedRoleLabel}</div>
                   <div className="text-[11px] text-muted-foreground">
                     {isCeoRole
-                      ? 'CEO / Administrator always has full access to every section and item.'
-                      : `${countEnabledItemsForRole(selectedRole)} of ${totalItems} pages enabled`}
+                      ? `CEO / Administrator always has full access to all ${totalAllItems} pages in this business unit.`
+                      : `${countEnabledItemsForRole(selectedRole)} of ${totalConfigurableItems} configurable pages enabled (${totalAllItems} total including fixed rules)`}
                   </div>
                 </div>
               </div>
@@ -423,7 +463,7 @@ export function DetailedPermissionMatrix({
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Filter items..."
+                    placeholder="Filter pages..."
                     className="h-8 w-44 rounded-md border border-input bg-background pl-8 pr-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/40"
                   />
                 </div>
@@ -448,7 +488,7 @@ export function DetailedPermissionMatrix({
                     className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
                   >
                     <RotateCcw className="size-3" />
-                    Reset defaults
+                    Reset role
                   </button>
                 )}
               </div>
@@ -461,12 +501,13 @@ export function DetailedPermissionMatrix({
               </div>
             ) : (
               filteredSections.map((section) => {
-                const { state, enabledCount, totalCount } = getSectionPermissionState(
+                const { state, enabledCount, totalCount, lockedCount } = getSectionPermissionState(
                   selectedRole,
                   matrix,
                   section
                 );
                 const isOpen = Boolean(search.trim()) || Boolean(expandedSections[section.id]);
+                const sectionToggleDisabled = isCeoRole || totalCount === 0;
 
                 return (
                   <div
@@ -478,7 +519,7 @@ export function DetailedPermissionMatrix({
                       <div className="flex items-center gap-2.5 min-w-0">
                         <button
                           type="button"
-                          disabled={isCeoRole}
+                          disabled={sectionToggleDisabled}
                           onClick={() =>
                             setRoleSection(selectedRole, section, state !== 'all')
                           }
@@ -489,7 +530,7 @@ export function DetailedPermissionMatrix({
                               : state === 'some'
                               ? 'border-amber-600 bg-amber-500 text-white'
                               : 'border-input bg-background'
-                          } ${isCeoRole ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                          } ${sectionToggleDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                         >
                           {state === 'all' && <Check className="size-3 stroke-[3]" />}
                           {state === 'some' && <Minus className="size-3 stroke-[3]" />}
@@ -516,18 +557,27 @@ export function DetailedPermissionMatrix({
                       </div>
 
                       <div className="flex items-center gap-2">
+                        {lockedCount > 0 && (
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {lockedCount} fixed
+                          </span>
+                        )}
                         <span
                           className={`rounded px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-                            state === 'all'
+                            totalCount === 0
+                              ? 'bg-muted text-muted-foreground'
+                              : state === 'all'
                               ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                               : state === 'some'
                               ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
                               : 'bg-muted text-muted-foreground'
                           }`}
                         >
-                          {enabledCount} / {totalCount} enabled
+                          {totalCount === 0
+                            ? `${section.items.length} fixed`
+                            : `${enabledCount} / ${totalCount} enabled`}
                         </span>
-                        {!isCeoRole && (
+                        {!isCeoRole && totalCount > 0 && (
                           <div className="hidden sm:flex items-center gap-1 text-[11px]">
                             <button
                               type="button"
@@ -553,12 +603,64 @@ export function DetailedPermissionMatrix({
                     {isOpen && (
                       <div className="grid gap-2 p-3 sm:grid-cols-2">
                         {section.items.map((item) => {
+                          const isLockedCeo = item.lockMode === 'ceo_only';
+                          const isAlwaysOpen = item.lockMode === 'always_open';
+                          const isLocked = Boolean(item.lockMode);
                           const checked = hasItemPermission(
                             selectedRole,
                             matrix,
                             item.key,
                             item.parentKey
                           );
+
+                          if (isLocked) {
+                            return (
+                              <div
+                                key={item.key}
+                                className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-xs ${
+                                  isAlwaysOpen
+                                    ? 'border-emerald-600/25 bg-emerald-500/5'
+                                    : 'border-amber-600/25 bg-amber-500/5'
+                                }`}
+                              >
+                                <div
+                                  className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded ${
+                                    isAlwaysOpen
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {isAlwaysOpen ? (
+                                    <UserCheck className="size-3" />
+                                  ) : (
+                                    <Lock className="size-3" />
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center justify-between gap-1">
+                                    <span className="font-medium text-foreground leading-tight">
+                                      {item.label}
+                                    </span>
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        isAlwaysOpen
+                                          ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                                          : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                      }`}
+                                    >
+                                      {isAlwaysOpen ? 'Always On' : 'CEO Only'}
+                                    </span>
+                                  </div>
+                                  <div className="mt-0.5 text-[11px] text-muted-foreground leading-snug">
+                                    {item.description}
+                                    {isLockedCeo && ' (Locked to Administrator / CEO)'}
+                                    {isAlwaysOpen && ' (Available to every signed-in staff member)'}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          }
+
                           return (
                             <label
                               key={item.key}

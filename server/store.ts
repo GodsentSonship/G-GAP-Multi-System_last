@@ -168,6 +168,8 @@ export interface DatabaseState {
   bulkSmsCampaigns?: BulkSmsCampaign[];
   emailNotifications?: EmailNotificationLog[];
   rolePermissions: RolePermissionConfig;
+  /** Separate role/item permission matrices keyed by businessId. */
+  businessRolePermissions?: Record<string, RolePermissionConfig>;
   announcements?: WorkspaceAnnouncementsConfig;
   /** Server-only salted SHA-256 OTP hashes for self-service password reset (never sent to clients). */
   passwordResetTokens?: Record<
@@ -1540,6 +1542,12 @@ function normalizeState(parsed: Partial<DatabaseState>): DatabaseState {
     customFormQuestions: Array.isArray(parsed.customFormQuestions) ? parsed.customFormQuestions : [],
     applicationFormConfigs: Array.isArray(parsed.applicationFormConfigs) ? parsed.applicationFormConfigs : [],
     rolePermissions: { ...getDefaultRolePermissions(), ...(parsed.rolePermissions || {}) },
+    businessRolePermissions:
+      parsed.businessRolePermissions &&
+      typeof parsed.businessRolePermissions === 'object' &&
+      !Array.isArray(parsed.businessRolePermissions)
+        ? parsed.businessRolePermissions
+        : {},
     announcements:
       parsed.announcements && typeof parsed.announcements === 'object' && Array.isArray(parsed.announcements.items)
         ? {

@@ -115,6 +115,7 @@ import {
   PERMISSION_LABELS,
   canAccessPath,
   getRequiredPermissionForPath,
+  resolveRolePermissionsForBusiness,
 } from './lib/permissions';
 import { InitializingScreen } from './components/InitializingScreen';
 import { isLaundryBusiness } from './lib/laundryConfig';
@@ -247,7 +248,12 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <OpeningWelcomePage onConfirmed={() => navigate('/hub', { replace: true })} />;
   }
 
-  const allowed = canAccessPath(user.role, workspace?.rolePermissions, path);
+  const effectiveRolePermissions = resolveRolePermissionsForBusiness(
+    workspace?.rolePermissions,
+    workspace?.businessRolePermissions,
+    activeBusiness?.id
+  );
+  const allowed = canAccessPath(user.role, effectiveRolePermissions, path);
   if (!allowed) {
     const reqKey = getRequiredPermissionForPath(path);
     const permLabel = reqKey ? PERMISSION_LABELS[reqKey] : 'this module';

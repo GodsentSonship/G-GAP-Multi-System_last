@@ -10,6 +10,11 @@ import {
   registerPrintingAccountingRoutes,
 } from './server/printingAccountingRoutes.ts';
 import {
+  CONFIGURABLE_PERMISSION_ITEM_KEYS,
+  PERMISSION_SECTIONS,
+  resolveRolePermissionsForBusiness,
+} from './src/lib/permissions.ts';
+import {
   appendAudit,
   awaitRequestSave,
   checkSupabaseHealth,
@@ -798,6 +803,23 @@ function resolveWorkspacePermission(
     return 'inventory';
   }
 
+  // Sachet Water Production & Distribution
+  if (p.startsWith('/api/workspace/water/reports')) {
+    return 'reports';
+  }
+  if (p.startsWith('/api/workspace/water/settings')) {
+    return 'settings';
+  }
+  if (p.startsWith('/api/workspace/water/materials')) {
+    return 'inventory';
+  }
+  if (p.startsWith('/api/workspace/water/distributors')) {
+    return 'sales';
+  }
+  if (p.startsWith('/api/workspace/water')) {
+    return 'operations';
+  }
+
   // Operations / Print Jobs
   if (p.startsWith('/api/workspace/print-jobs')) {
     return 'operations';
@@ -893,54 +915,29 @@ function resolveWorkspacePermission(
   return null;
 }
 
-const SECTION_ITEM_PREFIXES: Record<WorkspacePermKey, string[]> = {
-  sales: [
-    '/sales/customers',
-    '/sales/suppliers',
-    '/sales/items',
-    '/sales/sample-prices',
-    '/sales/quotations',
-    '/sales/invoices',
-    '/sales/payments',
-    '/sales/debtors',
-    '/sales/statements',
-  ],
-  inventory: ['/inventory/stock', '/inventory/purchases'],
-  operations: ['/industry/print-jobs'],
-  finance: [
-    '/momo/balances',
-    '/finance/expense-entry',
-    '/finance/liquidity',
-    '/finance/accounts',
-    '/finance/ledger',
-    '/finance/journal',
-    '/finance/taxes',
-    '/finance/closing',
-    '/finance/loans',
-    '/finance/assets',
-  ],
-  hr: [
-    '/payroll/employees',
-    '/payroll/hr',
-    '/payroll/components',
-    '/payroll/runs',
-    '/payroll/journal',
-    '/payroll/recruitment',
-    '/payroll/apprenticeship',
-    '/payroll/apprenticeship-free',
-  ],
-  reports: [
-    '/reports',
-    '/reports/service-reviews',
-    '/finance/momo-report',
-    '/finance/monthly',
-    '/finance/reports',
-  ],
-  settings: ['/businesses/settings', '/settings', '/sales/messages'],
-  audit: ['/finance/audit'],
-  suppliersPay: [],
-  deleteRecords: [],
-};
+const SECTION_ITEM_PREFIXES: Record<WorkspacePermKey, string[]> = (() => {
+  const map: Record<WorkspacePermKey, string[]> = {
+    sales: [],
+    inventory: [],
+    operations: [],
+    finance: [],
+    hr: [],
+    reports: [],
+    settings: [],
+    audit: [],
+    suppliersPay: [],
+    deleteRecords: [],
+  };
+  for (const section of PERMISSION_SECTIONS) {
+    for (const item of section.items) {
+      if (item.lockMode) continue;
+      if (!map[item.parentKey].includes(item.key)) {
+        map[item.parentKey].push(item.key);
+      }
+    }
+  }
+  return map;
+})();
 
 const VALID_ROLE_PERM_KEYS: WorkspacePermKey[] = [
   'sales',
@@ -955,7 +952,7 @@ const VALID_ROLE_PERM_KEYS: WorkspacePermKey[] = [
   'deleteRecords',
 ];
 
-const VALID_PERMISSION_ITEMS = new Set(Object.values(SECTION_ITEM_PREFIXES).flat());
+const VALID_PERMISSION_ITEMS = new Set(CONFIGURABLE_PERMISSION_ITEM_KEYS);
 
 function resolveWorkspaceItemPath(reqPath: string): string | null {
   const p = reqPath.split('?')[0];
@@ -973,6 +970,19 @@ function resolveWorkspaceItemPath(reqPath: string): string | null {
   // Inventory
   if (p.startsWith('/api/workspace/stock') || p.startsWith('/api/workspace/inventory')) return '/inventory/stock';
   if (p.startsWith('/api/workspace/purchases') || p.startsWith('/api/workspace/purchase-orders')) return '/inventory/purchases';
+  // Sachet Water Production & Distribution
+  if (p.startsWith('/api/workspace/water/reports')) return '/water/reports';
+  if (p.startsWith('/api/workspace/water/settings')) return '/water/settings';
+  if (p.startsWith('/api/workspace/water/materials')) return '/water/materials';
+  if (p.startsWith('/api/workspace/water/distributors')) return '/water/distributors';
+  if (p.startsWith('/api/workspace/water/batches')) return '/water/production';
+  if (p.startsWith('/api/workspace/water/finished-goods')) return '/water/finished-goods';
+  if (p.startsWith('/api/workspace/water/quality')) return '/water/quality';
+  if (p.startsWith('/api/workspace/water/deliveries')) return '/water/deliveries';
+  if (p.startsWith('/api/workspace/water/returns')) return '/water/returns';
+  if (p.startsWith('/api/workspace/water/maintenance')) return '/water/maintenance';
+  if (p.startsWith('/api/workspace/water/products')) return '/water/settings';
+  if (p.startsWith('/api/workspace/water/summary')) return '/water/production';
   // Operations
   if (p.startsWith('/api/workspace/print-jobs')) return '/industry/print-jobs';
   // Audit
@@ -1038,9 +1048,37 @@ function resolveWorkspaceItemPath(reqPath: string): string | null {
   return null;
 }
 
-function hasUserRolePerm(db: DatabaseState, user: UserAccount, key: WorkspacePermKey): boolean {
+function resolveRequestBusinessId(
+  db: DatabaseState,
+  user: UserAccount,
+  req: AuthedRequest
+): string | null {
+  // Staff pinned to a specific business unit must always be checked against that business's matrix
+  if (user.businessId) return user.businessId;
+  const candidate = String(req.query?.businessId || req.body?.businessId || '').trim();
+  if (candidate && db.businesses.some((b) => b.id === candidate)) {
+    return candidate;
+  }
+  return null;
+}
+
+function getEffectiveRolePermissions(db: DatabaseState, businessId?: string | null): RolePermissionConfig {
+  return resolveRolePermissionsForBusiness(
+    db.rolePermissions || getDefaultRolePermissions(),
+    db.businessRolePermissions,
+    businessId
+  );
+}
+
+function hasUserRolePerm(
+  db: DatabaseState,
+  user: UserAccount,
+  key: WorkspacePermKey,
+  businessId?: string | null
+): boolean {
   if (user.role === 'ceo') return true;
-  const live = db.rolePermissions?.[user.role];
+  const effective = getEffectiveRolePermissions(db, businessId ?? user.businessId);
+  const live = effective[user.role];
   if (live && typeof live[key] === 'boolean') {
     return Boolean(live[key]);
   }
@@ -1052,16 +1090,18 @@ function hasUserRoutePerm(
   db: DatabaseState,
   user: UserAccount,
   reqPath: string,
-  sectionKey: WorkspacePermKey
+  sectionKey: WorkspacePermKey,
+  businessId?: string | null
 ): boolean {
   if (user.role === 'ceo') return true;
-  const live = db.rolePermissions?.[user.role];
+  const effective = getEffectiveRolePermissions(db, businessId ?? user.businessId);
+  const live = effective[user.role];
   const liveItems = live?.items;
   const exactItem = resolveWorkspaceItemPath(reqPath);
   if (exactItem && liveItems && typeof liveItems[exactItem] === 'boolean') {
     return Boolean(liveItems[exactItem]);
   }
-  if (hasUserRolePerm(db, user, sectionKey)) return true;
+  if (hasUserRolePerm(db, user, sectionKey, businessId)) return true;
   // For shared endpoints without an exact item mapping, allow if any child item in this section is explicitly enabled
   if (!exactItem && liveItems) {
     const children = SECTION_ITEM_PREFIXES[sectionKey] || [];
@@ -1082,10 +1122,11 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   }
   req.authUser = user;
 
-  // Enforce live rolePermissions matrix (including per-item overrides) across /api/workspace/* routes (CEO always allowed)
+  // Enforce live per-business rolePermissions matrix (including per-item overrides) across /api/workspace/* routes (CEO always allowed)
   if (user.role !== 'ceo' && req.path.startsWith('/api/workspace/')) {
+    const db = getDb();
+    const scopedBusinessId = resolveRequestBusinessId(db, user, req);
     if (!isUnrestrictedWorkspaceSelfService(req.method, req.path)) {
-      const db = getDb();
       const required = resolveWorkspacePermission(req.method, req.path);
       if (!required) {
         res.status(403).json({
@@ -1099,14 +1140,14 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
         });
         return;
       }
-      if (!hasUserRoutePerm(db, user, req.path, required)) {
+      if (!hasUserRoutePerm(db, user, req.path, required, scopedBusinessId)) {
         res.status(403).json({
           error: `Access denied: your role (${user.role.replace(/_/g, ' ')}) does not have permission for this item.`,
         });
         return;
       }
     }
-    if (req.method.toUpperCase() === 'DELETE' && !hasUserRolePerm(getDb(), user, 'deleteRecords')) {
+    if (req.method.toUpperCase() === 'DELETE' && !hasUserRolePerm(db, user, 'deleteRecords', scopedBusinessId)) {
       res.status(403).json({
         error: `Access denied: your role (${user.role.replace(/_/g, ' ')}) is not permitted to delete records.`,
       });
@@ -5936,6 +5977,15 @@ async function startServer() {
       emailProviderConfigured: getEmailProviderStatus().configured,
       emailProviderName: getEmailProviderStatus().provider,
       rolePermissions: db.rolePermissions || getDefaultRolePermissions(),
+      businessRolePermissions: (() => {
+        const all = db.businessRolePermissions || {};
+        if (isGlobal) return all;
+        const scoped: Record<string, RolePermissionConfig> = {};
+        if (user.businessId && Object.prototype.hasOwnProperty.call(all, user.businessId)) {
+          scoped[user.businessId] = all[user.businessId];
+        }
+        return scoped;
+      })(),
       announcements: db.announcements || getDefaultAnnouncements(),
       users: isAdmin ? db.users.map(sanitizeUser) : [sanitizeUser(user)],
       boardMembers: db.boardMembers,
@@ -5951,6 +6001,7 @@ async function startServer() {
     const db = getDb();
     res.json({
       rolePermissions: db.rolePermissions || getDefaultRolePermissions(),
+      businessRolePermissions: db.businessRolePermissions || {},
       users: db.users.map(sanitizeUser),
       pendingSupplierReceipts: (db.supplierPayments || []).filter((p) => !p.inventoryReceived),
       archivedJournalCount: (db.archivedJournalEntries || []).length,
@@ -5968,44 +6019,80 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid rolePermissions payload.' });
       return;
     }
+    const rawBusinessId = typeof req.body?.businessId === 'string' ? req.body.businessId.trim() : '';
+    let targetBusiness: Business | undefined;
+    if (rawBusinessId) {
+      targetBusiness = db.businesses.find((b) => b.id === rawBusinessId);
+      if (!targetBusiness) {
+        res.status(400).json({ error: 'Selected business unit was not found.' });
+        return;
+      }
+    }
     const defaults = getDefaultRolePermissions();
-    const sanitized: RolePermissionConfig = { ...defaults };
+    const sanitized: RolePermissionConfig = {};
     const allowedRoles = Object.keys(defaults);
     for (const roleKey of allowedRoles) {
       if (roleKey === 'ceo') {
-        sanitized.ceo = defaults.ceo;
+        sanitized.ceo = { ...defaults.ceo, items: {} };
         continue;
       }
       const rawRole = (incoming as Record<string, unknown>)[roleKey];
-      if (!rawRole || typeof rawRole !== 'object' || Array.isArray(rawRole)) continue;
-      const roleObj = rawRole as Record<string, unknown>;
-      const cleanEntry: NonNullable<RolePermissionConfig[string]> = { ...defaults[roleKey] };
-      for (const pk of VALID_ROLE_PERM_KEYS) {
-        if (typeof roleObj[pk] === 'boolean') {
-          cleanEntry[pk] = roleObj[pk] as boolean;
-        }
-      }
-      if (roleObj.items && typeof roleObj.items === 'object' && !Array.isArray(roleObj.items)) {
-        const cleanItems: Record<string, boolean> = {};
-        for (const [itemKey, itemVal] of Object.entries(roleObj.items as Record<string, unknown>)) {
-          if (
-            itemKey !== '__proto__' &&
-            itemKey !== 'constructor' &&
-            itemKey !== 'prototype' &&
-            VALID_PERMISSION_ITEMS.has(itemKey) &&
-            typeof itemVal === 'boolean'
-          ) {
-            cleanItems[itemKey] = itemVal;
+      const baseRole = defaults[roleKey] || {};
+      const cleanEntry: NonNullable<RolePermissionConfig[string]> = {
+        ...baseRole,
+        items: {},
+      };
+      if (rawRole && typeof rawRole === 'object' && !Array.isArray(rawRole)) {
+        const roleObj = rawRole as Record<string, unknown>;
+        for (const pk of VALID_ROLE_PERM_KEYS) {
+          if (typeof roleObj[pk] === 'boolean') {
+            cleanEntry[pk] = roleObj[pk] as boolean;
           }
         }
-        cleanEntry.items = cleanItems;
+        if (roleObj.items && typeof roleObj.items === 'object' && !Array.isArray(roleObj.items)) {
+          const cleanItems: Record<string, boolean> = {};
+          for (const [itemKey, itemVal] of Object.entries(roleObj.items as Record<string, unknown>)) {
+            if (
+              itemKey !== '__proto__' &&
+              itemKey !== 'constructor' &&
+              itemKey !== 'prototype' &&
+              VALID_PERMISSION_ITEMS.has(itemKey) &&
+              typeof itemVal === 'boolean'
+            ) {
+              cleanItems[itemKey] = itemVal;
+            }
+          }
+          cleanEntry.items = cleanItems;
+        }
       }
       sanitized[roleKey] = cleanEntry;
     }
+
+    if (targetBusiness) {
+      db.businessRolePermissions = {
+        ...(db.businessRolePermissions || {}),
+        [targetBusiness.id]: sanitized,
+      };
+      appendAudit(
+        db,
+        req.authUser!,
+        'updated access control',
+        targetBusiness.name,
+        `Saved separate role & module permissions for ${targetBusiness.name}`
+      );
+      saveDb(db);
+      res.json({
+        businessId: targetBusiness.id,
+        rolePermissions: sanitized,
+        businessRolePermissions: db.businessRolePermissions,
+      });
+      return;
+    }
+
     db.rolePermissions = sanitized;
-    appendAudit(db, req.authUser!, 'updated access control', 'Role Permission Matrix', 'Saved detailed module & item permissions');
+    appendAudit(db, req.authUser!, 'updated access control', 'Role Permission Matrix', 'Saved default global module & item permissions');
     saveDb(db);
-    res.json({ rolePermissions: db.rolePermissions });
+    res.json({ rolePermissions: db.rolePermissions, businessRolePermissions: db.businessRolePermissions || {} });
   });
 
   app.patch('/api/workspace/profile', requireAuth, (req: AuthedRequest, res) => {

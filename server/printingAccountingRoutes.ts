@@ -22,6 +22,11 @@ import {
   resolveAccountingDateRange,
   type AccountingDatePreset,
 } from '../src/lib/printingAccounting.ts';
+import {
+  hasItemPermission,
+  hasRolePermission,
+  resolveRolePermissionsForBusiness,
+} from '../src/lib/permissions.ts';
 
 type AuthedRequest = Request & { authUser?: UserAccount };
 
@@ -287,7 +292,14 @@ export function registerPrintingAccountingRoutes(app: Express, deps: Deps) {
     if (!biz) return;
     if (!assertBusinessAccess(db, user, businessId, res)) return;
 
-    const hasFinancePerm = Boolean(db.rolePermissions?.[user.role]?.finance);
+    const effectivePerms = resolveRolePermissionsForBusiness(
+      db.rolePermissions,
+      db.businessRolePermissions,
+      businessId
+    );
+    const hasFinancePerm =
+      hasRolePermission(user.role, effectivePerms, 'finance') ||
+      hasItemPermission(user.role, effectivePerms, '/accounting', 'finance');
     const canViewFull = FULL_ACCOUNTING_ROLES.has(user.role) || hasFinancePerm;
     const isCashierOnly = !canViewFull && CASHIER_ALLOWED_ROLES.has(user.role);
     if (!canViewFull && !isCashierOnly) {
@@ -505,7 +517,16 @@ export function registerPrintingAccountingRoutes(app: Express, deps: Deps) {
     const businessId = String(req.body.businessId || '');
     const biz = assertPrintingPressOnly(db, businessId, res);
     if (!biz) return;
-    if (!CASHIER_ALLOWED_ROLES.has(user.role) && !db.rolePermissions?.[user.role]?.finance) {
+    const effectivePerms = resolveRolePermissionsForBusiness(
+      db.rolePermissions,
+      db.businessRolePermissions,
+      businessId
+    );
+    if (
+      !CASHIER_ALLOWED_ROLES.has(user.role) &&
+      !hasRolePermission(user.role, effectivePerms, 'finance') &&
+      !hasItemPermission(user.role, effectivePerms, '/accounting/expenses', 'sales')
+    ) {
       res.status(403).json({ error: 'You are not permitted to record expenses.' });
       return;
     }
