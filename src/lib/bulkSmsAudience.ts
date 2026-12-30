@@ -8,6 +8,7 @@ import type {
   Quotation,
 } from '../types/ggap';
 import { getInvoicePrintJobGate } from './invoiceJobGate';
+import { getInvoiceCollectibleBalance } from './writtenOffDebt';
 
 export const BULK_SMS_CUSTOMER_PERIODS: {
   key: BulkSmsCustomerPeriod;
@@ -214,7 +215,7 @@ export function collectBulkSmsDebtors(params: {
     if (!allowedBizIds.has(inv.businessId)) continue;
     if (inv.status === 'draft' || inv.status === 'written_off') continue;
     if (!getInvoicePrintJobGate(inv, printJobs).eligibleForDebtors) continue;
-    const due = Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100;
+    const due = getInvoiceCollectibleBalance(inv);
     if (due <= 0.01) continue;
     const normName = String(inv.customerName || '').trim().toLowerCase();
     const groupKey = `${inv.businessId}::${inv.customerId || `name:${normName}`}`;

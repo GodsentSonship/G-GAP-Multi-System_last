@@ -1727,7 +1727,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
               </div>
             )}
             {isAdmin && overdueSupplierReceipts.length > 0 && path !== '/inventory/stock' && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
                 <span>
                   <strong>12-Hour Inventory Alert:</strong> {overdueSupplierReceipts.length} paid supplier purchase(s) (
                   {overdueSupplierReceipts.map((s) => s.supplierName).slice(0, 2).join(', ')}
@@ -1743,7 +1743,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
               </div>
             )}
             {pendingPrintJobReminders.length > 0 && path !== '/industry/print-jobs' && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
                 <span>
                   <strong>Pending Print Jobs Reminder:</strong> {pendingPrintJobReminders.length} job
                   {pendingPrintJobReminders.length === 1 ? '' : 's'} not yet completed and delivered

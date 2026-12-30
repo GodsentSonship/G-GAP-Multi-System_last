@@ -42,6 +42,7 @@ import {
   sanitizeExternalMapUrl,
   sanitizeWebsiteLink,
 } from '../lib/websiteDefaults';
+import { getInvoiceCollectibleBalance } from '../lib/writtenOffDebt';
 import type { ApprenticeshipApplication, Invoice, Business } from '../types/ggap';
 import { stripHtmlToLines } from './FormBuilderAndEditor';
 import {
@@ -3723,10 +3724,7 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
       .getPublicInvoice(invoiceId)
       .then((res) => {
         setData(res);
-        const invBal = Math.max(
-          0,
-          Math.round((Number(res.invoice.total || 0) - Number(res.invoice.paidAmount || 0)) * 100) / 100
-        );
+        const invBal = getInvoiceCollectibleBalance(res.invoice);
         const unpaid = res.unpaidInvoices || [];
         const totDebt = Math.round((res.totalCustomerDebt ?? invBal) * 100) / 100;
         const defaultToAll = unpaid.length > 1 || (invBal <= 0 && totDebt > 0.01);
@@ -3760,11 +3758,7 @@ export function PublicPayPage({ invoiceId }: { invoiceId: string }) {
     }
   }, [data?.invoice?.id, fromQrToken]);
 
-  const balance = data
-    ? data.invoice.status === 'draft' || data.invoice.status === 'written_off'
-      ? 0
-      : Math.max(0, Math.round((Number(data.invoice.total || 0) - Number(data.invoice.paidAmount || 0)) * 100) / 100)
-    : 0;
+  const balance = data ? getInvoiceCollectibleBalance(data.invoice) : 0;
   const unpaidList = data?.unpaidInvoices || [];
   const totalCustomerDebt = data
     ? Math.round((data.totalCustomerDebt ?? balance) * 100) / 100

@@ -25,6 +25,8 @@ import { useApp } from '../context/AppContext';
 import { ASSET_CATEGORY_LABELS, ASSET_STATUS_LABELS, computeAssetValuation, computeDepreciationInRange } from '../lib/assets';
 import { exportCsv, formatDate, formatMoney } from '../lib/format';
 import { downloadFinancialReportPdf, type ReportPdfRow } from '../lib/receiptPdf';
+import { getInvoiceCollectibleBalance } from '../lib/writtenOffDebt';
+import { getDebtorCollectibleBalance } from '../lib/invoiceJobGate';
 
 type ReportKey =
   | 'pnl'
@@ -235,6 +237,10 @@ export function ReportsCentrePage() {
         .sort((a, b) => a.code.localeCompare(b.code)),
     [workspace?.ledgerAccounts, bizId]
   );
+  const printJobs = useMemo(
+    () => (workspace?.printJobs || []).filter((j) => j.businessId === bizId),
+    [workspace?.printJobs, bizId]
+  );
 
   const periodLabel =
     fromDate || toDate ? `${fromDate || 'Start'} to ${toDate || 'Present'}` : 'All Time';
@@ -300,7 +306,7 @@ export function ReportsCentrePage() {
   const receivablesTotal = round2(
     allInvoices
       .filter((i) => i.status !== 'draft' && i.status !== 'written_off' && (!toDate || (i.issueDate || '').slice(0, 10) <= asOfDate))
-      .reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0)
+      .reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0)
   );
   const staffLoansReceivable = round2(
     staffLoans.reduce((s, l) => s + Number(l.balanceRemaining || 0), 0)
@@ -332,12 +338,22 @@ export function ReportsCentrePage() {
   const unpaidPayeLiability = round2(
     allPayrollRuns
       .filter((r) => r.payeStatus !== 'paid')
-      .reduce((s, r) => s + Number(r.totalPaye || 0), 0)
+      .reduce((s, r) => s + Math.max(0, Number(r.totalPaye || 0) - Number(r.payePaidAmount || 0)), 0)
   );
   const unpaidSsnitLiability = round2(
     allPayrollRuns
       .filter((r) => r.ssnitStatus !== 'paid')
-      .reduce((s, r) => s + Number(r.totalSsnitEmployee || 0) + Number(r.totalSsnitEmployer || 0), 0)
+      .reduce(
+        (s, r) =>
+          s +
+          Math.max(
+            0,
+            Number(r.totalSsnitEmployee || 0) +
+              Number(r.totalSsnitEmployer || 0) -
+              Number(r.ssnitPaidAmount || 0)
+          ),
+        0
+      )
   );
 
   const operatingExpenseByCat = useMemo(() => {
@@ -407,7 +423,7 @@ export function ReportsCentrePage() {
       cur.orders += 1;
       cur.billed += Number(inv.total || 0);
       cur.paid += Number(inv.paidAmount || 0);
-      cur.balance += Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0));
+      cur.balance += getInvoiceCollectibleBalance(inv);
       map.set(name, cur);
     });
     return Array.from(map.entries())
@@ -426,7 +442,7 @@ export function ReportsCentrePage() {
     return allInvoices
       .filter((inv) => inv.status !== 'draft' && inv.status !== 'written_off' && (!toDate || (inv.issueDate || '').slice(0, 10) <= asOfDate))
       .map((inv) => {
-        const balance = round2(Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)));
+        const balance = round2(getDebtorCollectibleBalance(inv, printJobs));
         const dueStr = (inv.dueDate || inv.issueDate || asOfDate).slice(0, 10);
         const dueMs = new Date(`${dueStr}T00:00:00`).getTime();
         const daysPastDue = Math.max(0, Math.floor((refMs - dueMs) / 86400000));

@@ -16,6 +16,7 @@ import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/format';
 import { WATER_DELIVERY_STATUSES, canSetWaterSellingPrice } from '../lib/sachetWaterConfig';
+import { getInvoiceCollectibleBalance } from '../lib/writtenOffDebt';
 import type {
   WaterDeliveryOrder,
   WaterDeliveryStatus,
@@ -897,7 +898,7 @@ export function WaterDistributorsPage() {
     for (const inv of invoices) {
       const cur = map.get(inv.customerId) || { sales: 0, owed: 0 };
       cur.sales += Number(inv.total || 0);
-      cur.owed += Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0));
+      cur.owed += getInvoiceCollectibleBalance(inv);
       map.set(inv.customerId, cur);
     }
     return map;

@@ -28,6 +28,7 @@ import {
   downloadBrandedInvoicePdf,
   downloadBrandedQuotationPdf,
 } from '../lib/invoicePdf';
+import { ConfirmDialog } from './UiPrimitives';
 import {
   WATER_SALES_CHANNELS,
   canSetWaterSellingPrice,
@@ -182,6 +183,8 @@ export function WaterQuotationsPage() {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [deleteTarget, setDeleteTarget] = useState<Quotation | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -205,14 +208,22 @@ export function WaterQuotationsPage() {
     }
   }
 
-  async function handleDelete(qt: Quotation) {
-    if (!window.confirm(`Delete quotation ${qt.quoteNumber}?`)) return;
+  function handleDelete(qt: Quotation) {
+    setDeleteTarget(qt);
+  }
+
+  async function confirmDeleteQuotation() {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
     try {
-      await api.deleteQuotation(qt.id);
+      await api.deleteQuotation(deleteTarget.id);
+      setDeleteTarget(null);
       toast('Quotation deleted.');
       await refreshWorkspace();
     } catch (err) {
       toast((err as Error).message || 'Could not delete quotation.', 'error');
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -361,6 +372,15 @@ export function WaterQuotationsPage() {
           </table>
         </div>
       </div>
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Quotation"
+        message={`Delete quotation ${deleteTarget?.quoteNumber || ''}? This cannot be undone.`}
+        confirmLabel="Delete"
+        busy={deleteBusy}
+        onConfirm={() => void confirmDeleteQuotation()}
+        onCancel={() => !deleteBusy && setDeleteTarget(null)}
+      />
     </div>
   );
 }
@@ -2032,6 +2052,7 @@ export function WaterInvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   const [payRef, setPayRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const [busy, setBusy] = useState(false);
+  const [voidOpen, setVoidOpen] = useState(false);
 
   if (!inv) {
     return (
@@ -2075,16 +2096,24 @@ export function WaterInvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
     }
   }
 
-  async function handleVoid() {
+  function handleVoid() {
     if (!inv) return;
-    if (!window.confirm(`Void invoice ${inv.invoiceNumber}? Finished goods bags will be restored.`)) return;
+    setVoidOpen(true);
+  }
+
+  async function confirmVoid() {
+    if (!inv) return;
+    setBusy(true);
     try {
       await api.voidInvoice(inv.id);
+      setVoidOpen(false);
       toast('Invoice voided and stock restored.');
       await refreshWorkspace();
       navigate('/sales/invoices');
     } catch (err) {
       toast((err as Error).message || 'Could not void invoice.', 'error');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -2445,6 +2474,15 @@ export function WaterInvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={voidOpen}
+        title="Void Invoice"
+        message={`Void invoice ${inv?.invoiceNumber || ''}? Finished goods bags will be restored.`}
+        confirmLabel="Void Invoice"
+        busy={busy}
+        onConfirm={() => void confirmVoid()}
+        onCancel={() => !busy && setVoidOpen(false)}
+      />
     </div>
   );
 }

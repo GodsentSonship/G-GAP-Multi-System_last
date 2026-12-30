@@ -22,6 +22,7 @@ import {
   type PrintingExportReportKind,
 } from '../lib/printingAccountingExport';
 import type { AuditLogEntry, Business, JournalEntry, LedgerAccount } from '../types/ggap';
+import { ConfirmDialog } from './UiPrimitives';
 
 export function ChartOfAccountsPrintingView({
   businessId,
@@ -424,6 +425,8 @@ export function GeneralLedgerAndJournalView({
   const [selectedCode, setSelectedCode] = useState(() => report.generalLedger[0]?.code || '1000');
   const [showVoucher, setShowVoucher] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [reverseTarget, setReverseTarget] = useState<JournalEntry | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
   const [entryDate, setEntryDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [memo, setMemo] = useState('');
   const [lines, setLines] = useState([
@@ -473,14 +476,26 @@ export function GeneralLedgerAndJournalView({
     }
   }
 
-  async function reverseEntry(je: JournalEntry) {
-    const reason = window.prompt(`Reason for reversing ${je.entryNo}:`);
-    if (!reason) return;
+  function reverseEntry(je: JournalEntry) {
+    setReverseReason('');
+    setReverseTarget(je);
+  }
+
+  async function confirmReverseEntry() {
+    if (!reverseTarget) return;
+    const reason = reverseReason.trim();
+    if (!reason) {
+      toast('Please enter a reversal reason.', 'error');
+      return;
+    }
     setBusy(true);
     try {
-      await api.reversePrintingJournalEntry(je.id, reason);
+      await api.reversePrintingJournalEntry(reverseTarget.id, reason);
+      const entryNo = reverseTarget.entryNo;
+      setReverseTarget(null);
+      setReverseReason('');
       await onRefresh();
-      toast(`${je.entryNo} reversed cleanly via mirror voucher.`);
+      toast(`${entryNo} reversed cleanly via mirror voucher.`);
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -619,6 +634,29 @@ export function GeneralLedgerAndJournalView({
           </tbody>
         </table>
       </div>
+      <ConfirmDialog
+        open={Boolean(reverseTarget)}
+        title={`Reverse Journal ${reverseTarget?.entryNo || ''}`}
+        message="Enter a reason for reversing this journal entry. A mirror voucher will be posted and recorded in the audit trail."
+        confirmLabel="Reverse Entry"
+        busy={busy}
+        onConfirm={() => void confirmReverseEntry()}
+        onCancel={() => {
+          if (!busy) {
+            setReverseTarget(null);
+            setReverseReason('');
+          }
+        }}
+      >
+        <textarea
+          value={reverseReason}
+          onChange={(e) => setReverseReason(e.target.value)}
+          rows={3}
+          placeholder="Reason for reversal..."
+          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+          autoFocus
+        />
+      </ConfirmDialog>
     </div>
   );
 }

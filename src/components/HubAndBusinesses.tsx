@@ -941,6 +941,7 @@ export function BusinessesListPage() {
   const businesses = workspace?.businesses || [];
   const invoices = workspace?.invoices || [];
   const payments = workspace?.payments || [];
+  const printJobs = workspace?.printJobs || [];
 
   const filtered = businesses.filter((b) => {
     const q = search.trim().toLowerCase();
@@ -1008,7 +1009,7 @@ export function BusinessesListPage() {
               .reduce((s, p) => s + p.amount, 0);
             const bDebt = invoices
               .filter((i) => i.businessId === biz.id)
-              .reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
+              .reduce((s, i) => s + getDebtorCollectibleBalance(i, printJobs), 0);
             const extUrl = safeExternalUrl(biz.website);
             const cardTheme = getBusinessTheme(biz.industry);
             return (

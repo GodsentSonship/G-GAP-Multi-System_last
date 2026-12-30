@@ -23,6 +23,7 @@ import type { AccountTransfer, ExpenseRecord, PayrollRun, Supplier, SupplierBill
 import { ASSET_CATEGORY_LABELS, DEPRECIATION_METHOD_LABELS } from '../lib/assets';
 import { SsnitPaymentModal } from './SsnitPaymentModal';
 import { AssetRegisterPage } from './AssetRegisterPage';
+import { ConfirmDialog } from './UiPrimitives';
 
 export interface OpsSharedProps {
   businessId: string;
@@ -185,6 +186,8 @@ export function DailyExpensesAccountView({
   const [responsiblePerson, setResponsiblePerson] = useState('');
   const [receiptUrl, setReceiptUrl] = useState('');
   const [receiptFileName, setReceiptFileName] = useState('');
+  const [reasonModal, setReasonModal] = useState<{ mode: 'reject' | 'reverse'; exp: ExpenseRecord } | null>(null);
+  const [reasonText, setReasonText] = useState('');
 
   const filtered = useMemo(
     () =>
@@ -267,29 +270,35 @@ export function DailyExpensesAccountView({
     }
   }
 
-  async function handleReject(exp: ExpenseRecord) {
-    const reason = window.prompt('Reason for rejecting this expense:');
-    if (!reason) return;
-    setBusy(true);
-    try {
-      await api.rejectPrintingExpense(exp.id, reason);
-      await onRefresh();
-      toast('Expense rejected.');
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
+  function handleReject(exp: ExpenseRecord) {
+    setReasonText('');
+    setReasonModal({ mode: 'reject', exp });
   }
 
-  async function handleReverse(exp: ExpenseRecord) {
-    const reason = window.prompt('Authorized reversal reason (recorded in audit trail):');
-    if (!reason) return;
+  function handleReverse(exp: ExpenseRecord) {
+    setReasonText('');
+    setReasonModal({ mode: 'reverse', exp });
+  }
+
+  async function submitReasonModal() {
+    if (!reasonModal) return;
+    const reason = reasonText.trim();
+    if (!reason) {
+      toast('Please enter a reason before continuing.', 'error');
+      return;
+    }
     setBusy(true);
     try {
-      await api.reversePrintingExpense(exp.id, reason);
+      if (reasonModal.mode === 'reject') {
+        await api.rejectPrintingExpense(reasonModal.exp.id, reason);
+        toast('Expense rejected.');
+      } else {
+        await api.reversePrintingExpense(reasonModal.exp.id, reason);
+        toast('Expense reversed via mirror journal entry. Original record preserved.');
+      }
+      setReasonModal(null);
+      setReasonText('');
       await onRefresh();
-      toast('Expense reversed via mirror journal entry. Original record preserved.');
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -481,6 +490,33 @@ export function DailyExpensesAccountView({
           </tbody>
         </table>
       </div>
+      <ConfirmDialog
+        open={Boolean(reasonModal)}
+        title={reasonModal?.mode === 'reject' ? 'Reject Expense' : 'Reverse Posted Expense'}
+        message={
+          reasonModal?.mode === 'reject'
+            ? `Provide a reason for rejecting "${reasonModal.exp.description}".`
+            : `Provide an authorized reversal reason for "${reasonModal?.exp.description || ''}". A mirror journal entry will be recorded in the audit trail while preserving the original record.`
+        }
+        confirmLabel={reasonModal?.mode === 'reject' ? 'Reject Expense' : 'Reverse Expense'}
+        busy={busy}
+        onConfirm={() => void submitReasonModal()}
+        onCancel={() => {
+          if (!busy) {
+            setReasonModal(null);
+            setReasonText('');
+          }
+        }}
+      >
+        <textarea
+          value={reasonText}
+          onChange={(e) => setReasonText(e.target.value)}
+          rows={3}
+          placeholder="Enter reason..."
+          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+          autoFocus
+        />
+      </ConfirmDialog>
     </div>
   );
 }

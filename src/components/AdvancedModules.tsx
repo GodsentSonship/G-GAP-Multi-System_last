@@ -22,6 +22,7 @@ import { api } from '../lib/api';
 import { computeEmployeeAttendanceForPeriod } from '../lib/attendance';
 import { exportCsv, formatDate, formatDateTime, formatMoney } from '../lib/format';
 import { readOutbox, removeOutboxItem, writeOutbox, type OutboxItem } from '../lib/outbox';
+import { getInvoiceCollectibleBalance } from '../lib/writtenOffDebt';
 import { BankAndMomoPanel } from './BankAndMomoPanel';
 import { ClockTimerSettingsPanel } from './ClockTimerSettingsPanel';
 
@@ -49,13 +50,7 @@ export function LiquidityPage() {
     return sums;
   }, [bizAccounts]);
 
-  const receivables = bizInvoices.reduce(
-    (s, inv) =>
-      inv.status === 'draft' || inv.status === 'written_off'
-        ? s
-        : s + Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)),
-    0
-  );
+  const receivables = bizInvoices.reduce((s, inv) => s + getInvoiceCollectibleBalance(inv), 0);
   const loanLiabilities = bizLoans.reduce((s, l) => s + Number(l.balanceRemaining || 0), 0);
   const totalShortTermObligations = loanLiabilities + pendingPoTotal;
   const netLiquidPosition = bizTotal + receivables - totalShortTermObligations;

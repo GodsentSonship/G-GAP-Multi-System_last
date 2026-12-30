@@ -148,6 +148,7 @@ import {
   normalizeSmsPhoneKey,
 } from './src/lib/bulkSmsAudience.ts';
 import { getInvoicePrintJobGate } from './src/lib/invoiceJobGate.ts';
+import { getInvoiceCollectibleBalance } from './src/lib/writtenOffDebt.ts';
 import { computeCatalogItemPricing } from './src/lib/catalogPricing.ts';
 import {
   DEFAULT_NEW_YEAR_CUSTOMER_SMS_TEMPLATE,
@@ -4034,7 +4035,7 @@ async function startServer() {
         receiptNumber: payment.receiptNumber,
         invoiceNumber: inv.invoiceNumber,
         amount: settledAmount,
-        remaining: Math.max(0, inv.total - inv.paidAmount),
+        remaining: getInvoiceCollectibleBalance(inv),
         status: inv.status,
         method: payment.method,
         receiptUrl,
@@ -4072,13 +4073,7 @@ async function startServer() {
     db: DatabaseState,
     inv: Invoice
   ) {
-    const invBalance =
-      inv.status === 'draft' || inv.status === 'written_off'
-        ? 0
-        : Math.max(
-            0,
-            Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100
-          );
+    const invBalance = getInvoiceCollectibleBalance(inv);
     const cust =
       inv.customerId && inv.customerId !== 'walk-in'
         ? db.customers.find((c) => c.id === inv.customerId && c.businessId === inv.businessId)
@@ -4086,8 +4081,7 @@ async function startServer() {
     const matchingUnpaid = (db.invoices || [])
       .filter((other) => {
         if (other.businessId !== inv.businessId) return false;
-        if (other.status === 'draft' || other.status === 'written_off') return false;
-        const rem = Math.round((Number(other.total || 0) - Number(other.paidAmount || 0)) * 100) / 100;
+        const rem = getInvoiceCollectibleBalance(other);
         if (rem <= 0.01) return false;
         if (cust) return other.customerId === cust.id;
         if (inv.customerId && inv.customerId !== 'walk-in') return other.customerId === inv.customerId;
@@ -4199,10 +4193,7 @@ async function startServer() {
 
     for (const targetInv of orderedTargets) {
       if (remainingToAllocate <= 0.005) break;
-      const owed = Math.max(
-        0,
-        Math.round((Number(targetInv.total || 0) - Number(targetInv.paidAmount || 0)) * 100) / 100
-      );
+      const owed = getInvoiceCollectibleBalance(targetInv);
       if (owed <= 0) continue;
       const alloc = Math.min(owed, remainingToAllocate);
       if (alloc <= 0) continue;
@@ -4537,7 +4528,7 @@ async function startServer() {
         const isMulti =
           Boolean(meta.payAllUnpaid) ||
           (Array.isArray(meta.targetInvoiceIds) && meta.targetInvoiceIds.length > 1) ||
-          Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100) <= 0.01;
+          getInvoiceCollectibleBalance(inv) <= 0.01;
 
         if (isMulti) {
           const { totalCustomerDebt } = getPublicCustomerDebtSummary(db, inv);
@@ -4564,7 +4555,7 @@ async function startServer() {
             smsSent: settled.smsSent,
           });
         } else {
-          const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
+          const balance = getInvoiceCollectibleBalance(inv);
           const candidateBase = metaBase > 0 ? Math.min(metaBase, maxNetPaid) : maxNetPaid;
           const baseAmount = Math.min(balance, candidateBase);
           const settled = applyPublicInvoiceSettlement(db, inv, {
@@ -4660,7 +4651,7 @@ async function startServer() {
         const isMulti =
           Boolean(meta?.payAllUnpaid) ||
           (Array.isArray(meta?.targetInvoiceIds) && meta.targetInvoiceIds.length > 1) ||
-          Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100) <= 0.01;
+          getInvoiceCollectibleBalance(inv) <= 0.01;
         const candidateBase = metaBase > 0 ? Math.min(metaBase, maxNetPaid) : maxNetPaid;
 
         if (isMulti) {
@@ -4679,7 +4670,7 @@ async function startServer() {
             });
           }
         } else {
-          const balance = Math.max(0, Math.round((inv.total - inv.paidAmount) * 100) / 100);
+          const balance = getInvoiceCollectibleBalance(inv);
           if (balance > 0) {
             const baseAmount = Math.min(balance, candidateBase);
             applyPublicInvoiceSettlement(db, inv, {
@@ -7677,7 +7668,7 @@ async function startServer() {
               matchingCustomerIds.has(inv.customerId) &&
               inv.status !== 'draft' &&
               inv.status !== 'written_off' &&
-              Number(inv.total || 0) - Number(inv.paidAmount || 0) > 0.01
+              getInvoiceCollectibleBalance(inv) > 0.01
           );
           const hasEligibleUnpaid = activeUnpaidInvoices.some(
             (inv) => getInvoicePrintJobGate(inv, db.printJobs || []).eligibleForDebtors
@@ -12856,9 +12847,15 @@ async function startServer() {
       return;
     }
     db.invoices.splice(idx, 1);
+    for (const pj of db.printJobs || []) {
+      if (pj.businessId === inv.businessId && pj.invoiceId === inv.id) {
+        pj.invoiceId = null;
+        pj.invoiceNumber = null;
+      }
+    }
     syncWaterFinishedGoodsForInvoice(db, inv, 'reverse', req.authUser!.fullName);
     if (inv.status !== 'draft') {
-      const cust = db.customers.find((c) => c.id === inv.customerId);
+      const cust = db.customers.find((c) => c.id === inv.customerId && c.businessId === inv.businessId);
       const creditApplied = Math.max(0, roundMoney2(inv.creditApplied || 0));
       const arPortion = Math.max(0, roundMoney2(inv.total - creditApplied));
       if (cust) {
@@ -12914,7 +12911,7 @@ async function startServer() {
       res.status(409).json({ error: 'This invoice debt has already been written off.' });
       return;
     }
-    const remaining = Math.round((Number(inv.total || 0) - Number(inv.paidAmount || 0)) * 100) / 100;
+    const remaining = getInvoiceRemainingPayable(inv);
     if (remaining <= 0.01) {
       res.status(400).json({ error: 'This invoice is already settled and has no unpaid balance to write off.' });
       return;
@@ -14079,13 +14076,15 @@ async function startServer() {
       res.status(400).json({ error: 'Print job title is required.' });
       return;
     }
-    const cust = db.customers.find((c) => c.id === req.body.customerId);
+    const cust = req.body.customerId
+      ? db.customers.find((c) => c.id === req.body.customerId && c.businessId === req.body.businessId)
+      : undefined;
     if (
       !assertNotBlacklisted(
         db,
         req.body.businessId,
         {
-          customerId: req.body.customerId,
+          customerId: cust?.id || req.body.customerId,
           name: String(req.body.customerName || cust?.name || ''),
           phone: String(req.body.customerPhone || cust?.phone || ''),
           email: String(req.body.customerEmail || cust?.email || ''),
@@ -14095,16 +14094,26 @@ async function startServer() {
     ) {
       return;
     }
-    const emp = db.employees.find((e) => e.id === req.body.assignedEmployeeId);
+    const emp = req.body.assignedEmployeeId
+      ? db.employees.find((e) => e.id === req.body.assignedEmployeeId && e.businessId === req.body.businessId)
+      : undefined;
     const bizForJob = db.businesses.find((item) => item.id === req.body.businessId);
     const requestedInvId = typeof req.body.invoiceId === 'string' ? req.body.invoiceId.trim() : '';
     const linkedInvoice = requestedInvId
       ? db.invoices.find((i) => i.id === requestedInvId && i.businessId === req.body.businessId)
       : undefined;
-    const baseAmount = Math.max(
-      0,
-      Math.round(Number(req.body.baseAmount ?? req.body.quotedAmount ?? 0) * 100) / 100
-    );
+    if (requestedInvId && !linkedInvoice) {
+      res.status(400).json({ error: 'Selected invoice does not belong to this business.' });
+      return;
+    }
+    const rawBase = Number(req.body.baseAmount ?? req.body.quotedAmount ?? 0);
+    const baseAmount = Number.isFinite(rawBase) ? Math.max(0, Math.round(rawBase * 100) / 100) : 0;
+    const rawWidth = Number(req.body.widthFt ?? 3);
+    const rawHeight = Number(req.body.heightFt ?? 2);
+    const rawQty = Number(req.body.quantity ?? 1);
+    const widthFt = Number.isFinite(rawWidth) && rawWidth > 0 ? Math.max(0.5, rawWidth) : 3;
+    const heightFt = Number.isFinite(rawHeight) && rawHeight > 0 ? Math.max(0.5, rawHeight) : 2;
+    const quantity = Number.isFinite(rawQty) && rawQty > 0 ? Math.max(1, Math.round(rawQty)) : 1;
     const jobGra = computeBusinessGraTax(baseAmount, bizForJob);
     const finalQuotedAmount = Math.round((baseAmount + jobGra.totalGraTax) * 100) / 100;
     const job = {
@@ -14119,10 +14128,10 @@ async function startServer() {
       customerId: cust?.id || null,
       customerName: cust?.name || req.body.customerName || 'Walk-in Client',
       material: req.body.material || 'flexy',
-      widthFt: Math.max(0.5, Number(req.body.widthFt || 3)),
-      heightFt: Math.max(0.5, Number(req.body.heightFt || 2)),
-      quantity: Math.max(1, Number(req.body.quantity || 1)),
-      paperSize: req.body.paperSize || `${req.body.widthFt || 3} x ${req.body.heightFt || 2} ft`,
+      widthFt,
+      heightFt,
+      quantity,
+      paperSize: req.body.paperSize || `${widthFt} x ${heightFt} ft`,
       colors: req.body.colors || 'CMYK',
       isDesignerRate: Boolean(req.body.isDesignerRate),
       baseAmount,
@@ -14146,7 +14155,7 @@ async function startServer() {
       assignedEmployeeId: emp?.id || null,
       assignedEmployeeName: emp?.fullName || String(req.body.assignedEmployeeName || 'Unassigned'),
       invoiceId: linkedInvoice?.id || null,
-      invoiceNumber: linkedInvoice?.invoiceNumber || (String(req.body.invoiceNumber || '').trim() || null),
+      invoiceNumber: linkedInvoice?.invoiceNumber || null,
       createdByName: req.authUser!.fullName,
       stageUpdatedAt: new Date().toISOString(),
       status: 'new' as const,
@@ -14188,10 +14197,21 @@ async function startServer() {
     if (b.title !== undefined && String(b.title).trim()) job.title = String(b.title).trim();
     if (b.dueDate !== undefined) job.dueDate = String(b.dueDate);
     if (b.notes !== undefined) job.notes = String(b.notes);
-    if (b.quotedAmount !== undefined) job.quotedAmount = Math.max(0, Number(b.quotedAmount));
+    if (b.quotedAmount !== undefined) {
+      const qa = Number(b.quotedAmount);
+      if (Number.isFinite(qa) && qa >= 0) job.quotedAmount = Math.round(qa * 100) / 100;
+    }
     if (b.assignedEmployeeId !== undefined) {
-      const emp = db.employees.find((e) => e.id === b.assignedEmployeeId);
-      if (emp) {
+      const nextEmpId = String(b.assignedEmployeeId || '').trim();
+      if (!nextEmpId) {
+        job.assignedEmployeeId = null;
+        job.assignedEmployeeName = 'Unassigned';
+      } else {
+        const emp = db.employees.find((e) => e.id === nextEmpId && e.businessId === job.businessId);
+        if (!emp) {
+          res.status(400).json({ error: 'Selected employee does not belong to this business.' });
+          return;
+        }
         job.assignedEmployeeId = emp.id;
         job.assignedEmployeeName = emp.fullName;
       }
@@ -14203,10 +14223,12 @@ async function startServer() {
         job.invoiceNumber = null;
       } else {
         const linkedInv = db.invoices.find((i) => i.id === nextInvId && i.businessId === job.businessId);
-        if (linkedInv) {
-          job.invoiceId = linkedInv.id;
-          job.invoiceNumber = linkedInv.invoiceNumber;
+        if (!linkedInv) {
+          res.status(400).json({ error: 'Selected invoice does not belong to this business.' });
+          return;
         }
+        job.invoiceId = linkedInv.id;
+        job.invoiceNumber = linkedInv.invoiceNumber;
       }
     }
     // STRICT SMS RULE: Customer ONLY receives SMS when job transitions to 'ready' for pick up.
@@ -21900,10 +21922,10 @@ async function startServer() {
     const partialInvoices = periodInvoices.filter((i) => Number(i.paidAmount || 0) > 0 && Number(i.paidAmount || 0) < Number(i.total || 0)).length;
     const unpaidInvoices = periodInvoices.filter((i) => Number(i.paidAmount || 0) <= 0 && Number(i.total || 0) > 0).length;
     const creditSales = Math.round(
-      periodInvoices.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0) * 100
+      periodInvoices.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0) * 100
     ) / 100;
     const outstandingBalances = Math.round(
-      bizInvoices.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0) * 100
+      bizInvoices.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0) * 100
     ) / 100;
 
     const bizPayments = (db.payments || []).filter((p) => p.businessId === businessId && inRange(p.paymentDate));
@@ -24006,10 +24028,10 @@ async function startServer() {
     const periodInvoices = invoices.filter((i) => inRange(i.issueDate));
     const totalRevenue = Math.round(periodInvoices.reduce((s, i) => s + Number(i.total || 0), 0) * 100) / 100;
     const creditSales = Math.round(
-      periodInvoices.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0) * 100
+      periodInvoices.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0) * 100
     ) / 100;
     const totalReceivables = Math.round(
-      invoices.reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0) * 100
+      invoices.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0) * 100
     ) / 100;
 
     const payments = (db.payments || []).filter((p) => p.businessId === businessId && inRange(p.paymentDate));
@@ -25185,9 +25207,9 @@ async function startServer() {
     }
 
     // 5. Overdue customer invoices
-    const overdueInv = bizInvoices.filter((i) => i.status !== 'draft' && i.status !== 'paid' && i.status !== 'written_off' && i.total - i.paidAmount > 0 && i.dueDate < todayStr);
+    const overdueInv = bizInvoices.filter((i) => i.status !== 'draft' && i.status !== 'paid' && i.status !== 'written_off' && getInvoiceCollectibleBalance(i) > 0.01 && i.dueDate < todayStr);
     if (overdueInv.length > 0) {
-      const overdueAmt = overdueInv.reduce((s, i) => s + (i.total - i.paidAmount), 0);
+      const overdueAmt = overdueInv.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
       findings.push({
         id: 'audit-overdue-debtors',
         severity: overdueAmt > 500 ? 'warning' : 'info',
@@ -25435,7 +25457,7 @@ async function startServer() {
       bizPayrollInPeriod.reduce((s, r) => s + Number(r.totalSsnitEmployee || 0) + Number(r.totalSsnitEmployer || 0), 0)
     );
     const totalBadDebt = round2(
-      bizInvoicesInPeriod.filter((i) => i.status === 'written_off').reduce((s, i) => s + Math.max(0, Number(i.total || 0) - Number(i.paidAmount || 0)), 0)
+      bizInvoicesInPeriod.filter((i) => i.status === 'written_off').reduce((s, i) => s + Math.max(0, Number(i.writtenOffAmount ?? Math.max(0, Number(i.total || 0) - Number(i.creditApplied || 0) - Number(i.paidAmount || 0)))), 0)
     );
     const grossProfit = round2(totalRevenue - totalPurchases);
     const netProfit = round2(totalRevenue - totalExpenses - totalPayrollGross - totalBadDebt);
@@ -25460,7 +25482,7 @@ async function startServer() {
     const debtorMap = new Map<string, FiscalPeriodDebtorSnapshot>();
     for (const inv of bizInvoicesUpToEnd) {
       if (inv.status === 'paid' || inv.status === 'written_off') continue;
-      const owed = round2(Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)));
+      const owed = round2(getInvoiceCollectibleBalance(inv));
       if (owed <= 0.01) continue;
       const key = inv.customerId || inv.customerName;
       const cust = db.customers.find((c) => c.id === inv.customerId);
@@ -27281,7 +27303,7 @@ async function dispatchDailyDebtorSmsForBusiness(
       inv.businessId === biz.id &&
       inv.status !== 'draft' &&
       inv.status !== 'written_off' &&
-      Number(inv.total || 0) - Number(inv.paidAmount || 0) > 0.01
+      getInvoiceCollectibleBalance(inv) > 0.01
   );
   const unpaidInvoices = allUnpaidInvoices.filter(
     (inv) => getInvoicePrintJobGate(inv, db.printJobs || []).eligibleForDebtors
@@ -27344,7 +27366,7 @@ async function dispatchDailyDebtorSmsForBusiness(
     const totalOwed =
       Math.round(
         custInvs.reduce(
-          (sum, inv) => sum + Math.max(0, Number(inv.total || 0) - Number(inv.paidAmount || 0)),
+          (sum, inv) => sum + getInvoiceCollectibleBalance(inv),
           0
         ) * 100
       ) / 100;
@@ -27352,9 +27374,7 @@ async function dispatchDailyDebtorSmsForBusiness(
       String(a.issueDate || '').localeCompare(String(b.issueDate || ''))
     );
     const latestInv = sortedByDate[sortedByDate.length - 1];
-    const latestDue =
-      Math.round(Math.max(0, Number(latestInv.total || 0) - Number(latestInv.paidAmount || 0)) * 100) /
-      100;
+    const latestDue = getInvoiceCollectibleBalance(latestInv);
     const oldDue = Math.round(Math.max(0, totalOwed - latestDue) * 100) / 100;
     const payLink = `${baseUrl}/pay/${encodeURIComponent(latestInv.id)}`;
     const custName = String(cust?.name || primaryInv.customerName || 'Customer').trim();

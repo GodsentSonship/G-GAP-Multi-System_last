@@ -25,6 +25,7 @@ import {
   canSetWaterSellingPrice,
 } from '../lib/sachetWaterConfig';
 import type { CatalogItem, Customer, PriceSampleItem, Supplier } from '../types/ggap';
+import { ConfirmDialog } from './UiPrimitives';
 
 const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -53,6 +54,8 @@ export function WaterCustomersPage() {
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('all');
   const [modalOpen, setModalOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Customer | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -166,14 +169,22 @@ export function WaterCustomersPage() {
     }
   }
 
-  async function handleDelete(c: Customer) {
-    if (!window.confirm(`Delete customer "${c.name}"?`)) return;
+  function handleDelete(c: Customer) {
+    setDeleteTarget(c);
+  }
+
+  async function confirmDeleteCustomer() {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
     try {
-      await api.deleteCustomer(c.id);
+      await api.deleteCustomer(deleteTarget.id);
+      setDeleteTarget(null);
       toast('Customer deleted.');
       await refreshWorkspace();
     } catch (err) {
       toast((err as Error).message || 'Could not delete customer.', 'error');
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -499,6 +510,15 @@ export function WaterCustomersPage() {
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Customer"
+        message={`Delete customer "${deleteTarget?.name || ''}"? This cannot be undone.`}
+        confirmLabel="Delete"
+        busy={deleteBusy}
+        onConfirm={() => void confirmDeleteCustomer()}
+        onCancel={() => !deleteBusy && setDeleteTarget(null)}
+      />
     </div>
   );
 }
@@ -520,6 +540,8 @@ export function WaterSuppliersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Supplier | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Supplier | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [form, setForm] = useState({
     name: '',
     contactPerson: '',
@@ -595,14 +617,22 @@ export function WaterSuppliersPage() {
     }
   }
 
-  async function handleDelete(s: Supplier) {
-    if (!window.confirm(`Delete supplier "${s.name}"?`)) return;
+  function handleDelete(s: Supplier) {
+    setDeleteTarget(s);
+  }
+
+  async function confirmDeleteSupplier() {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
     try {
-      await api.deleteSupplier(s.id);
+      await api.deleteSupplier(deleteTarget.id);
+      setDeleteTarget(null);
       toast('Supplier deleted.');
       await refreshWorkspace();
     } catch (err) {
       toast((err as Error).message || 'Could not delete supplier.', 'error');
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -824,6 +854,15 @@ export function WaterSuppliersPage() {
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete Supplier"
+        message={`Delete supplier "${deleteTarget?.name || ''}"? This cannot be undone.`}
+        confirmLabel="Delete"
+        busy={deleteBusy}
+        onConfirm={() => void confirmDeleteSupplier()}
+        onCancel={() => !deleteBusy && setDeleteTarget(null)}
+      />
     </div>
   );
 }
@@ -1214,14 +1253,25 @@ export function WaterPriceSheetsListPage() {
     [workspace?.priceSamples, bizId]
   );
 
-  async function handleDelete(id: string) {
-    if (!window.confirm('Delete this price sheet?')) return;
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  function handleDelete(id: string) {
+    setDeleteId(id);
+  }
+
+  async function confirmDeletePriceSheet() {
+    if (!deleteId) return;
+    setDeleteBusy(true);
     try {
-      await api.deletePriceSample(id);
+      await api.deletePriceSample(deleteId);
+      setDeleteId(null);
       toast('Price sheet deleted.');
       await refreshWorkspace();
     } catch (err) {
       toast((err as Error).message || 'Could not delete price sheet.', 'error');
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -1309,6 +1359,15 @@ export function WaterPriceSheetsListPage() {
       <p className="text-[11px] text-muted-foreground">
         All rates are displayed in {currency}. Standard selling prices are managed by CEO or Business Manager in Water Settings.
       </p>
+      <ConfirmDialog
+        open={Boolean(deleteId)}
+        title="Delete Price Sheet"
+        message="Delete this price sheet? This cannot be undone."
+        confirmLabel="Delete"
+        busy={deleteBusy}
+        onConfirm={() => void confirmDeletePriceSheet()}
+        onCancel={() => !deleteBusy && setDeleteId(null)}
+      />
     </div>
   );
 }
