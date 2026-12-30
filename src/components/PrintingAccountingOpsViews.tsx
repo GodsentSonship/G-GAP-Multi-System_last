@@ -22,6 +22,7 @@ import {
 import type { AccountTransfer, ExpenseRecord, PayrollRun, Supplier, SupplierBill } from '../types/ggap';
 import { ASSET_CATEGORY_LABELS, DEPRECIATION_METHOD_LABELS } from '../lib/assets';
 import { SsnitPaymentModal } from './SsnitPaymentModal';
+import { AssetRegisterPage } from './AssetRegisterPage';
 
 export interface OpsSharedProps {
   businessId: string;
@@ -1265,8 +1266,9 @@ export function PayrollAccountView({
 export function FixedAssetsAccountingView({
   report,
   currency,
-  onNavigate,
-}: Pick<OpsSharedProps, 'report' | 'currency' | 'onNavigate'>) {
+  onRefresh,
+}: Pick<OpsSharedProps, 'report' | 'currency' | 'onRefresh'>) {
+  const [mode, setMode] = useState<'summary' | 'register'>('summary');
   const totalCost = report.fixedAssetRows.reduce((s, a) => s + a.purchaseCost, 0);
   const totalDep = report.fixedAssetRows.reduce((s, a) => s + a.accumulatedDepreciation, 0);
   const totalNbv = report.fixedAssetRows.reduce((s, a) => s + a.currentBookValue, 0);
@@ -1275,18 +1277,42 @@ export function FixedAssetsAccountingView({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="rounded-lg border border-primary/25 bg-primary/[0.04] px-3 py-2 text-xs flex-1">
-          <strong>Linked Fixed Assets Register:</strong> Printing machines, computers, printers, photocopiers, and furniture with automatic depreciation and net book value.
+          <strong>Fixed Assets &amp; Register:</strong> View depreciation &amp; net book value or manage printing machines, computers, printers, and furniture directly inside Printing Press Accounting.
         </div>
-        <button type="button" onClick={() => onNavigate('/finance/assets')} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium hover:bg-muted cursor-pointer">
-          <HardDrive className="size-3.5" /> Manage Assets Register
-        </button>
+        <div className="inline-flex rounded-lg border border-border bg-muted/60 p-1 gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('summary');
+              void onRefresh();
+            }}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+              mode === 'summary' ? 'bg-card text-foreground shadow-xs font-semibold' : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Depreciation View
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('register')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+              mode === 'register' ? 'bg-card text-foreground shadow-xs font-semibold' : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <HardDrive className="size-3.5" /> Manage Assets Register
+          </button>
+        </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="rounded-xl border border-border bg-card p-4">
-          <div className="text-xs text-muted-foreground">Total Purchase Cost</div>
-          <div className="mt-1 text-xl font-bold tabular-nums">{formatMoney(totalCost, currency)}</div>
-        </div>
+      {mode === 'register' ? (
+        <AssetRegisterPage />
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="rounded-xl border border-border bg-card p-4">
+              <div className="text-xs text-muted-foreground">Total Purchase Cost</div>
+              <div className="mt-1 text-xl font-bold tabular-nums">{formatMoney(totalCost, currency)}</div>
+            </div>
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="text-xs text-muted-foreground">Accumulated Depreciation</div>
           <div className="mt-1 text-xl font-bold tabular-nums text-amber-700 dark:text-amber-400">−{formatMoney(totalDep, currency)}</div>
@@ -1336,7 +1362,9 @@ export function FixedAssetsAccountingView({
             )}
           </tbody>
         </table>
-      </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

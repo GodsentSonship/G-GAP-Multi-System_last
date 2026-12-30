@@ -420,7 +420,12 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                   { to: '/accounting/payables', label: 'Supplier Debts (AP)', icon: Truck },
                   { to: '/accounting/cash-bank', label: 'Cash, Bank & MoMo', icon: Landmark },
                   { to: '/accounting/payroll', label: 'Payroll Account', icon: BadgeCent },
-                  { to: '/accounting/assets', label: 'Fixed Assets', icon: HardDrive },
+                  { to: '/accounting/assets', label: 'Fixed Assets & Register', icon: HardDrive },
+                  { to: '/accounting/taxes', label: 'PAYE, GRA Taxes & SSNIT', icon: Landmark },
+                  { to: '/accounting/closing', label: 'Daily Closing', icon: HandCoins },
+                  { to: '/accounting/year-end', label: 'Year-End / Period Close', icon: CalendarCheck },
+                  { to: '/accounting/loans', label: 'Business Loans', icon: Landmark },
+                  { to: '/accounting/insurance', label: 'Personal Insurance', icon: ShieldCheck },
                   { to: '/accounting/statements', label: 'Financial Statements', icon: FileChartColumn },
                   { to: '/accounting/ledger', label: 'General Ledger & Journal', icon: Scale },
                   { to: '/accounting/reports', label: 'Reports & Export', icon: FileSpreadsheet },
@@ -441,22 +446,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             },
           ],
         },
-        ...(isPrinting
+        ...(!isPrinting
           ? [
-              {
-                label: 'Tax, Closing & Assets',
-                icon: Wallet,
-                items: [
-                  { to: '/finance/taxes', label: 'PAYE, GRA Taxes & SSNIT', icon: Landmark },
-                  { to: '/finance/closing', label: 'Daily Closing', icon: HandCoins },
-                  { to: '/finance/year-end', label: 'Year-End / Period Close', icon: CalendarCheck },
-                  { to: '/finance/assets', label: 'Manage Fixed Assets', icon: HardDrive },
-                  { to: '/finance/loans', label: 'Business Loans', icon: Landmark },
-                  { to: '/finance/insurance', label: 'Personal Insurance', icon: ShieldCheck },
-                ],
-              },
-            ]
-          : [
               {
                 label: 'Finance',
                 icon: Wallet,
@@ -477,7 +468,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                   { to: '/finance/insurance', label: 'Personal Insurance', icon: ShieldCheck },
                 ],
               },
-            ]),
+            ]
+          : []),
         {
           label: 'Payroll',
           icon: BadgeCent,
@@ -631,7 +623,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           time: relTime(log.createdAt),
           avatarClass: palette[(i + 2) % palette.length],
           unread: !readAlertIds.includes(id),
-          to: '/finance/audit',
+          to: isPrinting ? '/accounting/audit' : '/finance/audit',
         });
       });
     }
@@ -745,7 +737,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
             title: `${ast.assetTag} · ${ast.name}`,
             subtitle: `${ast.location} · ${ast.status}`,
             businessId: ast.businessId,
-            to: '/finance/assets',
+            to: isPrinting ? '/accounting/assets' : '/finance/assets',
           })),
       ]
     : [];

@@ -6,6 +6,7 @@ import {
   BookOpen,
   BookOpenCheck,
   Building2,
+  CalendarCheck,
   FileChartColumn,
   FileSpreadsheet,
   HandCoins,
@@ -61,6 +62,9 @@ import {
   FinancialStatementsView,
   GeneralLedgerAndJournalView,
 } from './PrintingAccountingStatements';
+import { BusinessLoansPage, DailyClosingPage, GraTaxesPage } from './FinanceModules';
+import { InsuranceManagementPage } from './InsuranceManagementPage';
+import { YearEndClosePage } from './YearEndClosePage';
 
 export type PrintingAccountingTab =
   | 'dashboard'
@@ -72,10 +76,23 @@ export type PrintingAccountingTab =
   | 'cash-bank'
   | 'payroll'
   | 'assets'
+  | 'taxes'
+  | 'closing'
+  | 'year-end'
+  | 'loans'
+  | 'insurance'
   | 'statements'
   | 'ledger'
   | 'reports'
   | 'audit';
+
+const STANDALONE_TOOL_TABS = new Set<PrintingAccountingTab>([
+  'taxes',
+  'closing',
+  'year-end',
+  'loans',
+  'insurance',
+]);
 
 const DATE_PRESETS: Array<{ id: AccountingDatePreset; label: string }> = [
   { id: 'today', label: 'Today' },
@@ -103,6 +120,11 @@ const TAB_ITEMS: Array<{
   { id: 'cash-bank', path: '/accounting/cash-bank', label: 'Cash, Bank & MoMo', icon: Landmark },
   { id: 'payroll', path: '/accounting/payroll', label: 'Payroll Account', icon: Users },
   { id: 'assets', path: '/accounting/assets', label: 'Fixed Assets', icon: HardDrive },
+  { id: 'taxes', path: '/accounting/taxes', label: 'Taxes & SSNIT', icon: Landmark },
+  { id: 'closing', path: '/accounting/closing', label: 'Daily Closing', icon: HandCoins },
+  { id: 'year-end', path: '/accounting/year-end', label: 'Year-End Close', icon: CalendarCheck },
+  { id: 'loans', path: '/accounting/loans', label: 'Business Loans', icon: Landmark },
+  { id: 'insurance', path: '/accounting/insurance', label: 'Insurance', icon: ShieldCheck },
   { id: 'statements', path: '/accounting/statements', label: 'Financial Statements', icon: FileChartColumn },
   { id: 'ledger', path: '/accounting/ledger', label: 'Ledger & Journal', icon: BookOpenCheck },
   { id: 'reports', path: '/accounting/reports', label: 'Reports & Export', icon: FileSpreadsheet },
@@ -302,35 +324,37 @@ export function PrintingAccountingPage() {
         </div>
       </header>
 
-      {/* Date Range Filter Bar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex flex-wrap rounded-lg border border-border bg-muted/60 p-1 gap-0.5">
-          {DATE_PRESETS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => setPreset(p.id)}
-              className={`rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                preset === p.id ? 'bg-card text-foreground shadow-xs font-semibold' : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-        {preset === 'custom' && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <input type="date" value={customStart} onChange={(e) => setCustomStart(e.target.value)} className="h-8 rounded-md border border-input bg-card px-2" />
-            <span className="text-muted-foreground">to</span>
-            <input type="date" value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} className="h-8 rounded-md border border-input bg-card px-2" />
+      {/* Date Range Filter Bar (shown on period-based accounting reports & ledgers) */}
+      {!STANDALONE_TOOL_TABS.has(activeTab) && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex flex-wrap rounded-lg border border-border bg-muted/60 p-1 gap-0.5">
+            {DATE_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setPreset(p.id)}
+                className={`rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  preset === p.id ? 'bg-card text-foreground shadow-xs font-semibold' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
           </div>
-        )}
-        {report && (
-          <span className="text-[11px] text-muted-foreground ml-auto tabular-nums">
-            Showing: <strong>{report.range.label}</strong> ({report.range.startDate} → {report.range.endDate})
-          </span>
-        )}
-      </div>
+          {preset === 'custom' && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <input type="date" value={customStart} onChange={(e) => setCustomStart(e.target.value)} className="h-8 rounded-md border border-input bg-card px-2" />
+              <span className="text-muted-foreground">to</span>
+              <input type="date" value={customEnd} onChange={(e) => setCustomEnd(e.target.value)} className="h-8 rounded-md border border-input bg-card px-2" />
+            </div>
+          )}
+          {report && (
+            <span className="text-[11px] text-muted-foreground ml-auto tabular-nums">
+              Showing: <strong>{report.range.label}</strong> ({report.range.startDate} → {report.range.endDate})
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Module Tabs */}
       <nav aria-label="Printing Press Accounting Sections" className="flex gap-1.5 overflow-x-auto pb-1 border-b border-border">
@@ -432,7 +456,17 @@ export function PrintingAccountingPage() {
           toast={toast}
         />
       ) : activeTab === 'assets' ? (
-        <FixedAssetsAccountingView report={report} currency={currency} onNavigate={navigate} />
+        <FixedAssetsAccountingView report={report} currency={currency} onRefresh={loadOverview} />
+      ) : activeTab === 'taxes' ? (
+        <GraTaxesPage />
+      ) : activeTab === 'closing' ? (
+        <DailyClosingPage />
+      ) : activeTab === 'year-end' ? (
+        <YearEndClosePage />
+      ) : activeTab === 'loans' ? (
+        <BusinessLoansPage />
+      ) : activeTab === 'insurance' ? (
+        <InsuranceManagementPage />
       ) : activeTab === 'statements' ? (
         <FinancialStatementsView report={report} business={activeBusiness} currency={currency} />
       ) : activeTab === 'ledger' ? (
