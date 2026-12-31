@@ -29,11 +29,13 @@ import {
   downloadBrandedQuotationPdf,
 } from '../lib/invoicePdf';
 import { ConfirmDialog } from './UiPrimitives';
+import { CollectDebtorPaymentModal } from './CollectDebtorPaymentModal';
 import {
   WATER_SALES_CHANNELS,
   canSetWaterSellingPrice,
 } from '../lib/sachetWaterConfig';
 import type {
+  Customer,
   Invoice,
   InvoiceLine,
   Quotation,
@@ -2686,9 +2688,19 @@ export function WaterPaymentsPage() {
    8. WATER CREDIT & DEBTORS (/sales/debtors)
    ============================================================================ */
 export function WaterDebtorsPage() {
-  const { workspace, activeBusiness, navigate } = useApp();
+  const { workspace, activeBusiness, navigate, refreshWorkspace, toast } = useApp();
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
+
+  const customers = useMemo(
+    () => (workspace?.customers || []).filter((c) => c.businessId === bizId),
+    [workspace?.customers, bizId]
+  );
+
+  const moneyAccounts = useMemo(
+    () => (workspace?.moneyAccounts || []).filter((m) => m.businessId === bizId),
+    [workspace?.moneyAccounts, bizId]
+  );
 
   const unpaidInvoices = useMemo(
     () =>
@@ -2697,6 +2709,71 @@ export function WaterDebtorsPage() {
         .sort((a, b) => (a.dueDate || '').localeCompare(b.dueDate || '')),
     [workspace?.invoices, bizId]
   );
+
+  const [search, setSearch] = useState('');
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
+  const [collectTarget, setCollectTarget] = useState<{
+    customerName: string;
+    customer?: Customer;
+    invoices: Invoice[];
+  } | null>(null);
+
+  const groupedBuyers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const map = new Map<
+      string,
+      {
+        key: string;
+        customerId: string;
+        customerName: string;
+        invoices: Invoice[];
+        totalAmount: number;
+        totalPaid: number;
+        totalOwed: number;
+        oldestDue: string;
+      }
+    >();
+    for (const inv of unpaidInvoices) {
+      const key = inv.customerId || `name:${inv.customerName.trim().toLowerCase()}`;
+      const owed = invoiceBalanceDue(inv);
+      const ex = map.get(key);
+      if (!ex) {
+        map.set(key, {
+          key,
+          customerId: inv.customerId,
+          customerName: inv.customerName,
+          invoices: [inv],
+          totalAmount: round2(inv.total || 0),
+          totalPaid: round2(inv.paidAmount || 0),
+          totalOwed: owed,
+          oldestDue: inv.dueDate || inv.issueDate || '',
+        });
+      } else {
+        ex.invoices.push(inv);
+        ex.totalAmount = round2(ex.totalAmount + Number(inv.total || 0));
+        ex.totalPaid = round2(ex.totalPaid + Number(inv.paidAmount || 0));
+        ex.totalOwed = round2(ex.totalOwed + owed);
+        const d = inv.dueDate || inv.issueDate || '';
+        if (d && (!ex.oldestDue || d < ex.oldestDue)) ex.oldestDue = d;
+      }
+    }
+    return Array.from(map.values())
+      .map((g) => ({
+        ...g,
+        invoices: [...g.invoices].sort((a, b) =>
+          `${a.dueDate || a.issueDate || ''}|${a.invoiceNumber}`.localeCompare(
+            `${b.dueDate || b.issueDate || ''}|${b.invoiceNumber}`
+          )
+        ),
+      }))
+      .filter((g) => {
+        if (!q) return true;
+        return `${g.customerName} ${g.invoices.map((i) => i.invoiceNumber).join(' ')}`
+          .toLowerCase()
+          .includes(q);
+      })
+      .sort((a, b) => a.oldestDue.localeCompare(b.oldestDue) || b.totalOwed - a.totalOwed);
+  }, [unpaidInvoices, search]);
 
   const totalReceivables = useMemo(
     () => round2(unpaidInvoices.reduce((s, i) => s + invoiceBalanceDue(i), 0)),
@@ -2715,13 +2792,27 @@ export function WaterDebtorsPage() {
             Credit Sales &amp; Debtors
           </h1>
           <p className="text-sm text-muted-foreground">
-            Track unpaid distributor, wholesaler, retailer, and institutional water credit balances.
+            Consolidated unpaid balances per buyer. Payments automatically clear multiple unpaid invoices (oldest first).
           </p>
         </div>
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-right dark:border-rose-500/30 dark:bg-rose-950/30">
-          <div className="text-[11px] font-medium text-rose-700 dark:text-rose-300">Total Outstanding</div>
-          <div className="text-lg font-bold tabular-nums text-rose-700 dark:text-rose-300">
-            {formatMoney(totalReceivables, currency)}
+        <div className="flex items-center gap-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search buyer or invoice #..."
+              className="rounded-lg border border-border bg-card pl-8 pr-3 py-2 text-xs w-52 focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-right dark:border-rose-500/30 dark:bg-rose-950/30">
+            <div className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+              Total Outstanding ({groupedBuyers.length} buyer{groupedBuyers.length === 1 ? '' : 's'})
+            </div>
+            <div className="text-lg font-bold tabular-nums text-rose-700 dark:text-rose-300">
+              {formatMoney(totalReceivables, currency)}
+            </div>
           </div>
         </div>
       </div>
@@ -2731,10 +2822,9 @@ export function WaterDebtorsPage() {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-border bg-muted/40 text-[11px] font-semibold uppercase text-muted-foreground">
               <tr>
-                <th className="px-4 py-3">Invoice #</th>
+                <th className="px-4 py-3">Invoices</th>
                 <th className="px-4 py-3">Buyer</th>
-                <th className="px-4 py-3">Channel</th>
-                <th className="px-4 py-3">Due Date</th>
+                <th className="px-4 py-3">Oldest Due</th>
                 <th className="px-4 py-3 text-right">Total</th>
                 <th className="px-4 py-3 text-right">Paid</th>
                 <th className="px-4 py-3 text-right">Balance Owed</th>
@@ -2742,44 +2832,130 @@ export function WaterDebtorsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {unpaidInvoices.length === 0 ? (
+              {groupedBuyers.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-sm text-emerald-700 dark:text-emerald-400">
+                  <td colSpan={7} className="px-4 py-10 text-center text-sm text-emerald-700 dark:text-emerald-400">
                     <CheckCircle2 className="h-5 w-5 mx-auto mb-1" />
                     No outstanding water credit balances!
                   </td>
                 </tr>
               ) : (
-                unpaidInvoices.map((inv) => {
-                  const meta = parseMetaFromNotes(inv.notes);
-                  const overdue = inv.dueDate && inv.dueDate < todayIso();
+                groupedBuyers.map((g) => {
+                  const cust = customers.find((c) => c.id === g.customerId);
+                  const overdue = g.oldestDue && g.oldestDue < todayIso();
+                  const isMulti = g.invoices.length > 1;
+                  const isExpanded = Boolean(expandedKeys[g.key]);
                   return (
-                    <tr key={inv.id} className="hover:bg-muted/20">
-                      <td className="px-4 py-3 font-semibold tabular-nums text-sky-700 dark:text-sky-400">
-                        {inv.invoiceNumber}
-                      </td>
-                      <td className="px-4 py-3 font-medium text-foreground">{inv.customerName}</td>
-                      <td className="px-4 py-3 text-muted-foreground">{meta.channel}</td>
-                      <td className={`px-4 py-3 tabular-nums ${overdue ? 'font-semibold text-rose-600 dark:text-rose-400' : 'text-muted-foreground'}`}>
-                        {formatDate(inv.dueDate)} {overdue ? '(Overdue)' : ''}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">{formatMoney(inv.total, currency)}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-emerald-700 dark:text-emerald-400">
-                        {formatMoney(inv.paidAmount, currency)}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums font-bold text-rose-700 dark:text-rose-400">
-                        {formatMoney(invoiceBalanceDue(inv), currency)}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => navigate(`/sales/invoices/${inv.id}`)}
-                          className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 cursor-pointer"
-                        >
-                          Collect
-                        </button>
-                      </td>
-                    </tr>
+                    <React.Fragment key={g.key}>
+                      <tr className="hover:bg-muted/20">
+                        <td className="px-4 py-3 align-top">
+                          {isMulti ? (
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2">
+                                <span className="rounded bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                                  {g.invoices.length} unpaid invoices
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedKeys((p) => ({ ...p, [g.key]: !p[g.key] }))
+                                  }
+                                  className="text-[11px] text-muted-foreground underline hover:text-foreground cursor-pointer"
+                                >
+                                  {isExpanded ? 'Hide' : 'Breakdown'}
+                                </button>
+                              </div>
+                              <div className="font-mono text-[11px] text-sky-700 dark:text-sky-400">
+                                {g.invoices.map((i) => i.invoiceNumber).join(', ')}
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/sales/invoices/${g.invoices[0].id}`)}
+                              className="font-semibold tabular-nums text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
+                            >
+                              {g.invoices[0].invoiceNumber}
+                            </button>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 align-top">
+                          <div className="font-medium text-foreground">{g.customerName}</div>
+                          {cust?.phone && <div className="text-[11px] text-muted-foreground">{cust.phone}</div>}
+                          {Number(cust?.creditBalance || 0) > 0.01 && (
+                            <div className="mt-0.5 inline-flex rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                              Credit: {formatMoney(Number(cust?.creditBalance || 0), currency)}
+                            </div>
+                          )}
+                        </td>
+                        <td className={`px-4 py-3 align-top tabular-nums ${overdue ? 'font-semibold text-rose-600 dark:text-rose-400' : 'text-muted-foreground'}`}>
+                          {formatDate(g.oldestDue)} {overdue ? '(Overdue)' : ''}
+                        </td>
+                        <td className="px-4 py-3 align-top text-right tabular-nums">{formatMoney(g.totalAmount, currency)}</td>
+                        <td className="px-4 py-3 align-top text-right tabular-nums text-emerald-700 dark:text-emerald-400">
+                          {formatMoney(g.totalPaid, currency)}
+                        </td>
+                        <td className="px-4 py-3 align-top text-right tabular-nums font-bold text-rose-700 dark:text-rose-400">
+                          {formatMoney(g.totalOwed, currency)}
+                        </td>
+                        <td className="px-4 py-3 align-top text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollectTarget({
+                                customerName: g.customerName,
+                                customer: cust,
+                                invoices: g.invoices,
+                              })
+                            }
+                            className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 cursor-pointer"
+                          >
+                            Collect
+                          </button>
+                        </td>
+                      </tr>
+                      {isMulti && isExpanded && (
+                        <tr className="bg-muted/20">
+                          <td colSpan={7} className="px-6 py-2.5">
+                            <div className="divide-y divide-border rounded-lg border border-border bg-card">
+                              {g.invoices.map((inv) => {
+                                const meta = parseMetaFromNotes(inv.notes);
+                                return (
+                                  <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                                    <div>
+                                      <button
+                                        type="button"
+                                        onClick={() => navigate(`/sales/invoices/${inv.id}`)}
+                                        className="font-mono font-semibold text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
+                                      >
+                                        {inv.invoiceNumber}
+                                      </button>
+                                      <span className="ml-2 text-muted-foreground">{meta.channel}</span>
+                                      <span className="ml-2 text-muted-foreground">Due {formatDate(inv.dueDate)}</span>
+                                    </div>
+                                    <div className="flex items-center gap-3 tabular-nums">
+                                      <span className="text-muted-foreground">
+                                        Total {formatMoney(inv.total, currency)} · Paid {formatMoney(inv.paidAmount, currency)}
+                                      </span>
+                                      <span className="font-semibold text-rose-700 dark:text-rose-400">
+                                        {formatMoney(invoiceBalanceDue(inv), currency)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => navigate(`/sales/invoices/${inv.id}`)}
+                                        className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-muted cursor-pointer"
+                                      >
+                                        Open
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })
               )}
@@ -2787,6 +2963,21 @@ export function WaterDebtorsPage() {
           </table>
         </div>
       </div>
+
+      <CollectDebtorPaymentModal
+        open={Boolean(collectTarget)}
+        onClose={() => setCollectTarget(null)}
+        customerName={collectTarget?.customerName || ''}
+        customer={collectTarget?.customer}
+        invoices={collectTarget?.invoices || []}
+        moneyAccounts={moneyAccounts}
+        currency={currency}
+        toast={toast}
+        onSuccess={async (summary) => {
+          await refreshWorkspace();
+          toast(summary, 'success');
+        }}
+      />
     </div>
   );
 }

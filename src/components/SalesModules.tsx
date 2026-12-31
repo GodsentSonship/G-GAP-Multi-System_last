@@ -131,6 +131,7 @@ import type {
   WhatsappSessionStatus,
 } from '../types/ggap';
 import { BlacklistInlineWarning, BlacklistedCustomerModal } from './BlacklistedCustomerAlert';
+import { CollectDebtorPaymentModal } from './CollectDebtorPaymentModal';
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
 import { WhatsappLinkSettingsCard } from './WhatsappLinkSettingsCard';
 import {
@@ -8770,6 +8771,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   );
   const [reference, setReference] = useState('');
   const [keepChangeAsCredit, setKeepChangeAsCredit] = useState(true);
+  const [allocateOtherUnpaid, setAllocateOtherUnpaid] = useState(true);
 
   useEffect(() => {
     if (moneyAccounts.length === 0) return;
@@ -8849,6 +8851,8 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
   async function recordPay(e: React.FormEvent) {
     e.preventDefault();
     try {
+      const hasOtherUnpaid = otherUnpaidInvoices.length > 0;
+      const shouldAllocateMulti = hasOtherUnpaid && allocateOtherUnpaid && Number(payAmount || balance) > balance + 0.01;
       const res = await api.recordPayment({
         invoiceId: inv!.id,
         amount: Number(payAmount || balance),
@@ -8856,18 +8860,35 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
         moneyAccountId: accountId,
         reference,
         keepChangeAsCredit,
+        ...(shouldAllocateMulti
+          ? {
+              allocateAcrossUnpaid: true,
+              targetInvoiceIds: [
+                inv!.id,
+                ...otherUnpaidInvoices
+                  .slice()
+                  .sort((a, b) =>
+                    String(a.dueDate || a.issueDate || '').localeCompare(String(b.dueDate || b.issueDate || ''))
+                  )
+                  .map((o) => o.id),
+              ],
+            }
+          : {}),
       });
       const recordedAmt = Number(res.payment?.amount || payAmount || balance);
+      const totalAmt = Number(res.totalApplied ?? res.appliedAmount ?? recordedAmt);
       const creditedAmt = Number(res.creditedAmount || 0);
       const changeBack = Number(res.changeReturned || 0);
+      const settledCount = res.settledInvoices?.length || 1;
       setPayAmount('');
       setReference('');
       setKeepChangeAsCredit(true);
+      setAllocateOtherUnpaid(true);
       const fallbackReviewUrl = `${payOrigin}/review/${res.invoice?.reviewToken || reviewToken}`;
       const fallbackReceiptUrl = `${payOrigin}/receipt/${res.payment.id}`;
       setLastPaymentLinks({
         receiptNumber: res.payment.receiptNumber,
-        amount: recordedAmt,
+        amount: settledCount > 1 ? Number(payAmount || totalAmt) : recordedAmt,
         creditedAmount: creditedAmt,
         receiptUrl: res.receiptUrl || fallbackReceiptUrl,
         reviewUrl: res.reviewUrl || fallbackReviewUrl,
@@ -8875,7 +8896,9 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
       });
       await refreshWorkspace();
       toast(
-        creditedAmt > 0.01
+        settledCount > 1
+          ? `Recorded ${formatMoney(totalAmt, currency)} across ${settledCount} invoices!${creditedAmt > 0.01 ? ` Excess ${formatMoney(creditedAmt, currency)} credited to account.` : ''}`
+          : creditedAmt > 0.01
           ? `Receipt ${res.payment.receiptNumber} recorded! Change of ${formatMoney(creditedAmt, currency)} credited to ${inv!.customerName}'s account.`
           : changeBack > 0.01
           ? `Receipt ${res.payment.receiptNumber} recorded (${formatMoney(recordedAmt, currency)}). Return ${formatMoney(changeBack, currency)} change to customer.`
@@ -9522,31 +9545,55 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
               className="h-10 rounded-md border border-input bg-background px-3 text-sm font-mono"
             />
           </div>
-          {Number(payAmount || 0) > balance + 0.01 && (
-            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-900 dark:text-emerald-200 space-y-2 tabular-nums">
-              <label className="flex items-start gap-2 cursor-pointer select-none font-medium">
-                <input
-                  type="checkbox"
-                  checked={keepChangeAsCredit}
-                  onChange={(e) => setKeepChangeAsCredit(e.target.checked)}
-                  className="size-4 mt-0.5 accent-emerald-600 shrink-0"
-                />
-                <span>
-                  Customer did not take change — credit{' '}
-                  <strong>{formatMoney(Math.round((Number(payAmount) - balance) * 100) / 100, currency)}</strong>{' '}
-                  to <strong>{inv.customerName}</strong>&apos;s account. It will be deducted automatically
-                  from their next invoice.
-                </span>
-              </label>
-              {!keepChangeAsCredit && (
-                <p className="text-[11px] text-amber-800 dark:text-amber-300 pl-6">
-                  Hand back{' '}
-                  <strong>{formatMoney(Math.round((Number(payAmount) - balance) * 100) / 100, currency)}</strong>{' '}
-                  change. Only <strong>{formatMoney(balance, currency)}</strong> will be recorded as received.
-                </p>
-              )}
-            </div>
-          )}
+          {Number(payAmount || 0) > balance + 0.01 && (() => {
+            const extraBeyondThis = Math.round((Number(payAmount) - balance) * 100) / 100;
+            const otherDebtApplied = allocateOtherUnpaid
+              ? Math.min(extraBeyondThis, previousDebtTotal)
+              : 0;
+            const trueExcess = Math.max(0, Math.round((extraBeyondThis - otherDebtApplied) * 100) / 100);
+            return (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-900 dark:text-emerald-200 space-y-2 tabular-nums">
+                {otherUnpaidInvoices.length > 0 && (
+                  <label className="flex items-start gap-2 cursor-pointer select-none font-medium">
+                    <input
+                      type="checkbox"
+                      checked={allocateOtherUnpaid}
+                      onChange={(e) => setAllocateOtherUnpaid(e.target.checked)}
+                      className="size-4 mt-0.5 accent-primary shrink-0"
+                    />
+                    <span>
+                      Apply the extra <strong>{formatMoney(Math.min(extraBeyondThis, previousDebtTotal), currency)}</strong> to{' '}
+                      <strong>{inv.customerName}</strong>&apos;s {otherUnpaidInvoices.length} other unpaid invoice{otherUnpaidInvoices.length === 1 ? '' : 's'} (total other debt: {formatMoney(previousDebtTotal, currency)}, oldest first).
+                    </span>
+                  </label>
+                )}
+                {trueExcess > 0.01 && (
+                  <>
+                    <label className="flex items-start gap-2 cursor-pointer select-none font-medium">
+                      <input
+                        type="checkbox"
+                        checked={keepChangeAsCredit}
+                        onChange={(e) => setKeepChangeAsCredit(e.target.checked)}
+                        className="size-4 mt-0.5 accent-emerald-600 shrink-0"
+                      />
+                      <span>
+                        Customer did not take change — credit{' '}
+                        <strong>{formatMoney(trueExcess, currency)}</strong>{' '}
+                        to <strong>{inv.customerName}</strong>&apos;s account. It will be deducted automatically
+                        from their next invoice.
+                      </span>
+                    </label>
+                    {!keepChangeAsCredit && (
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300 pl-6">
+                        Hand back <strong>{formatMoney(trueExcess, currency)}</strong> change. Only{' '}
+                        <strong>{formatMoney(balance + otherDebtApplied, currency)}</strong> will be recorded as received.
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })()}
           <button
             type="submit"
             className="min-h-[40px] rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground cursor-pointer"
@@ -9993,6 +10040,11 @@ export function DebtorsPage() {
     invoices: Invoice[];
   } | null>(null);
   const [recoverTarget, setRecoverTarget] = useState<Invoice | null>(null);
+  const [collectTarget, setCollectTarget] = useState<{
+    customerName: string;
+    customer?: Customer;
+    invoices: Invoice[];
+  } | null>(null);
   const bizId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'GHS';
   const bizMoneyAccounts = useMemo(
@@ -11197,6 +11249,11 @@ export function DebtorsPage() {
                         {cust?.phone && (
                           <div className="text-[11px] text-muted-foreground">{cust.phone}</div>
                         )}
+                        {Number(cust?.creditBalance || 0) > 0.01 && (
+                          <div className="mt-0.5 inline-flex items-center rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                            Credit: {formatMoney(Number(cust?.creditBalance || 0), currency)}
+                          </div>
+                        )}
                         {limit > 0 && (
                           <div className="mt-1 flex items-center gap-2">
                             <div className="h-1.5 w-24 rounded-full bg-muted overflow-hidden">
@@ -11284,7 +11341,20 @@ export function DebtorsPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => navigate(`/sales/invoices/${group.latestRow.inv.id}`)}
+                          onClick={() => {
+                            const allCustomerUnpaid = allUnpaid
+                              .filter(
+                                (r) =>
+                                  (r.inv.customerId || `name:${r.inv.customerName.trim().toLowerCase()}`) ===
+                                  group.key
+                              )
+                              .map((r) => r.inv);
+                            setCollectTarget({
+                              customerName: group.customerName,
+                              customer: cust,
+                              invoices: allCustomerUnpaid.length > 0 ? allCustomerUnpaid : group.rows.map((r) => r.inv),
+                            });
+                          }}
                           className="rounded-md bg-primary px-2.5 py-1 font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
                         >
                           Collect
@@ -11881,6 +11951,20 @@ export function DebtorsPage() {
         moneyAccounts={bizMoneyAccounts}
         currency={currency}
         onClose={() => setRecoverTarget(null)}
+      />
+      <CollectDebtorPaymentModal
+        open={Boolean(collectTarget)}
+        onClose={() => setCollectTarget(null)}
+        customerName={collectTarget?.customerName || ''}
+        customer={collectTarget?.customer}
+        invoices={collectTarget?.invoices || []}
+        moneyAccounts={bizMoneyAccounts}
+        currency={currency}
+        toast={toast}
+        onSuccess={async (summary) => {
+          await refreshWorkspace();
+          toast(summary);
+        }}
       />
     </div>
   );

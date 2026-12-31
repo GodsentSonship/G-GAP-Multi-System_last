@@ -4282,7 +4282,10 @@ async function startServer() {
       settledInvoices.push({
         invoiceNumber: targetInv.invoiceNumber,
         amountPaid: alloc,
-        remaining: Math.max(0, Math.round((targetInv.total - targetInv.paidAmount) * 100) / 100),
+        remaining: Math.max(
+          0,
+          Math.round((targetInv.total - Number(targetInv.creditApplied || 0) - targetInv.paidAmount) * 100) / 100
+        ),
       });
       remainingToAllocate = Math.round((remainingToAllocate - alloc) * 100) / 100;
     }
@@ -13945,7 +13948,8 @@ async function startServer() {
 
   app.post('/api/workspace/payments', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
-    const inv = db.invoices.find((i) => i.id === req.body.invoiceId);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const inv = db.invoices.find((i) => i.id === body.invoiceId);
     if (!inv) {
       res.status(404).json({ error: 'Invoice not found.' });
       return;
@@ -13958,23 +13962,77 @@ async function startServer() {
       });
       return;
     }
-    const remaining = getInvoiceRemainingPayable(inv);
-    if (remaining <= 0) {
-      res.status(400).json({ error: 'This invoice is already paid in full.' });
-      return;
+
+    const allocateAcrossUnpaid = Boolean(body.allocateAcrossUnpaid);
+    const requestedTargetIds = Array.isArray(body.targetInvoiceIds)
+      ? body.targetInvoiceIds.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+
+    const cust = db.customers.find((c) => c.id === inv.customerId && c.businessId === inv.businessId);
+    const sameCustomerInvoice = (other: Invoice) => {
+      if (other.businessId !== inv.businessId) return false;
+      if (other.status === 'draft' || other.status === 'written_off') return false;
+      if (cust) return other.customerId === cust.id;
+      if (inv.customerId && inv.customerId !== 'walk-in') return other.customerId === inv.customerId;
+      return other.id === inv.id;
+    };
+
+    const sortFifo = (a: Invoice, b: Invoice) => {
+      const dueCmp = String(a.dueDate || a.issueDate || '').localeCompare(
+        String(b.dueDate || b.issueDate || '')
+      );
+      if (dueCmp !== 0) return dueCmp;
+      return `${a.issueDate || ''}|${a.invoiceNumber}`.localeCompare(
+        `${b.issueDate || ''}|${b.invoiceNumber}`
+      );
+    };
+
+    let orderedTargets: Invoice[] = [];
+    if (allocateAcrossUnpaid || requestedTargetIds.length > 0) {
+      const eligible = (db.invoices || []).filter(
+        (other) => sameCustomerInvoice(other) && getInvoiceRemainingPayable(other) > 0.01
+      );
+      if (requestedTargetIds.length > 0) {
+        const orderMap = new Map<string, number>(requestedTargetIds.map((id, idx) => [id, idx]));
+        orderedTargets = eligible
+          .filter((other) => orderMap.has(other.id) || allocateAcrossUnpaid)
+          .sort((a, b) => {
+            const oa = orderMap.has(a.id) ? orderMap.get(a.id)! : 9999;
+            const ob = orderMap.has(b.id) ? orderMap.get(b.id)! : 9999;
+            if (oa !== ob) return oa - ob;
+            return sortFifo(a, b);
+          });
+      } else {
+        // Put oldest due unpaid invoices first (FIFO), ensuring the clicked invoice stays included
+        orderedTargets = eligible.sort(sortFifo);
+      }
+      if (orderedTargets.length === 0) {
+        res.status(400).json({ error: 'All invoices for this customer are already paid in full.' });
+        return;
+      }
+    } else {
+      const remaining = getInvoiceRemainingPayable(inv);
+      if (remaining <= 0) {
+        res.status(400).json({ error: 'This invoice is already paid in full.' });
+        return;
+      }
+      orderedTargets = [inv];
     }
-    const rawAmountInput = roundMoney2(req.body.amount);
+
+    const totalTargetRemaining = roundMoney2(
+      orderedTargets.reduce((sum, t) => sum + getInvoiceRemainingPayable(t), 0)
+    );
+    const rawAmountInput = roundMoney2(body.amount);
     if (!Number.isFinite(rawAmountInput) || rawAmountInput <= 0) {
       res.status(400).json({ error: 'Payment amount must be greater than zero.' });
       return;
     }
-    const keepChangeAsCredit = req.body.keepChangeAsCredit !== false;
-    const appliedAmount = Math.min(remaining, rawAmountInput);
-    const excessAmount = Math.max(0, roundMoney2(rawAmountInput - appliedAmount));
+    const keepChangeAsCredit = body.keepChangeAsCredit !== false;
+    const totalAppliedPlanned = Math.min(totalTargetRemaining, rawAmountInput);
+    const excessAmount = Math.max(0, roundMoney2(rawAmountInput - totalAppliedPlanned));
     const creditedAmount = keepChangeAsCredit ? excessAmount : 0;
     const changeReturned = keepChangeAsCredit ? 0 : excessAmount;
-    const rawAmount = keepChangeAsCredit ? rawAmountInput : appliedAmount;
-    const cust = db.customers.find((c) => c.id === inv.customerId);
+    const rawAmountTotal = keepChangeAsCredit ? rawAmountInput : totalAppliedPlanned;
     if (creditedAmount > 0.01 && !cust) {
       res.status(400).json({
         error:
@@ -13984,15 +14042,15 @@ async function startServer() {
     }
 
     const payMethod = (
-      req.body.method === 'cash' ||
-      req.body.method === 'bank_transfer' ||
-      req.body.method === 'card'
-        ? req.body.method
+      body.method === 'cash' ||
+      body.method === 'bank_transfer' ||
+      body.method === 'card'
+        ? body.method
         : 'mobile_money'
     ) as 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
     const desiredKind =
       payMethod === 'cash' ? 'cash' : payMethod === 'mobile_money' ? 'momo' : 'bank';
-    const requestedAccId = String(req.body.moneyAccountId || '').trim();
+    const requestedAccId = String(body.moneyAccountId || '').trim();
     const targetAccount = requestedAccId
       ? db.moneyAccounts.find((m) => m.id === requestedAccId && m.businessId === inv.businessId)
       : db.moneyAccounts.find((m) => m.businessId === inv.businessId && m.kind === desiredKind) ||
@@ -14001,13 +14059,14 @@ async function startServer() {
       res.status(400).json({ error: 'Selected money account does not belong to this business.' });
       return;
     }
-    const normalizedRef = String(req.body.reference || '').trim();
+    const normalizedRef = String(body.reference || '').trim();
     if (normalizedRef) {
-      const dupPayment = db.payments.find(
-        (p) =>
-          p.businessId === inv.businessId &&
-          String(p.reference || '').trim().toLowerCase() === normalizedRef.toLowerCase()
-      );
+      const refLower = normalizedRef.toLowerCase();
+      const dupPayment = db.payments.find((p) => {
+        if (p.businessId !== inv.businessId) return false;
+        const pRef = String(p.reference || '').trim().toLowerCase();
+        return pRef === refLower || pRef.startsWith(`${refLower}:`);
+      });
       if (dupPayment) {
         res.status(409).json({
           error: `Duplicate transaction reference "${normalizedRef}". Already recorded on receipt ${dupPayment.receiptNumber} (${dupPayment.paymentDate}).`,
@@ -14019,51 +14078,113 @@ async function startServer() {
       targetAccount?.id ||
       (desiredKind === 'cash' ? 'acc-cash' : desiredKind === 'bank' ? 'acc-bank' : 'acc-momo');
     const nowIso = new Date().toISOString();
-    const paymentDate = req.body.paymentDate || nowIso.slice(0, 10);
-    const baseNote = String(req.body.notes || '').trim();
-    const noteWithCredit =
-      creditedAmount > 0
-        ? [
-            baseNote,
-            `GHS ${appliedAmount.toFixed(2)} applied to ${inv.invoiceNumber}; GHS ${creditedAmount.toFixed(2)} excess credited to customer account`,
-          ]
-            .filter(Boolean)
-            .join(' · ')
-        : baseNote;
+    const paymentDate = String(body.paymentDate || nowIso.slice(0, 10));
+    const baseNote = String(body.notes || '').trim();
 
-    const payment = {
-      id: `pay-${Date.now()}`,
-      businessId: inv.businessId,
-      invoiceId: inv.id,
-      invoiceNumber: inv.invoiceNumber,
-      customerId: inv.customerId,
-      customerName: inv.customerName,
-      receiptNumber: nextUniquePrefixedCode(
-        db.payments.map((p) => p.receiptNumber),
-        'RCT-2026-',
-        4,
-        4
-      ),
-      paymentDate,
-      amount: rawAmount,
-      appliedAmount,
-      ...(creditedAmount > 0 ? { creditedAmount } : {}),
-      method: payMethod,
-      reference: normalizedRef,
-      notes: noteWithCredit,
-      moneyAccountId: defaultAcc,
-      createdAt: nowIso,
-    };
-    db.payments.unshift(payment);
+    let remainingToAllocate = totalAppliedPlanned;
+    const allocatedPairs: Array<{ inv: Invoice; alloc: number }> = [];
+    for (const t of orderedTargets) {
+      if (remainingToAllocate <= 0.005) break;
+      const owed = getInvoiceRemainingPayable(t);
+      if (owed <= 0.005) continue;
+      const alloc = roundMoney2(Math.min(owed, remainingToAllocate));
+      if (alloc <= 0.005) continue;
+      allocatedPairs.push({ inv: t, alloc });
+      remainingToAllocate = roundMoney2(remainingToAllocate - alloc);
+    }
 
-    const netPayable = getInvoiceNetPayableAmount(inv);
-    inv.paidAmount = Math.min(netPayable, roundMoney2(inv.paidAmount + appliedAmount));
-    inv.status =
-      inv.paidAmount + Number(inv.creditApplied || 0) >= inv.total - 0.01 ? 'paid' : 'partial';
+    if (allocatedPairs.length === 0) {
+      res.status(400).json({ error: 'No collectible balance found to apply this payment to.' });
+      return;
+    }
+
+    const isMultiSettlement = allocatedPairs.length > 1;
+    const settledInvoices: Array<{
+      invoiceId: string;
+      invoiceNumber: string;
+      amountPaid: number;
+      remaining: number;
+      status: string;
+    }> = [];
+    const createdPayments: Array<(typeof db.payments)[number]> = [];
+    let totalApplied = 0;
+
+    for (let idx = 0; idx < allocatedPairs.length; idx += 1) {
+      const { inv: targetInv, alloc } = allocatedPairs[idx];
+      const isLast = idx === allocatedPairs.length - 1;
+      const isFirst = idx === 0;
+      const creditOnThis = isLast ? creditedAmount : 0;
+      const paymentAmt = roundMoney2(alloc + creditOnThis);
+      const refForRow = normalizedRef
+        ? isFirst
+          ? normalizedRef
+          : `${normalizedRef}:${targetInv.id}`
+        : '';
+
+      const noteParts: string[] = [];
+      if (baseNote) noteParts.push(baseNote);
+      if (isMultiSettlement) {
+        noteParts.push(
+          `Consolidated payment (GHS ${rawAmountTotal.toFixed(2)} across ${allocatedPairs.length} invoices)`
+        );
+      }
+      if (creditOnThis > 0) {
+        noteParts.push(
+          `GHS ${alloc.toFixed(2)} applied to ${targetInv.invoiceNumber}; GHS ${creditOnThis.toFixed(2)} excess credited to customer account`
+        );
+      }
+
+      const payment = {
+        id: `pay-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        businessId: targetInv.businessId,
+        invoiceId: targetInv.id,
+        invoiceNumber: targetInv.invoiceNumber,
+        customerId: targetInv.customerId,
+        customerName: targetInv.customerName,
+        receiptNumber: nextUniquePrefixedCode(
+          db.payments.map((p) => p.receiptNumber),
+          'RCT-2026-',
+          4,
+          4
+        ),
+        paymentDate,
+        amount: paymentAmt,
+        appliedAmount: alloc,
+        ...(creditOnThis > 0 ? { creditedAmount: creditOnThis } : {}),
+        method: payMethod,
+        reference: refForRow,
+        notes: noteParts.join(' · '),
+        moneyAccountId: defaultAcc,
+        createdAt: nowIso,
+      };
+      db.payments.unshift(payment);
+      createdPayments.push(payment);
+
+      const netPayable = getInvoiceNetPayableAmount(targetInv);
+      targetInv.paidAmount = Math.min(netPayable, roundMoney2(targetInv.paidAmount + alloc));
+      targetInv.status =
+        targetInv.paidAmount + Number(targetInv.creditApplied || 0) >= targetInv.total - 0.01
+          ? 'paid'
+          : 'partial';
+      totalApplied = roundMoney2(totalApplied + alloc);
+
+      settledInvoices.push({
+        invoiceId: targetInv.id,
+        invoiceNumber: targetInv.invoiceNumber,
+        amountPaid: alloc,
+        remaining: getInvoiceRemainingPayable(targetInv),
+        status: targetInv.status,
+      });
+    }
+
+    const primaryPayment = createdPayments[0];
+    const primaryInv = allocatedPairs[0].inv;
 
     if (cust) {
-      cust.balance = Math.max(0, roundMoney2(cust.balance - appliedAmount));
+      cust.balance = Math.max(0, roundMoney2(cust.balance - totalApplied));
       if (creditedAmount > 0) {
+        const lastPayment = createdPayments[createdPayments.length - 1];
+        const lastInv = allocatedPairs[allocatedPairs.length - 1].inv;
         cust.creditBalance = roundMoney2((cust.creditBalance || 0) + creditedAmount);
         const custCreditAcc = ensureCustomerCreditAccount(db, inv.businessId);
         custCreditAcc.balance = roundMoney2(custCreditAcc.balance + creditedAmount);
@@ -14074,81 +14195,110 @@ async function startServer() {
           customerName: cust.name,
           type: 'overpayment',
           amount: creditedAmount,
-          invoiceId: inv.id,
-          invoiceNumber: inv.invoiceNumber,
-          paymentId: payment.id,
-          receiptNumber: payment.receiptNumber,
+          invoiceId: lastInv.id,
+          invoiceNumber: lastInv.invoiceNumber,
+          paymentId: lastPayment.id,
+          receiptNumber: lastPayment.receiptNumber,
           entryDate: paymentDate,
-          notes: `Overpayment on ${inv.invoiceNumber} (${payment.receiptNumber}) credited to account`,
+          notes: `Overpayment on ${isMultiSettlement ? 'consolidated debt payment' : lastInv.invoiceNumber} (${lastPayment.receiptNumber}) credited to account`,
           recordedBy: req.authUser!.fullName,
           createdAt: nowIso,
         });
       }
     }
     const blacklistCleared = maybeAutoClearUnpaidBlacklist(db, cust, req.authUser!.fullName);
-    if (targetAccount) targetAccount.balance = roundMoney2(targetAccount.balance + rawAmount);
+    if (targetAccount) targetAccount.balance = roundMoney2(targetAccount.balance + rawAmountTotal);
     const arAcc = db.ledgerAccounts.find(
       (a) => a.businessId === inv.businessId && a.code === '1100'
     );
-    if (arAcc) arAcc.balance = Math.max(0, roundMoney2(arAcc.balance - appliedAmount));
+    if (arAcc) arAcc.balance = Math.max(0, roundMoney2(arAcc.balance - totalApplied));
     const cashAcc = db.ledgerAccounts.find(
       (a) => a.businessId === inv.businessId && a.code === '1000'
     );
-    if (cashAcc) cashAcc.balance = roundMoney2(cashAcc.balance + rawAmount);
+    if (cashAcc) cashAcc.balance = roundMoney2(cashAcc.balance + rawAmountTotal);
 
+    const remainingCustomerDebt = roundMoney2(
+      (db.invoices || [])
+        .filter((other) => sameCustomerInvoice(other))
+        .reduce((sum, other) => sum + getInvoiceRemainingPayable(other), 0)
+    );
+
+    const invSummaryLabel = settledInvoices.map((s) => `${s.invoiceNumber} (${s.amountPaid.toFixed(2)})`).join(', ');
     appendAudit(
       db,
       req.authUser!,
       'recorded payment',
-      `${payment.receiptNumber} (GHS ${rawAmount.toFixed(2)})`,
-      `${inv.customerName} on ${inv.invoiceNumber}${creditedAmount > 0 ? ` — GHS ${appliedAmount.toFixed(2)} applied, GHS ${creditedAmount.toFixed(2)} credited to account` : ''}`
+      `${primaryPayment.receiptNumber} (GHS ${rawAmountTotal.toFixed(2)})`,
+      isMultiSettlement
+        ? `${primaryInv.customerName} across ${settledInvoices.length} invoices: ${invSummaryLabel}${creditedAmount > 0 ? ` — GHS ${creditedAmount.toFixed(2)} credited to account` : ''}`
+        : `${primaryInv.customerName} on ${primaryInv.invoiceNumber}${creditedAmount > 0 ? ` — GHS ${totalApplied.toFixed(2)} applied, GHS ${creditedAmount.toFixed(2)} credited to account` : ''}`
     );
+
     const bizForSms = db.businesses.find((b) => b.id === inv.businessId);
-    const revToken = ensureInvoiceReviewToken(inv);
+    const revToken = ensureInvoiceReviewToken(primaryInv);
     const baseUrl = getPaymentBaseUrl(bizForSms, req);
-    const receiptUrl = `${baseUrl}/receipt/${payment.id}`;
-    const receiptDownloadUrl = `${baseUrl}/receipt/${payment.id}?download=1`;
+    const receiptUrl = `${baseUrl}/receipt/${primaryPayment.id}`;
+    const receiptDownloadUrl = `${baseUrl}/receipt/${primaryPayment.id}?download=1`;
     const reviewUrl = `${baseUrl}/review/${revToken}`;
     const smsSent = Boolean(
-      (inv.status as string) !== 'written_off' &&
+      (primaryInv.status as string) !== 'written_off' &&
         bizForSms?.smsSettings?.enabled &&
         bizForSms.smsSettings.sendPaymentReceiptAlert !== false &&
         bizForSms.smsSettings.apiKey &&
         cust?.phone
     );
     if (smsSent && bizForSms && cust?.phone) {
-      const rem = getInvoiceRemainingPayable(inv);
-      const statusText =
-        inv.status === 'paid' ? 'Paid in full' : `Balance: ${bizForSms.currency} ${rem.toFixed(2)}`;
+      const custName = String(cust.name || primaryInv.customerName || 'Customer').trim();
       const creditSms =
         creditedAmount > 0
           ? ` Excess ${bizForSms.currency} ${creditedAmount.toFixed(2)} credited to your account (available credit: ${bizForSms.currency} ${Number(cust?.creditBalance || 0).toFixed(2)}).`
           : '';
-      const custName = String(cust.name || inv.customerName || 'Customer').trim();
-      const smsBody = `${custName}, thank you for paying ${bizForSms.currency} ${rawAmount.toFixed(2)} for ${inv.invoiceNumber} at ${bizForSms.name}. ${statusText}.${creditSms} Receipt: ${receiptDownloadUrl} · Rate our service: ${reviewUrl}`;
+      let smsBody = '';
+      if (isMultiSettlement) {
+        const invList = settledInvoices.map((s) => s.invoiceNumber).join(', ');
+        const statusText =
+          remainingCustomerDebt <= 0.01
+            ? 'All invoices paid in full'
+            : `Remaining total debt: ${bizForSms.currency} ${remainingCustomerDebt.toFixed(2)}`;
+        smsBody = `${custName}, thank you for paying ${bizForSms.currency} ${rawAmountTotal.toFixed(2)} toward ${invList} at ${bizForSms.name}. ${statusText}.${creditSms} Receipt: ${receiptDownloadUrl} · Rate our service: ${reviewUrl}`;
+      } else {
+        const rem = getInvoiceRemainingPayable(primaryInv);
+        const statusText =
+          primaryInv.status === 'paid' ? 'Paid in full' : `Balance: ${bizForSms.currency} ${rem.toFixed(2)}`;
+        smsBody = `${custName}, thank you for paying ${bizForSms.currency} ${rawAmountTotal.toFixed(2)} for ${primaryInv.invoiceNumber} at ${bizForSms.name}. ${statusText}.${creditSms} Receipt: ${receiptDownloadUrl} · Rate our service: ${reviewUrl}`;
+      }
       void sendSmsViaGateway(bizForSms, cust.phone, smsBody);
     }
     if (cust?.email) {
       const mail = buildPaymentReceiptEmail({
         orgName: bizForSms?.name || db.settings.groupName || "G'GAP Group",
         currency: bizForSms?.currency || 'GHS',
-        customerName: payment.customerName,
-        receiptNumber: payment.receiptNumber,
-        invoiceNumber: inv.invoiceNumber,
-        amount: rawAmount,
-        remaining: getInvoiceRemainingPayable(inv),
-        status: inv.status,
-        method: payment.method,
+        customerName: primaryPayment.customerName,
+        receiptNumber: primaryPayment.receiptNumber,
+        invoiceNumber: isMultiSettlement
+          ? settledInvoices.map((s) => s.invoiceNumber).join(', ')
+          : primaryInv.invoiceNumber,
+        amount: rawAmountTotal,
+        remaining: isMultiSettlement ? remainingCustomerDebt : getInvoiceRemainingPayable(primaryInv),
+        status: isMultiSettlement
+          ? remainingCustomerDebt <= 0.01
+            ? 'paid'
+            : 'partial'
+          : primaryInv.status,
+        method: primaryPayment.method,
         receiptUrl,
         reviewUrl,
       });
       void sendTransactionalEmail(db, {
         businessId: inv.businessId,
         to: cust.email,
-        recipientName: payment.customerName,
+        recipientName: primaryPayment.customerName,
         scope: 'payment',
-        applicationId: payment.id,
-        stage: inv.status === 'paid' ? 'payment_paid' : 'payment_partial',
+        applicationId: primaryPayment.id,
+        stage:
+          (isMultiSettlement ? remainingCustomerDebt <= 0.01 : primaryInv.status === 'paid')
+            ? 'payment_paid'
+            : 'payment_partial',
         subject: mail.subject,
         text: mail.text,
         html: mail.html,
@@ -14156,23 +14306,28 @@ async function startServer() {
     }
     saveDb(db);
     broadcastWorkspaceEvent(db, inv.businessId, 'payment:recorded', {
-      paymentId: payment.id,
-      receiptNumber: payment.receiptNumber,
-      invoiceId: inv.id,
-      invoiceNumber: inv.invoiceNumber,
-      invoiceStatus: inv.status,
-      amount: rawAmount,
-      customerName: payment.customerName,
+      paymentId: primaryPayment.id,
+      receiptNumber: primaryPayment.receiptNumber,
+      invoiceId: primaryInv.id,
+      invoiceNumber: isMultiSettlement
+        ? settledInvoices.map((s) => s.invoiceNumber).join(', ')
+        : primaryInv.invoiceNumber,
+      invoiceStatus: primaryInv.status,
+      amount: rawAmountTotal,
+      customerName: primaryPayment.customerName,
       source: 'desk',
       receiptUrl,
       reviewUrl,
     });
     res.status(201).json({
-      payment,
-      invoice: inv,
-      appliedAmount,
+      payment: primaryPayment,
+      invoice: primaryInv,
+      appliedAmount: totalApplied,
+      totalApplied,
       creditedAmount,
       changeReturned,
+      remainingCustomerDebt,
+      settledInvoices,
       customerCreditBalance: roundMoney2(cust?.creditBalance || 0),
       receiptUrl,
       receiptDownloadUrl,

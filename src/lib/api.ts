@@ -1295,9 +1295,18 @@ export const api = {
       payment: Payment;
       invoice: Invoice;
       appliedAmount?: number;
+      totalApplied?: number;
       creditedAmount?: number;
       changeReturned?: number;
+      remainingCustomerDebt?: number;
       customerCreditBalance?: number;
+      settledInvoices?: Array<{
+        invoiceId: string;
+        invoiceNumber: string;
+        amountPaid: number;
+        remaining: number;
+        status: string;
+      }>;
       receiptUrl?: string;
       receiptDownloadUrl?: string;
       reviewUrl?: string;
