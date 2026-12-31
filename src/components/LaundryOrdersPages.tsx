@@ -1353,7 +1353,7 @@ export function LaundryQuotationDetailPage({ quoteId }: { quoteId: string }) {
             <Printer className="size-3.5" />
             Print
           </button>
-          {qt.status !== 'converted' && (
+          {qt.status !== 'converted' ? (
             <>
               <button
                 type="button"
@@ -1382,6 +1382,23 @@ export function LaundryQuotationDetailPage({ quoteId }: { quoteId: string }) {
                 Convert to Order Ticket
               </button>
             </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                const matchInv = (workspace?.invoices || []).find(
+                  (i) =>
+                    i.businessId === qt.businessId &&
+                    (i.id === qt.convertedInvoiceId ||
+                      i.convertedFromQuoteId === qt.id ||
+                      (i.notes || '').includes(`Converted from ${qt.quoteNumber}`))
+                );
+                navigate(matchInv ? `/sales/invoices/${matchInv.id}` : '/sales/invoices');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
+            >
+              Open invoice →
+            </button>
           )}
         </div>
       </div>

@@ -996,34 +996,53 @@ export function WaterQuotationDetailPage({ quoteId }: { quoteId: string }) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {qt.status !== 'converted' && (
+          {qt.status !== 'converted' ? (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleConvert}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                Convert to Invoice
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleSendSms}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-muted cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Send SMS
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(`/sales/quotations/${qt.id}/edit`)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-muted cursor-pointer"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Edit
+              </button>
+            </>
+          ) : (
             <button
               type="button"
-              disabled={busy}
-              onClick={handleConvert}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+              onClick={() => {
+                const matchInv = (workspace?.invoices || []).find(
+                  (i) =>
+                    i.businessId === qt.businessId &&
+                    (i.id === qt.convertedInvoiceId ||
+                      i.convertedFromQuoteId === qt.id ||
+                      (i.notes || '').includes(`Converted from ${qt.quoteNumber}`))
+                );
+                navigate(matchInv ? `/sales/invoices/${matchInv.id}` : '/sales/invoices');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 cursor-pointer"
             >
-              <ArrowRightLeft className="h-3.5 w-3.5" />
-              Convert to Invoice
+              Open invoice →
             </button>
           )}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleSendSms}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-muted cursor-pointer"
-          >
-            <Send className="h-3.5 w-3.5" />
-            Send SMS
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate(`/sales/quotations/${qt.id}/edit`)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-muted cursor-pointer"
-          >
-            <Pencil className="h-3.5 w-3.5" />
-            Edit
-          </button>
           <button
             type="button"
             onClick={() => {
