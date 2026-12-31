@@ -727,6 +727,7 @@ export function LaundryQuotationsPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return quotes.filter((qt) => {
+      if (qt.status === 'converted') return false;
       if (statusFilter !== 'all' && qt.status !== statusFilter) return false;
       if (!q) return true;
       return `${qt.quoteNumber} ${qt.customerName} ${qt.subject || ''} ${qt.jobReference || ''}`
@@ -808,17 +809,21 @@ export function LaundryQuotationsPage() {
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="rounded-xl border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">Total Quotes</div>
-          <div className="mt-1 text-2xl font-bold text-foreground">{stats.total}</div>
+          <div className="text-xs font-medium text-muted-foreground">Open Quotes</div>
+          <div className="mt-1 text-2xl font-bold text-foreground">{stats.total - stats.converted}</div>
         </div>
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="text-xs font-medium text-muted-foreground">Open Pipeline Value</div>
           <div className="mt-1 text-2xl font-bold text-primary">{formatMoney(stats.pendingVal, currency)}</div>
         </div>
-        <div className="rounded-xl border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">Converted to Tickets</div>
+        <button
+          type="button"
+          onClick={() => navigate('/sales/invoices')}
+          className="text-left rounded-xl border border-border bg-card p-4 hover:border-primary/40 hover:bg-muted/20 transition-colors cursor-pointer"
+        >
+          <div className="text-xs font-medium text-muted-foreground">Moved to Invoices (View →)</div>
           <div className="mt-1 text-2xl font-bold text-emerald-600 dark:text-emerald-400">{stats.converted}</div>
-        </div>
+        </button>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -842,7 +847,6 @@ export function LaundryQuotationsPage() {
           <option value="sent">Sent</option>
           <option value="accepted">Accepted</option>
           <option value="declined">Declined</option>
-          <option value="converted">Converted</option>
         </select>
       </div>
 

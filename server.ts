@@ -12496,6 +12496,18 @@ async function startServer() {
     const discountTotal = qt.discountTotal ?? 0;
     const taxAmount = qt.taxAmount ?? 0;
     const netRevenue = Math.max(0, Math.round((subtotal - discountTotal) * 100) / 100);
+    const issueDate = new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
+    const cust = db.customers.find((c) => c.id === qt.customerId);
+    const availableCredit = cust ? Math.max(0, roundMoney2(cust.creditBalance || 0)) : 0;
+    const creditToApply = Math.min(Number(qt.total || 0), availableCredit);
+    const billPayableAfterCredit = Math.max(0, roundMoney2(Number(qt.total || 0) - creditToApply));
+    const invStatus: 'sent' | 'partial' | 'paid' =
+      creditToApply >= Number(qt.total || 0) - 0.01 && Number(qt.total || 0) > 0
+        ? 'paid'
+        : creditToApply > 0.01
+        ? 'partial'
+        : 'sent';
     const inv = {
       id: `inv-${Date.now()}`,
       businessId: qt.businessId,
@@ -12509,7 +12521,7 @@ async function startServer() {
       ...(qt.deliveryDate ? { deliveryDate: qt.deliveryDate } : {}),
       ...(qt.artworkStatus ? { artworkStatus: qt.artworkStatus } : {}),
       invoiceNumber: invNum,
-      issueDate: new Date().toISOString().slice(0, 10),
+      issueDate,
       dueDate: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10),
       lines: qt.lines,
       subtotal,
@@ -12535,22 +12547,72 @@ async function startServer() {
           }
         : {}),
       total: qt.total,
+      ...(creditToApply > 0 ? { creditApplied: creditToApply } : {}),
       paidAmount: 0,
-      status: 'sent' as const,
+      status: invStatus,
+      convertedFromQuoteId: qt.id,
+      convertedFromQuoteNumber: qt.quoteNumber,
       qrToken: `qr-${invNum.toLowerCase()}`,
       reviewToken: generateReviewToken(),
       notes: qt.notes ? `${qt.notes} (Converted from ${qt.quoteNumber})` : `Converted from ${qt.quoteNumber}`,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
+    qt.convertedInvoiceId = inv.id;
+    qt.convertedInvoiceNumber = inv.invoiceNumber;
     db.invoices.unshift(inv);
     syncWaterFinishedGoodsForInvoice(db, inv, 'deduct', req.authUser!.fullName);
-    const cust = db.customers.find((c) => c.id === qt.customerId);
-    if (cust) cust.balance = Math.round((cust.balance + inv.total) * 100) / 100;
+    if (cust) cust.balance = roundMoney2(cust.balance + billPayableAfterCredit);
     const revAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '4000');
-    if (revAcc) revAcc.balance = Math.round((revAcc.balance + netRevenue) * 100) / 100;
+    if (revAcc) revAcc.balance = roundMoney2(revAcc.balance + netRevenue);
     const arAcc = db.ledgerAccounts.find((a) => a.businessId === inv.businessId && a.code === '1100');
-    if (arAcc) arAcc.balance = Math.round((arAcc.balance + inv.total) * 100) / 100;
-    appendAudit(db, req.authUser!, 'converted quotation', qt.quoteNumber, `Created ${inv.invoiceNumber}`);
+    if (arAcc) arAcc.balance = roundMoney2(arAcc.balance + billPayableAfterCredit);
+    if (creditToApply > 0 && cust) {
+      cust.creditBalance = Math.max(0, roundMoney2((cust.creditBalance || 0) - creditToApply));
+      const custCreditAcc = ensureCustomerCreditAccount(db, inv.businessId);
+      custCreditAcc.balance = Math.max(0, roundMoney2(custCreditAcc.balance - creditToApply));
+      pushCustomerCreditEntry(db, {
+        id: `ccr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        businessId: inv.businessId,
+        customerId: cust.id,
+        customerName: cust.name,
+        type: 'applied_to_invoice',
+        amount: creditToApply,
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        entryDate: issueDate,
+        notes: `Account credit deducted from ${inv.invoiceNumber} (converted from ${qt.quoteNumber})`,
+        recordedBy: req.authUser!.fullName,
+        createdAt: nowIso,
+      });
+    }
+    const biz = db.businesses.find((b) => b.id === inv.businessId);
+    if (
+      biz?.smsSettings?.enabled &&
+      biz.smsSettings.sendInvoiceAlert &&
+      biz.smsSettings.apiKey &&
+      cust?.phone
+    ) {
+      const baseUrl = getPaymentBaseUrl(biz, req);
+      const payUrl = `${baseUrl}/pay/${encodeURIComponent(inv.id)}`;
+      const reviewUrl = `${baseUrl}/review/${ensureInvoiceReviewToken(inv)}`;
+      const custName = String(cust.name || inv.customerName || 'Customer').trim();
+      const creditNote =
+        creditToApply > 0
+          ? ` Old credit deducted: -${biz.currency} ${creditToApply.toFixed(2)}. Bill payable: ${biz.currency} ${billPayableAfterCredit.toFixed(2)}.`
+          : '';
+      const smsMsg =
+        billPayableAfterCredit > 0.01
+          ? `${custName}, your quotation ${qt.quoteNumber} at ${biz.name} is now invoice ${inv.invoiceNumber} (${biz.currency} ${Number(inv.total || 0).toFixed(2)}).${creditNote} Balance due: ${biz.currency} ${billPayableAfterCredit.toFixed(2)}. Pay here: ${payUrl}`
+          : `${custName}, thank you! Your quotation ${qt.quoteNumber} at ${biz.name} is now invoice ${inv.invoiceNumber} (${biz.currency} ${Number(inv.total || 0).toFixed(2)}) and is paid in full with your account credit. Rate our service: ${reviewUrl}`;
+      void sendSmsViaGateway(biz, cust.phone, smsMsg);
+    }
+    appendAudit(
+      db,
+      req.authUser!,
+      'converted quotation',
+      qt.quoteNumber,
+      `Created ${inv.invoiceNumber}${creditToApply > 0 ? ` (Credit deducted: GHS ${creditToApply.toFixed(2)}, Payable: GHS ${billPayableAfterCredit.toFixed(2)})` : ''}`
+    );
     saveDb(db);
     broadcastWorkspaceEvent(db, qt.businessId, 'workspace:updated', {
       reason: 'quotation_converted',

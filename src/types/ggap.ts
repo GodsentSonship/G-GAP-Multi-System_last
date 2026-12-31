@@ -516,6 +516,8 @@ export interface Invoice {
   lastDebtorSmsDate?: string;
   isOpeningBalance?: boolean;
   sourceSystem?: string;
+  convertedFromQuoteId?: string;
+  convertedFromQuoteNumber?: string;
   notes: string;
   createdAt: string;
   updatedAt?: string;
@@ -557,6 +559,8 @@ export interface Quotation {
   customTaxes?: AppliedCustomTax[];
   total: number;
   status: 'draft' | 'sent' | 'accepted' | 'declined' | 'converted';
+  convertedInvoiceId?: string;
+  convertedInvoiceNumber?: string;
   respondedAt?: string;
   customerResponseNote?: string;
   smsSentAt?: string;

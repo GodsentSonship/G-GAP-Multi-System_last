@@ -4758,6 +4758,7 @@ export function QuotationsPage() {
   const quotations = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = allQuotes
+      .filter((qt) => qt.status !== 'converted')
       .filter((qt) => statusFilter === 'all' || qt.status === statusFilter)
       .filter(
         (qt) =>
@@ -4865,12 +4866,18 @@ export function QuotationsPage() {
           <div className="text-xs font-medium tracking-wide text-muted-foreground">Open estimates</div>
           <div className="text-2xl font-semibold tabular-nums">{formatMoney(kpis.activeValue, currency)}</div>
         </div>
-        <div className="rounded-xl border border-border bg-card p-4 space-y-1">
-          <div className="text-xs font-medium tracking-wide text-muted-foreground">Converted to invoices</div>
+        <button
+          type="button"
+          onClick={() => navigate('/sales/invoices')}
+          className="text-left rounded-xl border border-border bg-card p-4 space-y-1 transition-colors hover:border-primary/40 hover:bg-muted/20 cursor-pointer"
+        >
+          <div className="text-xs font-medium tracking-wide text-muted-foreground">
+            Moved to invoices (View →)
+          </div>
           <div className="text-2xl font-semibold tabular-nums text-primary">
             {formatMoney(kpis.convertedValue, currency)}
           </div>
-        </div>
+        </button>
       </div>
 
       {allQuotes.some((q) => q.status === 'accepted') && (
@@ -4916,7 +4923,6 @@ export function QuotationsPage() {
           { value: 'sent', label: 'Sent' },
           { value: 'accepted', label: 'Accepted' },
           { value: 'declined', label: 'Declined' },
-          { value: 'converted', label: 'Converted' },
         ]}
         sortValue={sortBy}
         onSortChange={setSortBy}
@@ -5261,7 +5267,7 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
               Mark accepted
             </button>
           )}
-          {qt.status !== 'converted' && (
+          {qt.status !== 'converted' ? (
             <button
               type="button"
               disabled={busy}
@@ -5269,6 +5275,23 @@ export function QuotationDetailPage({ quoteId }: { quoteId: string }) {
               className="min-h-[38px] rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:bg-primary/90 cursor-pointer"
             >
               Convert to invoice →
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                const matchInv = (workspace?.invoices || []).find(
+                  (i) =>
+                    i.businessId === qt.businessId &&
+                    (i.id === qt.convertedInvoiceId ||
+                      i.convertedFromQuoteId === qt.id ||
+                      (i.notes || '').includes(`Converted from ${qt.quoteNumber}`))
+                );
+                navigate(matchInv ? `/sales/invoices/${matchInv.id}` : '/sales/invoices');
+              }}
+              className="min-h-[38px] rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:bg-primary/90 cursor-pointer"
+            >
+              Open invoice →
             </button>
           )}
           {isCeo && qt.status !== 'converted' && (
@@ -5603,7 +5626,9 @@ export function InvoicesPage() {
       .filter(
         (i) =>
           !q ||
-          `${i.invoiceNumber} ${i.customerName} ${i.subject || ''}`.toLowerCase().includes(q)
+          `${i.invoiceNumber} ${i.customerName} ${i.subject || ''} ${i.convertedFromQuoteNumber || ''} ${i.notes || ''}`
+            .toLowerCase()
+            .includes(q)
       );
     if (sortBy === 'balance_desc') {
       return [...list].sort(
@@ -5796,7 +5821,17 @@ export function InvoicesPage() {
                     className="hover:bg-muted/40 cursor-pointer"
                   >
                     <td className="px-4 py-3 font-mono font-semibold text-primary whitespace-nowrap">
-                      {inv.invoiceNumber}
+                      <div>{inv.invoiceNumber}</div>
+                      {(() => {
+                        const fromQuote =
+                          inv.convertedFromQuoteNumber ||
+                          inv.notes?.match(/Converted from ([A-Z0-9-]+)/i)?.[1];
+                        return fromQuote ? (
+                          <div className="text-[11px] font-normal text-muted-foreground">
+                            From {fromQuote}
+                          </div>
+                        ) : null;
+                      })()}
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-medium">{inv.customerName}</div>

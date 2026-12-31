@@ -189,6 +189,7 @@ export function WaterQuotationsPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return quotes.filter((qt) => {
+      if (qt.status === 'converted') return false;
       if (statusFilter !== 'all' && qt.status !== statusFilter) return false;
       if (!q) return true;
       return `${qt.quoteNumber} ${qt.customerName} ${qt.subject || ''} ${qt.notes || ''}`
@@ -273,7 +274,6 @@ export function WaterQuotationsPage() {
             <option value="sent">Sent</option>
             <option value="accepted">Accepted</option>
             <option value="declined">Declined</option>
-            <option value="converted">Converted</option>
           </select>
         </div>
 
