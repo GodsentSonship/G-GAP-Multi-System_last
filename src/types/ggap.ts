@@ -343,12 +343,17 @@ export interface CustomerCreditEntry {
   businessId: string;
   customerId: string;
   customerName: string;
-  type: 'overpayment' | 'applied_to_invoice' | 'adjustment' | 'reversal';
+  type: 'overpayment' | 'upfront_deposit' | 'applied_to_invoice' | 'adjustment' | 'reversal';
   amount: number;
   invoiceId?: string;
   invoiceNumber?: string;
   paymentId?: string;
   receiptNumber?: string;
+  paymentMethod?: 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+  moneyAccountId?: string;
+  moneyAccountName?: string;
+  reference?: string;
+  reversed?: boolean;
   entryDate: string;
   notes: string;
   recordedBy?: string;

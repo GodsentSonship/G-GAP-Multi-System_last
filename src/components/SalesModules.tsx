@@ -50,6 +50,7 @@ import {
   type BlacklistMatch,
 } from '../lib/blacklist';
 import { CatalogItemSearch, ItemDescriptionAutocomplete } from './CatalogItemSearch';
+import { CustomerCreditModal } from './CustomerCreditModal';
 import { CustomerSearchSelect } from './CustomerSearchSelect';
 import {
   LARGE_FORMAT_CATEGORY,
@@ -165,6 +166,8 @@ export function CustomersPage() {
   const [blacklistReasonType, setBlacklistReasonType] = useState<BlacklistReasonType>('unpaid_job');
   const [blacklistReason, setBlacklistReason] = useState('');
   const [blacklistAlertMatch, setBlacklistAlertMatch] = useState<BlacklistMatch | null>(null);
+  const [creditModalOpen, setCreditModalOpen] = useState(false);
+  const [creditModalCustomer, setCreditModalCustomer] = useState<Customer | null>(null);
   const [busy, setBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importTab, setImportTab] = useState<'file' | 'manual'>('file');
@@ -516,6 +519,17 @@ export function CustomersPage() {
           )}
           <button
             type="button"
+            onClick={() => {
+              setCreditModalCustomer(null);
+              setCreditModalOpen(true);
+            }}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-emerald-600/40 bg-emerald-500/10 px-3.5 text-sm font-medium text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Wallet className="size-4" />
+            Add Upfront Credit
+          </button>
+          <button
+            type="button"
             onClick={() => setOpen((v) => !v)}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -781,6 +795,18 @@ export function CustomersPage() {
                       )}
                       <button
                         type="button"
+                        onClick={() => {
+                          setCreditModalCustomer(c);
+                          setCreditModalOpen(true);
+                        }}
+                        aria-label={`Credit ${c.name}'s account`}
+                        className="inline-flex items-center gap-1 rounded border border-emerald-600/40 px-2 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
+                      >
+                        <Wallet className="size-3" />
+                        Add Credit
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setEditing(c)}
                         aria-label={`Edit ${c.name}`}
                         className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-secondary cursor-pointer"
@@ -933,6 +959,17 @@ export function CustomersPage() {
         open={Boolean(blacklistAlertMatch)}
         initialMatch={blacklistAlertMatch}
         onClose={() => setBlacklistAlertMatch(null)}
+      />
+
+      <CustomerCreditModal
+        open={creditModalOpen}
+        businessId={bizId}
+        currency={currency}
+        customer={creditModalCustomer}
+        onClose={() => {
+          setCreditModalOpen(false);
+          setCreditModalCustomer(null);
+        }}
       />
 
       <ConfirmDialog
@@ -5927,6 +5964,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
     pickAccountIdForMethod(moneyAccounts, 'mobile_money')
   );
   const [depositReference, setDepositReference] = useState('');
+  const [keepDepositChangeAsCredit, setKeepDepositChangeAsCredit] = useState(true);
   const [createPrintJobToo, setCreatePrintJobToo] = useState(
     () => activeBusiness?.industry === 'printing_press'
   );
@@ -6775,6 +6813,7 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                   method: depositMethod,
                   moneyAccountId: depositAccountId || moneyAccounts[0]?.id,
                   reference: depositReference.trim(),
+                  keepChangeAsCredit: keepDepositChangeAsCredit,
                 },
               }
             : {}),
@@ -8064,11 +8103,28 @@ function DocumentBuilderPage({ mode, editId }: { mode: 'invoice' | 'quotation'; 
                       </div>
                       </div>
                       {depositOverpaymentPreview > 0.01 && (
-                        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-900 dark:text-emerald-200 tabular-nums">
-                          <strong>Overpayment:</strong> Excess{' '}
-                          <strong>{formatMoney(depositOverpaymentPreview, currency)}</strong> will be
-                          credited to {selectedCustomer?.name || newCustInline.name || 'the customer'}&apos;s
-                          account and deducted from their next invoice.
+                        <div className="rounded-md border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-900 dark:text-emerald-200 space-y-2 tabular-nums">
+                          <label className="flex items-start gap-2 cursor-pointer select-none font-medium">
+                            <input
+                              type="checkbox"
+                              checked={keepDepositChangeAsCredit}
+                              onChange={(e) => setKeepDepositChangeAsCredit(e.target.checked)}
+                              className="size-4 mt-0.5 accent-emerald-600 shrink-0"
+                            />
+                            <span>
+                              Customer did not take change — credit{' '}
+                              <strong>{formatMoney(depositOverpaymentPreview, currency)}</strong> to{' '}
+                              {selectedCustomer?.name || newCustInline.name || 'the customer'}&apos;s
+                              account (deducted automatically from their next invoice).
+                            </span>
+                          </label>
+                          {!keepDepositChangeAsCredit && (
+                            <p className="text-[11px] text-amber-800 dark:text-amber-300 pl-6">
+                              Hand back <strong>{formatMoney(depositOverpaymentPreview, currency)}</strong>{' '}
+                              change. Only <strong>{formatMoney(billPayablePreview, currency)}</strong> will
+                              be recorded as received.
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>
@@ -8646,6 +8702,7 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
     pickInvoicePayAccountId(moneyAccounts, 'mobile_money')
   );
   const [reference, setReference] = useState('');
+  const [keepChangeAsCredit, setKeepChangeAsCredit] = useState(true);
 
   useEffect(() => {
     if (moneyAccounts.length === 0) return;
@@ -8708,12 +8765,17 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
     prevInvNums.length > 4
       ? `${prevInvNums.slice(0, 4).join(', ')} +${prevInvNums.length - 4} more`
       : prevInvNums.join(', ');
+  const creditUsedOnInv = Number(inv.creditApplied || 0);
+  const creditReminderNote =
+    creditUsedOnInv > 0.01
+      ? ` (Old credit deducted: -${formatMoney(creditUsedOnInv, currency)}, bill payable: ${formatMoney(getInvoiceNetPayable(inv), currency)})`
+      : '';
   const invoiceReminderMessage =
     previousDebtTotal > 0.01 && balance > 0.01
-      ? `${inv.customerName}, your new invoice (${inv.invoiceNumber}) at ${activeBusiness?.name} is ${formatMoney(inv.total, currency)} (balance: ${formatMoney(balance, currency)}). You also have an unpaid previous debt of ${formatMoney(previousDebtTotal, currency)} (${prevInvList}). Total debt now: ${formatMoney(combinedDebtTotal, currency)}. Kindly pay both your old and new balances. Pay here: ${payLink}`
+      ? `${inv.customerName}, your new invoice (${inv.invoiceNumber}) at ${activeBusiness?.name} is ${formatMoney(inv.total, currency)}${creditReminderNote} (balance: ${formatMoney(balance, currency)}). You also have an unpaid previous debt of ${formatMoney(previousDebtTotal, currency)} (${prevInvList}). Total debt now: ${formatMoney(combinedDebtTotal, currency)}. Kindly pay both your old and new balances. Pay here: ${payLink}`
       : previousDebtTotal > 0.01
-      ? `${inv.customerName}, thank you! Invoice ${inv.invoiceNumber} at ${activeBusiness?.name} is paid in full. Reminder: you still have an unpaid previous debt of ${formatMoney(previousDebtTotal, currency)} (${prevInvList}). Kindly pay your old balance.`
-      : `${inv.customerName}, your order (${inv.invoiceNumber}) at ${activeBusiness?.name} has a balance of ${formatMoney(balance, currency)}. Pay here: ${payLink}`;
+      ? `${inv.customerName}, thank you! Invoice ${inv.invoiceNumber} at ${activeBusiness?.name} is paid in full${creditReminderNote}. Reminder: you still have an unpaid previous debt of ${formatMoney(previousDebtTotal, currency)} (${prevInvList}). Kindly pay your old balance.`
+      : `${inv.customerName}, your order (${inv.invoiceNumber}) at ${activeBusiness?.name}${creditReminderNote} has a balance of ${formatMoney(balance, currency)}. Pay here: ${payLink}`;
   const waReminder = whatsappUrl(cust?.phone, invoiceReminderMessage);
   const discountTotal = inv.discountTotal ?? inv.lines.reduce((s, l) => s + (l.discount || 0), 0);
 
@@ -8726,11 +8788,14 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
         method,
         moneyAccountId: accountId,
         reference,
+        keepChangeAsCredit,
       });
       const recordedAmt = Number(res.payment?.amount || payAmount || balance);
       const creditedAmt = Number(res.creditedAmount || 0);
+      const changeBack = Number(res.changeReturned || 0);
       setPayAmount('');
       setReference('');
+      setKeepChangeAsCredit(true);
       const fallbackReviewUrl = `${payOrigin}/review/${res.invoice?.reviewToken || reviewToken}`;
       const fallbackReceiptUrl = `${payOrigin}/receipt/${res.payment.id}`;
       setLastPaymentLinks({
@@ -8744,7 +8809,9 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
       await refreshWorkspace();
       toast(
         creditedAmt > 0.01
-          ? `Receipt ${res.payment.receiptNumber} recorded! Excess ${formatMoney(creditedAmt, currency)} credited to ${inv!.customerName}'s account.`
+          ? `Receipt ${res.payment.receiptNumber} recorded! Change of ${formatMoney(creditedAmt, currency)} credited to ${inv!.customerName}'s account.`
+          : changeBack > 0.01
+          ? `Receipt ${res.payment.receiptNumber} recorded (${formatMoney(recordedAmt, currency)}). Return ${formatMoney(changeBack, currency)} change to customer.`
           : res.smsSent
           ? `Receipt ${res.payment.receiptNumber} recorded! SMS sent with receipt & review link.`
           : `Receipt ${res.payment.receiptNumber} recorded! Review link is ready to share.`
@@ -9389,10 +9456,28 @@ export function InvoiceDetailPage({ invoiceId }: { invoiceId: string }) {
             />
           </div>
           {Number(payAmount || 0) > balance + 0.01 && (
-            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-900 dark:text-emerald-200 tabular-nums">
-              <strong>Overpayment detected:</strong> {formatMoney(balance, currency)} settles this invoice in full. The extra{' '}
-              <strong>{formatMoney(Math.round((Number(payAmount) - balance) * 100) / 100, currency)}</strong> will be credited to{' '}
-              <strong>{inv.customerName}</strong>&apos;s account statement and automatically deducted from their next invoice.
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-900 dark:text-emerald-200 space-y-2 tabular-nums">
+              <label className="flex items-start gap-2 cursor-pointer select-none font-medium">
+                <input
+                  type="checkbox"
+                  checked={keepChangeAsCredit}
+                  onChange={(e) => setKeepChangeAsCredit(e.target.checked)}
+                  className="size-4 mt-0.5 accent-emerald-600 shrink-0"
+                />
+                <span>
+                  Customer did not take change — credit{' '}
+                  <strong>{formatMoney(Math.round((Number(payAmount) - balance) * 100) / 100, currency)}</strong>{' '}
+                  to <strong>{inv.customerName}</strong>&apos;s account. It will be deducted automatically
+                  from their next invoice.
+                </span>
+              </label>
+              {!keepChangeAsCredit && (
+                <p className="text-[11px] text-amber-800 dark:text-amber-300 pl-6">
+                  Hand back{' '}
+                  <strong>{formatMoney(Math.round((Number(payAmount) - balance) * 100) / 100, currency)}</strong>{' '}
+                  change. Only <strong>{formatMoney(balance, currency)}</strong> will be recorded as received.
+                </p>
+              )}
             </div>
           )}
           <button
@@ -11745,6 +11830,7 @@ export function StatementsPage() {
       ? new URLSearchParams(window.location.search).get('customer') || customers[0]?.id || ''
       : customers[0]?.id || '';
   const [selectedId, setSelectedId] = useState(initialCustomer);
+  const [creditModalOpen, setCreditModalOpen] = useState(false);
 
   useEffect(() => {
     if (customers.length > 0 && !customers.some((c) => c.id === selectedId)) {
@@ -11755,6 +11841,13 @@ export function StatementsPage() {
   const cust = customers.find((c) => c.id === selectedId);
   const custInvoices = (workspace?.invoices || []).filter((i) => i.customerId === selectedId && i.status !== 'draft');
   const custPayments = (workspace?.payments || []).filter((p) => p.customerId === selectedId);
+  const custUpfrontCredits = (workspace?.customerCreditEntries || []).filter(
+    (c) =>
+      c.businessId === bizId &&
+      c.customerId === selectedId &&
+      (c.type === 'upfront_deposit' ||
+        (c.type === 'reversal' && !c.invoiceId && !c.paymentId))
+  );
 
   const ledgerRows = useMemo(() => {
     const raw: {
@@ -11830,6 +11923,17 @@ export function StatementsPage() {
           credit: getInvoiceWrittenOffOriginalAmount(inv),
           note: `Debt written off (${inv.writeOffReason || 'Uncollectible'})`,
         })),
+      ...custUpfrontCredits.map((ce) => ({
+        date: ce.entryDate,
+        ref: ce.receiptNumber || 'ADV',
+        kind: 'Credit' as const,
+        debit: ce.type === 'reversal' ? ce.amount : 0,
+        credit: ce.type === 'upfront_deposit' ? ce.amount : 0,
+        note:
+          ce.type === 'reversal'
+            ? ce.notes || 'Reversed upfront credit deposit'
+            : ce.notes || 'Upfront advance credit deposit',
+      })),
     ].sort((a, b) => a.date.localeCompare(b.date));
 
     let running = 0;
@@ -11837,10 +11941,16 @@ export function StatementsPage() {
       running = Math.round((running + r.debit - r.credit) * 100) / 100;
       return { ...r, balance: running };
     });
-  }, [custInvoices, custPayments, currency]);
+  }, [custInvoices, custPayments, custUpfrontCredits, currency]);
 
   const totalBilled = custInvoices.reduce((s, i) => s + i.total, 0);
   const totalPaid = custPayments.reduce((s, p) => s + p.amount, 0);
+  const totalUpfrontNet = Math.round(
+    custUpfrontCredits.reduce(
+      (s, ce) => s + (ce.type === 'upfront_deposit' ? ce.amount : -ce.amount),
+      0
+    ) * 100
+  ) / 100;
   const totalWrittenOffOriginal = custInvoices
     .filter((i) => i.status === 'written_off' || Number(i.writtenOffAmount || 0) > 0.01)
     .reduce((s, i) => s + getInvoiceWrittenOffOriginalAmount(i), 0);
@@ -11848,7 +11958,7 @@ export function StatementsPage() {
     .filter((p) => p.isDebtRecovery)
     .reduce((s, p) => s + Number(p.appliedAmount ?? p.amount), 0);
   const netWrittenOff = Math.max(0, Math.round((totalWrittenOffOriginal - totalRecovered) * 100) / 100);
-  const closingBalance = Math.round((totalBilled - totalPaid - netWrittenOff) * 100) / 100;
+  const closingBalance = Math.round((totalBilled - totalPaid - totalUpfrontNet - netWrittenOff) * 100) / 100;
   const availableCredit = Math.max(
     0,
     Math.round((cust?.creditBalance ?? (closingBalance < 0 ? Math.abs(closingBalance) : 0)) * 100) / 100
@@ -11881,8 +11991,22 @@ export function StatementsPage() {
             'TOTAL',
             `${ledgerRows.length} entries`,
             closingBalance < -0.01 ? 'Closing Credit Balance' : 'Closing Account Balance',
-            formatMoney(totalBilled + totalRecovered, currency),
-            formatMoney(totalPaid + totalWrittenOffOriginal, currency),
+            formatMoney(
+              totalBilled +
+                totalRecovered +
+                custUpfrontCredits
+                  .filter((c) => c.type === 'reversal')
+                  .reduce((s, c) => s + c.amount, 0),
+              currency
+            ),
+            formatMoney(
+              totalPaid +
+                totalWrittenOffOriginal +
+                custUpfrontCredits
+                  .filter((c) => c.type === 'upfront_deposit')
+                  .reduce((s, c) => s + c.amount, 0),
+              currency
+            ),
             closingBalance < -0.01
               ? `Cr ${formatMoney(Math.abs(closingBalance), currency)}`
               : formatMoney(closingBalance, currency),
@@ -11926,6 +12050,14 @@ export function StatementsPage() {
           </select>
           {cust && (
             <>
+              <button
+                type="button"
+                onClick={() => setCreditModalOpen(true)}
+                className="inline-flex h-10 items-center gap-1.5 rounded-md border border-emerald-600/40 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Wallet className="size-3.5" />
+                Add Credit (Upfront)
+              </button>
               <button
                 type="button"
                 onClick={() => window.print()}
@@ -12056,6 +12188,14 @@ export function StatementsPage() {
       ) : (
         <EmptyState icon={Users} title="No customers yet" description="Add customers first to generate statements." />
       )}
+
+      <CustomerCreditModal
+        open={creditModalOpen}
+        businessId={bizId}
+        currency={currency}
+        customer={cust || null}
+        onClose={() => setCreditModalOpen(false)}
+      />
     </div>
   );
 }

@@ -10259,11 +10259,265 @@ async function startServer() {
       res.status(409).json({ error: 'Cannot delete a customer with an unpaid invoice balance.' });
       return;
     }
+    if (Number(cust.creditBalance || 0) > 0.01) {
+      res.status(409).json({
+        error: `Cannot delete a customer with an unapplied credit balance (${Number(cust.creditBalance || 0).toFixed(2)}). Apply or reverse the credit first.`,
+      });
+      return;
+    }
     db.customers.splice(idx, 1);
     appendAudit(db, req.authUser!, 'deleted customer', cust.name, cust.phone);
     saveDb(db);
     res.json({ ok: true });
   });
+
+  // Upfront Customer Credit / Advance Deposit (no invoice required)
+  app.post('/api/workspace/customers/:id/credits', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const cust = db.customers.find((c) => c.id === req.params.id);
+    if (!cust) {
+      res.status(404).json({ error: 'Customer not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, cust.businessId, res)) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const amount = roundMoney2(body.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'Credit amount must be greater than zero.' });
+      return;
+    }
+    const payMethod = (
+      body.method === 'cash' ||
+      body.method === 'bank_transfer' ||
+      body.method === 'card'
+        ? body.method
+        : 'mobile_money'
+    ) as 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+    const desiredKind =
+      payMethod === 'cash' ? 'cash' : payMethod === 'mobile_money' ? 'momo' : 'bank';
+    const requestedAccId = String(body.moneyAccountId || '').trim();
+    const targetAccount = requestedAccId
+      ? db.moneyAccounts.find((m) => m.id === requestedAccId && m.businessId === cust.businessId)
+      : db.moneyAccounts.find((m) => m.businessId === cust.businessId && m.kind === desiredKind) ||
+        db.moneyAccounts.find((m) => m.businessId === cust.businessId);
+    if (requestedAccId && !targetAccount) {
+      res.status(400).json({ error: 'Selected money account does not belong to this business.' });
+      return;
+    }
+    const normalizedRef = String(body.reference || '').trim();
+    if (normalizedRef) {
+      const dupPay = db.payments.find(
+        (p) =>
+          p.businessId === cust.businessId &&
+          String(p.reference || '').trim().toLowerCase() === normalizedRef.toLowerCase()
+      );
+      const dupCredit = (db.customerCreditEntries || []).find(
+        (c) =>
+          c.businessId === cust.businessId &&
+          !c.reversed &&
+          String(c.reference || '').trim().toLowerCase() === normalizedRef.toLowerCase()
+      );
+      if (dupPay || dupCredit) {
+        res.status(409).json({
+          error: `Duplicate transaction reference "${normalizedRef}". Already recorded on ${dupPay ? dupPay.receiptNumber : dupCredit?.receiptNumber || 'an earlier entry'}.`,
+        });
+        return;
+      }
+    }
+    const nowIso = new Date().toISOString();
+    const rawDate = String(body.entryDate || nowIso.slice(0, 10)).slice(0, 10);
+    const entryDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : nowIso.slice(0, 10);
+    const existingRefs = [
+      ...(db.customerCreditEntries || []).map((c) => c.receiptNumber || ''),
+      ...db.payments.map((p) => p.receiptNumber),
+    ];
+    const receiptNumber = nextUniquePrefixedCode(existingRefs, 'ADV-2026-', 4, 4);
+    const biz = db.businesses.find((b) => b.id === cust.businessId);
+    const curr = biz?.currency || 'GHS';
+    const userNote = String(body.notes || '').trim();
+
+    cust.creditBalance = roundMoney2((cust.creditBalance || 0) + amount);
+    if (targetAccount) targetAccount.balance = roundMoney2(targetAccount.balance + amount);
+    const cashAcc = db.ledgerAccounts.find(
+      (a) => a.businessId === cust.businessId && a.code === '1000'
+    );
+    if (cashAcc) cashAcc.balance = roundMoney2(cashAcc.balance + amount);
+    const custCreditAcc = ensureCustomerCreditAccount(db, cust.businessId);
+    custCreditAcc.balance = roundMoney2(custCreditAcc.balance + amount);
+
+    const entry: CustomerCreditEntry = {
+      id: `ccr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      businessId: cust.businessId,
+      customerId: cust.id,
+      customerName: cust.name,
+      type: 'upfront_deposit',
+      amount,
+      receiptNumber,
+      paymentMethod: payMethod,
+      moneyAccountId: targetAccount?.id,
+      moneyAccountName: targetAccount?.name,
+      reference: normalizedRef || undefined,
+      entryDate,
+      notes:
+        userNote ||
+        `Upfront advance payment (${payMethod.replace('_', ' ')})${targetAccount ? ` into ${targetAccount.name}` : ''}`,
+      recordedBy: req.authUser!.fullName,
+      createdAt: nowIso,
+    };
+    pushCustomerCreditEntry(db, entry);
+
+    db.journalEntries.unshift({
+      id: `je-adv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      businessId: cust.businessId,
+      entryNo: `JV-2026-${String(db.journalEntries.length + 1).padStart(4, '0')}`,
+      entryDate,
+      debitAccount: cashAcc ? `${cashAcc.code} ${cashAcc.name}` : '1000 Cash on hand',
+      creditAccount: `${custCreditAcc.code} ${custCreditAcc.name}`,
+      amount,
+      memo: `Upfront customer credit deposit: ${cust.name} (${receiptNumber})${normalizedRef ? ` · Ref ${normalizedRef}` : ''}`,
+      sourceType: 'manual',
+      sourceId: entry.id,
+      recordedBy: req.authUser!.fullName,
+      createdAt: nowIso,
+    });
+
+    const smsSent = Boolean(
+      body.sendSms !== false &&
+        biz?.smsSettings?.enabled &&
+        biz.smsSettings.sendPaymentReceiptAlert !== false &&
+        biz.smsSettings.apiKey &&
+        cust.phone
+    );
+    if (smsSent && biz && cust.phone) {
+      const custName = String(cust.name || 'Customer').trim();
+      const smsMsg = `${custName}, thank you! We received your upfront payment of ${curr} ${amount.toFixed(2)} at ${biz.name} (Ref: ${receiptNumber}). Your available account credit is now ${curr} ${Number(cust.creditBalance || 0).toFixed(2)}. It will be deducted automatically from your next invoice.`;
+      void sendSmsViaGateway(biz, cust.phone, smsMsg);
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'added upfront customer credit',
+      `${receiptNumber} (${curr} ${amount.toFixed(2)})`,
+      `${cust.name} — Available credit now ${curr} ${Number(cust.creditBalance || 0).toFixed(2)}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, cust.businessId, 'workspace:updated', {
+      reason: 'customer_credit_added',
+      customerId: cust.id,
+    });
+    res.status(201).json({
+      entry,
+      customer: cust,
+      creditBalance: roundMoney2(cust.creditBalance || 0),
+      smsSent,
+    });
+  });
+
+  // Safely reverse an unapplied upfront customer credit deposit (CEO / Business Manager only)
+  app.delete(
+    '/api/workspace/customers/:id/credits/:entryId',
+    requireAuth,
+    (req: AuthedRequest, res) => {
+      const db = getDb();
+      const user = req.authUser!;
+      if (!isGlobalManager(user)) {
+        res.status(403).json({
+          error: 'Only CEO / Administrator or Business Manager can reverse a customer credit deposit.',
+        });
+        return;
+      }
+      const cust = db.customers.find((c) => c.id === req.params.id);
+      if (!cust) {
+        res.status(404).json({ error: 'Customer not found.' });
+        return;
+      }
+      if (!assertBusinessAccess(db, user, cust.businessId, res)) return;
+      const entry = (db.customerCreditEntries || []).find(
+        (e) => e.id === req.params.entryId && e.customerId === cust.id && e.businessId === cust.businessId
+      );
+      if (!entry) {
+        res.status(404).json({ error: 'Credit deposit entry not found.' });
+        return;
+      }
+      if (entry.type !== 'upfront_deposit') {
+        res.status(400).json({
+          error: 'Only upfront credit deposits can be reversed here. Reverse invoice overpayments by deleting their payment receipt.',
+        });
+        return;
+      }
+      if (entry.reversed) {
+        res.status(409).json({ error: 'This credit deposit has already been reversed.' });
+        return;
+      }
+      const currentCredit = roundMoney2(cust.creditBalance || 0);
+      if (currentCredit < entry.amount - 0.01) {
+        res.status(409).json({
+          error: `Cannot reverse ${entry.amount.toFixed(2)} because only ${currentCredit.toFixed(2)} credit remains unused on this customer's account.`,
+        });
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const reversalDate = nowIso.slice(0, 10);
+      entry.reversed = true;
+      cust.creditBalance = Math.max(0, roundMoney2(currentCredit - entry.amount));
+      if (entry.moneyAccountId) {
+        const ma = db.moneyAccounts.find((m) => m.id === entry.moneyAccountId);
+        if (ma) ma.balance = Math.max(0, roundMoney2(ma.balance - entry.amount));
+      }
+      const cashAcc = db.ledgerAccounts.find(
+        (a) => a.businessId === cust.businessId && a.code === '1000'
+      );
+      if (cashAcc) cashAcc.balance = Math.max(0, roundMoney2(cashAcc.balance - entry.amount));
+      const custCreditAcc = ensureCustomerCreditAccount(db, cust.businessId);
+      custCreditAcc.balance = Math.max(0, roundMoney2(custCreditAcc.balance - entry.amount));
+
+      pushCustomerCreditEntry(db, {
+        id: `ccr-rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        businessId: cust.businessId,
+        customerId: cust.id,
+        customerName: cust.name,
+        type: 'reversal',
+        amount: entry.amount,
+        receiptNumber: entry.receiptNumber,
+        moneyAccountId: entry.moneyAccountId,
+        moneyAccountName: entry.moneyAccountName,
+        entryDate: reversalDate,
+        notes: `Reversed upfront credit deposit ${entry.receiptNumber || ''}`.trim(),
+        recordedBy: user.fullName,
+        createdAt: nowIso,
+      });
+
+      db.journalEntries.unshift({
+        id: `je-advrev-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        businessId: cust.businessId,
+        entryNo: `JV-2026-${String(db.journalEntries.length + 1).padStart(4, '0')}`,
+        entryDate: reversalDate,
+        debitAccount: `${custCreditAcc.code} ${custCreditAcc.name}`,
+        creditAccount: cashAcc ? `${cashAcc.code} ${cashAcc.name}` : '1000 Cash on hand',
+        amount: entry.amount,
+        memo: `Reversal of upfront customer credit deposit: ${cust.name} (${entry.receiptNumber || entry.id})`,
+        sourceType: 'manual',
+        sourceId: entry.id,
+        recordedBy: user.fullName,
+        createdAt: nowIso,
+      });
+
+      appendAudit(
+        db,
+        user,
+        'reversed upfront customer credit',
+        entry.receiptNumber || entry.id,
+        `${cust.name} — ${entry.amount.toFixed(2)} reversed`
+      );
+      saveDb(db);
+      broadcastWorkspaceEvent(db, cust.businessId, 'workspace:updated', {
+        reason: 'customer_credit_reversed',
+        customerId: cust.id,
+      });
+      res.json({ ok: true, customer: cust, creditBalance: roundMoney2(cust.creditBalance || 0) });
+    }
+  );
 
   app.post('/api/workspace/suppliers', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
@@ -12428,18 +12682,29 @@ async function startServer() {
 
     const limit = existingCust?.debtLimit || biz?.debtLimit || 200;
     const initialPayReq = req.body.initialPayment as
-      | { amount?: number; method?: string; moneyAccountId?: string; reference?: string; paymentDate?: string }
+      | {
+          amount?: number;
+          method?: string;
+          moneyAccountId?: string;
+          reference?: string;
+          paymentDate?: string;
+          keepChangeAsCredit?: boolean;
+        }
       | undefined;
-    const initPayRaw =
+    const initPayRawInput =
       !isDraft && initialPayReq && Number(initialPayReq.amount) > 0
         ? roundMoney2(initialPayReq.amount)
         : 0;
-    const initPayApplied = Math.min(billPayableAfterCredit, initPayRaw);
-    const initPayOverpayment = Math.max(0, roundMoney2(initPayRaw - initPayApplied));
+    const initKeepChange = initialPayReq?.keepChangeAsCredit !== false;
+    const initPayApplied = Math.min(billPayableAfterCredit, initPayRawInput);
+    const initPayOverpayment = initKeepChange
+      ? Math.max(0, roundMoney2(initPayRawInput - initPayApplied))
+      : 0;
+    const initPayRaw = initKeepChange ? initPayRawInput : initPayApplied;
     if (initPayOverpayment > 0.01 && !existingCust && req.body.customerId !== 'new-inline') {
       res.status(400).json({
         error:
-          'Select or create a customer profile before recording an overpayment so the excess balance can be credited to their account and statement.',
+          'Select or create a customer profile before keeping change as account credit so the excess balance can be stored on their account.',
       });
       return;
     }
@@ -12681,7 +12946,7 @@ async function startServer() {
       const custName = String(cust.name || inv.customerName || 'Customer').trim();
       const creditNote =
         creditToApply > 0
-          ? ` Account credit applied: ${biz.currency} ${creditToApply.toFixed(2)}. Net bill payable: ${biz.currency} ${billPayableAfterCredit.toFixed(2)}.`
+          ? ` Old credit deducted: -${biz.currency} ${creditToApply.toFixed(2)}. Bill payable: ${biz.currency} ${billPayableAfterCredit.toFixed(2)}.`
           : '';
       let smsMsg: string;
       if (prevDebt > 0.01 && balNow > 0.01) {
@@ -12815,6 +13080,28 @@ async function startServer() {
       if (arAcc) arAcc.balance = roundMoney2(arAcc.balance + payableAfterCreditDraft);
       if (b.artworkStatus !== undefined) inv.artworkStatus = String(b.artworkStatus).trim() || undefined;
       if (b.notes !== undefined) inv.notes = String(b.notes);
+      const bizDraft = db.businesses.find((b) => b.id === inv.businessId);
+      if (
+        bizDraft?.smsSettings?.enabled &&
+        bizDraft.smsSettings.sendInvoiceAlert &&
+        bizDraft.smsSettings.apiKey &&
+        cust?.phone
+      ) {
+        const balDraft = Math.max(0, roundMoney2(payableAfterCreditDraft - Number(inv.paidAmount || 0)));
+        const baseUrl = getPaymentBaseUrl(bizDraft, req);
+        const payUrl = `${baseUrl}/pay/${encodeURIComponent(inv.id)}`;
+        const reviewUrl = `${baseUrl}/review/${ensureInvoiceReviewToken(inv)}`;
+        const custName = String(cust.name || inv.customerName || 'Customer').trim();
+        const creditNote =
+          creditToApplyDraft > 0
+            ? ` Old credit deducted: -${bizDraft.currency} ${creditToApplyDraft.toFixed(2)}. Bill payable: ${bizDraft.currency} ${payableAfterCreditDraft.toFixed(2)}.`
+            : '';
+        const smsMsg =
+          balDraft > 0.01
+            ? `${custName}, your invoice (${inv.invoiceNumber}) at ${bizDraft.name} is ${bizDraft.currency} ${inv.total.toFixed(2)}.${creditNote} Balance due: ${bizDraft.currency} ${balDraft.toFixed(2)}. Pay here: ${payUrl}`
+            : `${custName}, thank you! Your invoice (${inv.invoiceNumber}) at ${bizDraft.name} of ${bizDraft.currency} ${inv.total.toFixed(2)} is paid in full.${creditNote} Rate our service: ${reviewUrl}`;
+        void sendSmsViaGateway(bizDraft, cust.phone, smsMsg);
+      }
       appendAudit(
         db,
         req.authUser!,
@@ -13585,18 +13872,22 @@ async function startServer() {
       res.status(400).json({ error: 'This invoice is already paid in full.' });
       return;
     }
-    const rawAmount = roundMoney2(req.body.amount);
-    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+    const rawAmountInput = roundMoney2(req.body.amount);
+    if (!Number.isFinite(rawAmountInput) || rawAmountInput <= 0) {
       res.status(400).json({ error: 'Payment amount must be greater than zero.' });
       return;
     }
-    const appliedAmount = Math.min(remaining, rawAmount);
-    const creditedAmount = Math.max(0, roundMoney2(rawAmount - appliedAmount));
+    const keepChangeAsCredit = req.body.keepChangeAsCredit !== false;
+    const appliedAmount = Math.min(remaining, rawAmountInput);
+    const excessAmount = Math.max(0, roundMoney2(rawAmountInput - appliedAmount));
+    const creditedAmount = keepChangeAsCredit ? excessAmount : 0;
+    const changeReturned = keepChangeAsCredit ? 0 : excessAmount;
+    const rawAmount = keepChangeAsCredit ? rawAmountInput : appliedAmount;
     const cust = db.customers.find((c) => c.id === inv.customerId);
     if (creditedAmount > 0.01 && !cust) {
       res.status(400).json({
         error:
-          'Select or create a customer profile before recording an overpayment so the excess balance can be credited to their account and statement.',
+          'Select or create a customer profile before keeping change as account credit so the excess balance can be stored on their account.',
       });
       return;
     }
@@ -13790,6 +14081,7 @@ async function startServer() {
       invoice: inv,
       appliedAmount,
       creditedAmount,
+      changeReturned,
       customerCreditBalance: roundMoney2(cust?.creditBalance || 0),
       receiptUrl,
       receiptDownloadUrl,
@@ -25583,9 +25875,11 @@ async function startServer() {
     const bizQuotes = db.quotations.filter((q) => q.businessId === businessId);
     const bizClosings = (db.dailyClosings || []).filter((c) => c.businessId === businessId && inPeriod(c.closingDate));
 
-    // 1. Invoice vs Payments reconciliation (accounts for deleted/orphaned receipts and creditApplied)
+    // 1. Invoice vs Payments reconciliation (accounts for appliedAmount vs overpayment credits and creditApplied)
     const invPaidSum = Math.round(bizInvoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0) * 100) / 100;
-    const paySum = Math.round(bizPayments.reduce((s, p) => s + Number(p.amount || 0), 0) * 100) / 100;
+    const paySum = Math.round(
+      bizPayments.reduce((s, p) => s + Number(p.appliedAmount ?? p.amount ?? 0), 0) * 100
+    ) / 100;
     const payDiff = Math.round(Math.abs(invPaidSum - paySum) * 100) / 100;
     const invIdSet = new Set(bizInvoices.map((i) => i.id));
     const orphanPayments = bizPayments.filter((p) => p.invoiceId && !invIdSet.has(p.invoiceId));

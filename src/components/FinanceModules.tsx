@@ -11,9 +11,12 @@ import {
 import {
   AlertTriangle,
   Archive,
+  ArrowRight,
   BookOpen,
   Calculator,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Download,
   FileSearch,
@@ -1204,6 +1207,8 @@ export function GraTaxesPage() {
   const payePayments = (workspace?.payePayments || []).filter((p) => p.businessId === bizId);
   const ssnitPayments = (workspace?.ssnitPayments || []).filter((p) => p.businessId === bizId);
 
+  const [activeTab, setActiveTab] = useState<'overview' | 'paye' | 'ssnit' | 'sales'>('overview');
+  const [showPayeBands, setShowPayeBands] = useState(false);
   const [showPayeModal, setShowPayeModal] = useState(false);
   const [ssnitTargetRun, setSsnitTargetRun] = useState<PayrollRun | null>(null);
   const [showSsnitPicker, setShowSsnitPicker] = useState(false);
@@ -1211,6 +1216,7 @@ export function GraTaxesPage() {
   const [ssnitMember, setSsnitMember] = useState(true);
 
   const savedTax = activeBusiness?.taxSettings;
+  const ssnitIsEnabled = savedTax?.ssnitEnabled !== false;
   const [leviesEnabled, setLeviesEnabled] = useState(Boolean(savedTax?.leviesEnabled));
   const [nhilRate, setNhilRate] = useState(String(savedTax?.nhilRate ?? 2.5));
   const [getfundRate, setGetfundRate] = useState(String(savedTax?.getfundRate ?? 2.5));
@@ -1461,19 +1467,29 @@ export function GraTaxesPage() {
     Math.round((totalSsnitPayroll - totalSsnitPaid) * 100) / 100
   );
 
+  const customActiveCount = (savedTax?.customTaxes || []).filter((t) => t.active !== false).length;
+  const tabItems: Array<{ id: 'overview' | 'paye' | 'ssnit' | 'sales'; label: string }> = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'paye', label: 'PAYE (Staff Tax)' },
+    { id: 'ssnit', label: 'SSNIT (Pension)' },
+    { id: 'sales', label: 'Sales Tax Settings' },
+  ];
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2 text-foreground">
             <Calculator className="size-6 text-primary" />
-            PAYE &amp; GRA Statutory Taxes
+            Taxes &amp; SSNIT
           </h1>
-          <p className="text-sm text-muted-foreground">
-            Interactive Ghana Revenue Authority (GRA) graduated PAYE calculator, VAT/NHIL/GETFund/COVID levies, and SSNIT tracker.
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            Simple view of staff income tax, staff pension (SSNIT), and sales taxes for{' '}
+            {activeBusiness?.name || 'this business'}.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() =>
@@ -1516,7 +1532,7 @@ export function GraTaxesPage() {
                 ]
               )
             }
-            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer"
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="size-3.5" />
             Export CSV
@@ -1576,7 +1592,7 @@ export function GraTaxesPage() {
                 filenameSlug: 'gra-taxes',
               })
             }
-            className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground cursor-pointer"
+            className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="size-3.5" />
             Download PDF
@@ -1584,734 +1600,997 @@ export function GraTaxesPage() {
         </div>
       </div>
 
-      {/* Administrator GRA Tax & Levy Settings */}
-      <div className="rounded-xl border border-border bg-card p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold flex items-center gap-2">
-              <ShieldCheck className="size-4 text-primary" />
-              GRA Sales Levies &amp; VAT Settings
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              When enabled, levies are automatically added to new Invoices, Quotations, and Job Cards and tracked below.
-              Existing documents keep the tax snapshot they were created with.
-            </p>
+      {/* At-a-Glance Summary Strip (4 clear numbers, click any card to open its section) */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => setActiveTab('paye')}
+          className="text-left rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/40 hover:bg-muted/20 cursor-pointer"
+        >
+          <div className="text-xs font-medium text-muted-foreground">Staff Tax Owed (PAYE)</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+            {formatMoney(totalPayeOutstanding, currency)}
           </div>
-          {!isAdmin && (
-            <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
-              <Lock className="size-3.5" />
-              {savedTax?.leviesEnabled ? 'Levies Active' : 'Levies Disabled'}
-              {' · '}
-              {savedTax?.vatEnabled ? 'VAT Active' : 'VAT Disabled'}
-            </span>
+          <div className="mt-1 text-xs text-muted-foreground tabular-nums">
+            {totalPayePayroll <= 0
+              ? 'No payroll run yet'
+              : totalPayeOutstanding <= 0.01
+                ? 'All paid'
+                : `Paid ${formatMoney(totalPayePaid, currency)} · Due 15th`}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('ssnit')}
+          className="text-left rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/40 hover:bg-muted/20 cursor-pointer"
+        >
+          <div className="text-xs font-medium text-muted-foreground">Staff Pension (SSNIT)</div>
+          {!ssnitIsEnabled && totalSsnitOutstanding <= 0.01 ? (
+            <>
+              <div className="mt-1 text-2xl font-semibold text-amber-700 dark:text-amber-400">
+                Muted
+              </div>
+              <div className="mt-1 text-xs text-muted-foreground">
+                Waiting for registration
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+                {formatMoney(totalSsnitOutstanding, currency)}
+              </div>
+              <div className="mt-1 text-xs text-muted-foreground tabular-nums">
+                {!ssnitIsEnabled
+                  ? 'Paused for new months'
+                  : totalSsnitPayroll <= 0
+                    ? 'Active · 18.5% total'
+                    : totalSsnitOutstanding <= 0.01
+                      ? 'All paid'
+                      : `Paid ${formatMoney(totalSsnitPaid, currency)} · Due 14th`}
+              </div>
+            </>
           )}
-        </div>
+        </button>
 
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div className="rounded-lg border border-border bg-muted/20 p-4 space-y-3">
-            <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <div>
-                <div className="text-sm font-medium">NHIL + GETFund + COVID-19 Levies</div>
-                <div className="text-[11px] text-muted-foreground">
-                  Applied to net subtotal on Invoices, Quotations &amp; Job Cards
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                disabled={!isAdmin}
-                checked={leviesEnabled}
-                onChange={(e) => setLeviesEnabled(e.target.checked)}
-                className="size-4 accent-primary"
-              />
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <label className="block space-y-1 text-[11px] text-muted-foreground">
-                <span>NHIL (%)</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="50"
-                  disabled={!isAdmin || !leviesEnabled}
-                  value={nhilRate}
-                  onChange={(e) => setNhilRate(e.target.value)}
-                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-50"
-                />
-              </label>
-              <label className="block space-y-1 text-[11px] text-muted-foreground">
-                <span>GETFund (%)</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="50"
-                  disabled={!isAdmin || !leviesEnabled}
-                  value={getfundRate}
-                  onChange={(e) => setGetfundRate(e.target.value)}
-                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-50"
-                />
-              </label>
-              <label className="block space-y-1 text-[11px] text-muted-foreground">
-                <span>COVID-19 (%)</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="50"
-                  disabled={!isAdmin || !leviesEnabled}
-                  value={covidRate}
-                  onChange={(e) => setCovidRate(e.target.value)}
-                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-50"
-                />
-              </label>
-            </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('sales')}
+          className="text-left rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/40 hover:bg-muted/20 cursor-pointer"
+        >
+          <div className="text-xs font-medium text-muted-foreground">Sales Levies</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+            {formatMoney(totalLeviesCharged, currency)}
           </div>
-
-          <div className="rounded-lg border border-border bg-muted/20 p-4 space-y-3">
-            <label className="flex items-center justify-between gap-3 cursor-pointer">
-              <div>
-                <div className="text-sm font-medium">Standard VAT</div>
-                <div className="text-[11px] text-muted-foreground">
-                  Applied on Ghana&apos;s levy-inclusive base (subtotal + NHIL + GETFund + COVID)
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                disabled={!isAdmin}
-                checked={vatEnabled}
-                onChange={(e) => setVatEnabled(e.target.checked)}
-                className="size-4 accent-primary"
-              />
-            </label>
-            <div className="flex items-end justify-between gap-3">
-              <label className="block space-y-1 text-[11px] text-muted-foreground w-36">
-                <span>VAT Rate (%)</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="50"
-                  disabled={!isAdmin || !vatEnabled}
-                  value={vatRate}
-                  onChange={(e) => setVatRate(e.target.value)}
-                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-50"
-                />
-              </label>
-              {isAdmin && (
-                <button
-                  type="button"
-                  disabled={savingTax}
-                  onClick={() => void saveTaxSettings()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                >
-                  <CheckCircle2 className="size-3.5" />
-                  {savingTax ? 'Saving...' : 'Save Tax Settings'}
-                </button>
-              )}
-            </div>
+          <div className="mt-1 text-xs text-muted-foreground tabular-nums">
+            {savedTax?.leviesEnabled ? (
+              <span className="text-emerald-700 dark:text-emerald-400 font-medium">On</span>
+            ) : (
+              'Off'
+            )}{' '}
+            · NHIL, GETFund &amp; COVID ({combinedLevyRate}%)
           </div>
-        </div>
+        </button>
 
-        {/* CEO-defined Custom Taxes (Name & Percentage) */}
-        <div className="rounded-lg border border-border bg-muted/15 p-4 space-y-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-foreground">
-                Custom Business Taxes (Name &amp; Percentage)
-              </h3>
-              <p className="text-[11px] text-muted-foreground">
-                Set custom tax names and percentages (e.g. Service Tax, Tourism Levy, Municipal Tax).
-                Active taxes appear on invoices and quotations when applicable.
+        <button
+          type="button"
+          onClick={() => setActiveTab('sales')}
+          className="text-left rounded-lg border border-border bg-card p-4 transition-colors hover:border-primary/40 hover:bg-muted/20 cursor-pointer"
+        >
+          <div className="text-xs font-medium text-muted-foreground">VAT on Sales</div>
+          <div className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
+            {formatMoney(vat, currency)}
+          </div>
+          <div className="mt-1 text-xs text-muted-foreground tabular-nums">
+            {savedTax?.vatEnabled ? (
+              <span className="text-emerald-700 dark:text-emerald-400 font-medium">On</span>
+            ) : (
+              'Off'
+            )}{' '}
+            · Rate {savedTax?.vatRate ?? 15}%
+          </div>
+        </button>
+      </div>
+
+      {/* Clean Tab Navigation (one focused task at a time) */}
+      <div
+        role="tablist"
+        aria-label="Taxes and SSNIT sections"
+        className="flex items-center gap-1 overflow-x-auto border-b border-border"
+      >
+        {tabItems.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => setActiveTab(tab.id)}
+              className={`relative -mb-px px-4 py-2.5 text-sm font-medium whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                isActive
+                  ? 'border-primary text-foreground'
+                  : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* TAB 1: OVERVIEW (Plain-English guide) */}
+      {activeTab === 'overview' && (
+        <div className="space-y-5">
+          <div className="rounded-lg border border-border bg-card overflow-hidden">
+            <div className="border-b border-border px-5 py-4">
+              <h2 className="text-base font-semibold text-foreground">
+                Your 3 Taxes — Explained Simply
+              </h2>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Pick any item below to view details, record a payment, or turn a tax on or off.
               </p>
             </div>
-            {isCeo ? (
+
+            <div className="divide-y divide-border">
+              {/* Row 1: SSNIT */}
+              <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+                <div className="min-w-[240px] flex-1 space-y-1">
+                  <div className="text-sm font-semibold text-foreground">
+                    1. Staff Pension (SSNIT)
+                  </div>
+                  <p className="text-xs text-muted-foreground max-w-2xl">
+                    Monthly pension for permanent staff (5.5% from salary + 13% from the business).
+                    Staff on probation are skipped.
+                  </p>
+                  <div className="text-xs text-muted-foreground pt-0.5">
+                    Status:{' '}
+                    {!ssnitIsEnabled ? (
+                      <span className="font-medium text-amber-700 dark:text-amber-400">
+                        Muted (waiting for company registration)
+                      </span>
+                    ) : totalSsnitOutstanding > 0.01 ? (
+                      <span className="font-medium text-foreground tabular-nums">
+                        Active · {formatMoney(totalSsnitOutstanding, currency)} still owed
+                      </span>
+                    ) : (
+                      <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                        Active · Nothing owed
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('ssnit')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-background px-3.5 text-xs font-medium text-foreground hover:bg-muted whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Manage SSNIT
+                  <ArrowRight className="size-3.5" />
+                </button>
+              </div>
+
+              {/* Row 2: PAYE */}
+              <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+                <div className="min-w-[240px] flex-1 space-y-1">
+                  <div className="text-sm font-semibold text-foreground">
+                    2. Staff Income Tax (PAYE)
+                  </div>
+                  <p className="text-xs text-muted-foreground max-w-2xl">
+                    Income tax deducted from staff salaries each month and paid to GRA by the 15th
+                    of the next month.
+                  </p>
+                  <div className="text-xs text-muted-foreground pt-0.5 tabular-nums">
+                    Status:{' '}
+                    {totalPayeOutstanding > 0.01 ? (
+                      <span className="font-medium text-foreground">
+                        {formatMoney(totalPayeOutstanding, currency)} still owed to GRA
+                      </span>
+                    ) : totalPayePayroll > 0 ? (
+                      <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                        All paid ({formatMoney(totalPayePaid, currency)})
+                      </span>
+                    ) : (
+                      <span>No PAYE deducted yet</span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {isCeo && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPayeModal(true)}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="size-3.5" />
+                      Record Payment
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('paye')}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-background px-3.5 text-xs font-medium text-foreground hover:bg-muted whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Open PAYE
+                    <ArrowRight className="size-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Row 3: Sales Taxes */}
+              <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+                <div className="min-w-[240px] flex-1 space-y-1">
+                  <div className="text-sm font-semibold text-foreground">
+                    3. Taxes Added to Sales
+                  </div>
+                  <p className="text-xs text-muted-foreground max-w-2xl">
+                    Extra government taxes (levies, VAT, or custom taxes) added automatically to
+                    new invoices and quotations when turned on.
+                  </p>
+                  <div className="text-xs text-muted-foreground pt-0.5">
+                    Status:{' '}
+                    <span className="font-medium text-foreground">
+                      Levies {savedTax?.leviesEnabled ? 'On' : 'Off'} · VAT{' '}
+                      {savedTax?.vatEnabled ? 'On' : 'Off'}
+                      {customActiveCount > 0 ? ` · ${customActiveCount} custom tax` : ''}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('sales')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-background px-3.5 text-xs font-medium text-foreground hover:bg-muted whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Change Settings
+                  <ArrowRight className="size-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <SsnitControlCard businessId={bizId} compact />
+        </div>
+      )}
+
+      {/* TAB 2: PAYE (Staff Income Tax) */}
+      {activeTab === 'paye' && (
+        <div className="space-y-5">
+          <div className="rounded-lg border border-border bg-card overflow-hidden">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
+              <div>
+                <h2 className="text-base font-semibold text-foreground">
+                  Staff Income Tax (PAYE)
+                </h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  When you record a payment to GRA, your bank/cash balance and books update
+                  automatically.
+                </p>
+              </div>
+              {isCeo ? (
+                <button
+                  type="button"
+                  onClick={() => setShowPayeModal(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="size-3.5" />
+                  Record PAYE Payment
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Lock className="size-3.5" />
+                  Only the CEO can record payments
+                </span>
+              )}
+            </div>
+
+            <div className="grid sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border border-b border-border">
+              <div className="px-5 py-3.5">
+                <div className="text-xs text-muted-foreground">Deducted from Payroll</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                  {formatMoney(totalPayePayroll, currency)}
+                </div>
+              </div>
+              <div className="px-5 py-3.5">
+                <div className="text-xs text-muted-foreground">Already Paid to GRA</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {formatMoney(totalPayePaid, currency)}
+                </div>
+              </div>
+              <div className="px-5 py-3.5">
+                <div className="text-xs text-muted-foreground">Still Owed</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                  {formatMoney(totalPayeOutstanding, currency)}
+                </div>
+              </div>
+            </div>
+
+            {payePayments.length === 0 ? (
+              <div className="px-5 py-8 text-center text-xs text-muted-foreground">
+                No PAYE payments recorded yet.
+                {isCeo ? ' Click "Record PAYE Payment" after paying GRA.' : ''}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/40 text-muted-foreground">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left font-medium">Date</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Month</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Receipt No.</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Paid From</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Voucher</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Recorded By</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {payePayments.map((p) => (
+                      <tr key={p.id} className="hover:bg-muted/20">
+                        <td className="px-4 py-2.5 tabular-nums whitespace-nowrap">{p.paymentDate}</td>
+                        <td className="px-4 py-2.5 font-medium text-foreground whitespace-nowrap">{p.periodLabel}</td>
+                        <td className="px-4 py-2.5 font-mono text-foreground">{p.reference}</td>
+                        <td className="px-4 py-2.5 text-muted-foreground">
+                          {p.moneyAccountName || p.paymentMethod.replace('_', ' ')}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-emerald-700 dark:text-emerald-400">
+                          {p.journalEntryNo || 'Posted'}
+                        </td>
+                        <td className="px-4 py-2.5 text-muted-foreground">{p.recordedByName}</td>
+                        <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-foreground whitespace-nowrap">
+                          {formatMoney(p.amount, currency)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Simple Take-Home Pay Estimator */}
+          <div className="rounded-lg border border-border bg-card overflow-hidden">
+            <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border px-5 py-4">
+              <div>
+                <h2 className="text-base font-semibold text-foreground">
+                  Quick Take-Home Pay Estimator
+                </h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Enter a staff member&apos;s monthly salary to see pension, tax, and take-home pay.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="block space-y-1 text-xs font-medium text-foreground">
+                  <span>Monthly Salary ({currency})</span>
+                  <input
+                    type="number"
+                    step="10"
+                    min="0"
+                    value={calcGross}
+                    onChange={(e) => setCalcGross(e.target.value)}
+                    className="h-9 w-40 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
+                  />
+                </label>
+                <label className="flex items-center gap-2 text-xs font-medium pt-5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={ssnitMember}
+                    onChange={(e) => setSsnitMember(e.target.checked)}
+                    className="size-4 accent-primary"
+                  />
+                  Include SSNIT (5.5%)
+                </label>
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border">
+              <div className="px-5 py-3.5">
+                <div className="text-xs text-muted-foreground">Staff SSNIT (5.5%)</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                  {formatMoney(empSsnit, currency)}
+                </div>
+                <div className="text-[11px] text-muted-foreground tabular-nums">
+                  Business adds {formatMoney(employerSsnit, currency)} (13%)
+                </div>
+              </div>
+              <div className="px-5 py-3.5">
+                <div className="text-xs text-muted-foreground">Taxable Income</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                  {formatMoney(taxable, currency)}
+                </div>
+                <div className="text-[11px] text-muted-foreground">Salary minus staff SSNIT</div>
+              </div>
+              <div className="px-5 py-3.5">
+                <div className="text-xs text-muted-foreground">PAYE Tax</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-primary">
+                  {formatMoney(payeDue, currency)}
+                </div>
+                <div className="text-[11px] text-muted-foreground">Paid to GRA</div>
+              </div>
+              <div className="px-5 py-3.5 bg-emerald-500/[0.05]">
+                <div className="text-xs text-muted-foreground">Take-Home Pay</div>
+                <div className="mt-0.5 text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {formatMoney(netPay, currency)}
+                </div>
+                <div className="text-[11px] text-muted-foreground">Amount staff receives</div>
+              </div>
+            </div>
+
+            <div className="border-t border-border px-5 py-2.5 bg-muted/20">
               <button
                 type="button"
-                onClick={addCustomTaxRow}
-                className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-card px-2.5 text-xs font-semibold hover:bg-secondary cursor-pointer"
+                onClick={() => setShowPayeBands((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
               >
-                <Plus className="size-3.5" />
-                Add Tax
+                {showPayeBands ? (
+                  <>
+                    <ChevronUp className="size-3.5" />
+                    Hide GRA tax band breakdown
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="size-3.5" />
+                    Show GRA tax band breakdown
+                  </>
+                )}
               </button>
+            </div>
+
+            {showPayeBands && (
+              <div className="overflow-x-auto border-t border-border">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/40 text-muted-foreground">
+                    <tr>
+                      <th className="px-4 py-2 text-left font-medium">GRA Monthly Band</th>
+                      <th className="px-4 py-2 text-right font-medium">Rate</th>
+                      <th className="px-4 py-2 text-right font-medium">Amount in Band</th>
+                      <th className="px-4 py-2 text-right font-medium">Tax</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {bandRows.map((b) => (
+                      <tr key={b.label} className={b.slice > 0 ? '' : 'text-muted-foreground/60'}>
+                        <td className="px-4 py-2">{b.label}</td>
+                        <td className="px-4 py-2 text-right tabular-nums">
+                          {(b.rate * 100).toFixed(1)}%
+                        </td>
+                        <td className="px-4 py-2 text-right tabular-nums">
+                          {formatMoney(b.slice, currency)}
+                        </td>
+                        <td className="px-4 py-2 text-right font-semibold tabular-nums">
+                          {formatMoney(b.tax, currency)}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-muted/30 font-semibold">
+                      <td colSpan={2} className="px-4 py-2 text-right">
+                        Total PAYE
+                      </td>
+                      <td className="px-4 py-2 text-right tabular-nums">
+                        {formatMoney(taxable, currency)}
+                      </td>
+                      <td className="px-4 py-2 text-right tabular-nums text-primary">
+                        {formatMoney(payeDue, currency)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: SSNIT (Staff Pension) */}
+      {activeTab === 'ssnit' && (
+        <div className="space-y-5">
+          <SsnitControlCard businessId={bizId} />
+
+          <div className="rounded-lg border border-border bg-card overflow-hidden">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
+              <div>
+                <h2 className="text-base font-semibold text-foreground">
+                  SSNIT Monthly Payments
+                </h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Choose which month to pay, which account to pay from, and whether to pay full or
+                  part amount. Probation staff are excluded.
+                </p>
+              </div>
+              {isCeo ? (
+                <button
+                  type="button"
+                  onClick={() => setShowSsnitPicker(true)}
+                  disabled={totalSsnitOutstanding <= 0.01}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <CheckCircle2 className="size-3.5" />
+                  Pay SSNIT (Choose Month &amp; Account)
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <Lock className="size-3.5" />
+                  Only the CEO can pay SSNIT
+                </span>
+              )}
+            </div>
+
+            <div className="grid sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border border-b border-border">
+              <div className="px-5 py-3.5">
+                <div className="text-xs text-muted-foreground">Total Due from Payroll (18.5%)</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                  {formatMoney(totalSsnitPayroll, currency)}
+                </div>
+              </div>
+              <div className="px-5 py-3.5">
+                <div className="text-xs text-muted-foreground">Already Paid to SSNIT</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {formatMoney(totalSsnitPaid, currency)}
+                </div>
+              </div>
+              <div className="px-5 py-3.5">
+                <div className="text-xs text-muted-foreground">Still Owed</div>
+                <div className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                  {formatMoney(totalSsnitOutstanding, currency)}
+                </div>
+              </div>
+            </div>
+
+            {ssnitQueue.length === 0 ? (
+              <div className="px-5 py-8 text-center text-xs text-muted-foreground">
+                No payroll runs yet. Once you run payroll, monthly SSNIT amounts will show up here.
+              </div>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/50 px-2.5 py-1 text-[11px] text-muted-foreground">
-                <Lock className="size-3" />
-                CEO manages custom taxes
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/40 text-muted-foreground">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left font-medium">Month</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Staff</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Staff (5.5%)</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Business (13%)</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Total (18.5%)</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Status</th>
+                      <th className="px-4 py-2.5 text-right font-medium">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {ssnitQueue.map((q) => (
+                      <tr key={q.run.id} className="hover:bg-muted/20">
+                        <td className="px-4 py-2.5 font-medium text-foreground whitespace-nowrap">
+                          {q.run.monthLabel}
+                          <span className="block text-[10.5px] font-mono text-muted-foreground">
+                            {q.run.voucherNo || q.run.runDate}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-muted-foreground">
+                          {q.eligibleCount} eligible
+                          {q.probationCount > 0 ? ` · ${q.probationCount} on probation` : ''}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                          {formatMoney(q.empSsnit, currency)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-blue-700 dark:text-blue-300">
+                          +{formatMoney(q.erSsnit, currency)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums text-foreground">
+                          {formatMoney(q.combined, currency)}
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          {q.combined <= 0 ? (
+                            <span className="text-muted-foreground">Muted / None</span>
+                          ) : q.run.ssnitStatus === 'paid' || q.remaining <= 0.01 ? (
+                            <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                              Paid{q.run.ssnitPaidDate ? ` · ${q.run.ssnitPaidDate}` : ''}
+                            </span>
+                          ) : q.run.ssnitStatus === 'partial' || q.paidSoFar > 0 ? (
+                            <span className="font-medium text-amber-700 dark:text-amber-400 tabular-nums">
+                              Part paid · {formatMoney(q.remaining, currency)} left
+                            </span>
+                          ) : (
+                            <span className="font-medium text-blue-700 dark:text-blue-400">
+                              Unpaid
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          {q.combined > 0 && q.run.ssnitStatus !== 'paid' && q.remaining > 0.01 ? (
+                            isCeo ? (
+                              <button
+                                type="button"
+                                onClick={() => setSsnitTargetRun(q.run)}
+                                className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <CheckCircle2 className="size-3.5" />
+                                {q.paidSoFar > 0 ? 'Pay Balance' : 'Pay SSNIT'}
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">CEO only</span>
+                            )
+                          ) : q.run.ssnitPaymentRef ? (
+                            <span className="font-mono text-[10.5px] text-muted-foreground">
+                              {q.run.ssnitPaymentRef}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {ssnitPayments.length > 0 && (
+            <div className="rounded-lg border border-border bg-card overflow-hidden">
+              <div className="border-b border-border px-5 py-3.5">
+                <h3 className="text-sm font-semibold text-foreground">Past SSNIT Payments</h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/40 text-muted-foreground">
+                    <tr>
+                      <th className="px-4 py-2 text-left font-medium">Date</th>
+                      <th className="px-4 py-2 text-left font-medium">Month</th>
+                      <th className="px-4 py-2 text-right font-medium">Staff (5.5%)</th>
+                      <th className="px-4 py-2 text-right font-medium">Business (13%)</th>
+                      <th className="px-4 py-2 text-right font-medium">Total Paid</th>
+                      <th className="px-4 py-2 text-left font-medium">Receipt No.</th>
+                      <th className="px-4 py-2 text-left font-medium">Voucher</th>
+                      <th className="px-4 py-2 text-left font-medium">By</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {ssnitPayments.map((sp) => (
+                      <tr key={sp.id} className="hover:bg-muted/20">
+                        <td className="px-4 py-2 tabular-nums whitespace-nowrap">{sp.paymentDate}</td>
+                        <td className="px-4 py-2 font-medium text-foreground whitespace-nowrap">
+                          {sp.periodLabel}
+                          {sp.probationExcludedCount > 0 && (
+                            <span className="block text-[10px] text-muted-foreground">
+                              {sp.probationExcludedCount} probation excluded
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2 text-right font-mono tabular-nums">
+                          {formatMoney(sp.employeeSsnit, currency)}
+                        </td>
+                        <td className="px-4 py-2 text-right font-mono tabular-nums">
+                          {formatMoney(sp.employerSsnit, currency)}
+                        </td>
+                        <td className="px-4 py-2 text-right font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                          {formatMoney(sp.totalAmount, currency)}
+                        </td>
+                        <td className="px-4 py-2 font-mono">{sp.reference}</td>
+                        <td className="px-4 py-2 font-mono text-emerald-700 dark:text-emerald-400">
+                          {sp.journalEntryNo || 'Posted'}
+                        </td>
+                        <td className="px-4 py-2 text-muted-foreground">{sp.recordedByName}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: SALES TAX SETTINGS (Clean single-surface form with ONE Save button) */}
+      {activeTab === 'sales' && (
+        <div className="rounded-lg border border-border bg-card overflow-hidden">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
+            <div>
+              <h2 className="text-base font-semibold text-foreground flex items-center gap-2">
+                <ShieldCheck className="size-4 text-primary" />
+                Taxes Charged on Sales
+              </h2>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Turn a tax on only if your business charges it. Changes apply to new invoices and
+                quotations only — past receipts do not change.
+              </p>
+            </div>
+            {!isAdmin && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Lock className="size-3.5" />
+                View only
               </span>
             )}
           </div>
 
-          {customTaxDrafts.length === 0 ? (
-            <div className="rounded-md border border-dashed border-border bg-card px-4 py-4 text-center text-xs text-muted-foreground">
-              No custom taxes configured for this business yet.
-              {isCeo ? ' Click "Add Tax" to create one.' : ''}
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {customTaxDrafts.map((row) => (
-                <div
-                  key={row.id}
-                  className="grid gap-2.5 rounded-md border border-border bg-card p-3 sm:grid-cols-12 items-end"
-                >
-                  <div className="sm:col-span-5">
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mb-1">
-                      Tax Name *
-                    </label>
-                    <input
-                      type="text"
-                      disabled={!isCeo}
-                      value={row.name}
-                      onChange={(e) =>
-                        setCustomTaxDrafts((prev) =>
-                          prev.map((x) => (x.id === row.id ? { ...x, name: e.target.value } : x))
-                        )
-                      }
-                      placeholder="e.g. Service Tax / Municipal Levy"
-                      className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground disabled:opacity-60"
-                    />
+          <div className="divide-y divide-border">
+            {/* 1. NHIL, GETFund, COVID Levies */}
+            <div className="px-5 py-5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-0.5 min-w-[240px] flex-1">
+                  <div className="text-sm font-semibold text-foreground">
+                    Government Sales Levies (NHIL, GETFund &amp; COVID-19)
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-muted-foreground mb-1">
-                      Rate (%) *
-                    </label>
+                  <p className="text-xs text-muted-foreground">
+                    Optional percentage levies added to the bill subtotal on new invoices and quotes.
+                    {totalLeviesCharged > 0 && (
+                      <span className="ml-1 text-foreground font-medium tabular-nums">
+                        Collected so far: {formatMoney(totalLeviesCharged, currency)}
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer select-none shrink-0">
+                  <input
+                    type="checkbox"
+                    disabled={!isAdmin}
+                    checked={leviesEnabled}
+                    onChange={(e) => setLeviesEnabled(e.target.checked)}
+                    className="size-4 accent-primary"
+                  />
+                  {leviesEnabled ? 'On' : 'Off'}
+                </label>
+              </div>
+
+              {leviesEnabled ? (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-lg pt-1">
+                  <label className="block space-y-1 text-xs text-muted-foreground">
+                    <span>NHIL (%)</span>
                     <input
                       type="number"
-                      step="0.01"
+                      step="0.1"
                       min="0"
-                      max="100"
-                      disabled={!isCeo}
-                      value={row.rate}
-                      onChange={(e) =>
-                        setCustomTaxDrafts((prev) =>
-                          prev.map((x) => (x.id === row.id ? { ...x, rate: e.target.value } : x))
-                        )
-                      }
-                      placeholder="5"
+                      max="50"
+                      disabled={!isAdmin}
+                      value={nhilRate}
+                      onChange={(e) => setNhilRate(e.target.value)}
                       className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-60"
                     />
-                  </div>
-                  <div className="sm:col-span-4 flex flex-wrap items-center gap-3 h-9">
-                    <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        disabled={!isCeo}
-                        checked={row.active}
-                        onChange={(e) =>
-                          setCustomTaxDrafts((prev) =>
-                            prev.map((x) => (x.id === row.id ? { ...x, active: e.target.checked } : x))
-                          )
-                        }
-                        className="size-4 accent-primary"
-                      />
-                      Active
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        disabled={!isCeo || !row.active}
-                        checked={row.applyByDefault}
-                        onChange={(e) =>
-                          setCustomTaxDrafts((prev) =>
-                            prev.map((x) =>
-                              x.id === row.id ? { ...x, applyByDefault: e.target.checked } : x
-                            )
-                          )
-                        }
-                        className="size-4 accent-primary"
-                      />
-                      Auto-apply on invoices
-                    </label>
-                  </div>
-                  {isCeo && (
-                    <div className="sm:col-span-1 flex justify-end h-9 items-center">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCustomTaxDrafts((prev) => prev.filter((x) => x.id !== row.id))
-                        }
-                        aria-label={`Remove ${row.name || 'tax'}`}
-                        className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
-                      >
-                        <Trash2 className="size-4" />
-                      </button>
-                    </div>
-                  )}
+                  </label>
+                  <label className="block space-y-1 text-xs text-muted-foreground">
+                    <span>GETFund (%)</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="50"
+                      disabled={!isAdmin}
+                      value={getfundRate}
+                      onChange={(e) => setGetfundRate(e.target.value)}
+                      className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-60"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs text-muted-foreground">
+                    <span>COVID-19 (%)</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="50"
+                      disabled={!isAdmin}
+                      value={covidRate}
+                      onChange={(e) => setCovidRate(e.target.value)}
+                      className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-60"
+                    />
+                  </label>
                 </div>
-              ))}
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Currently off — tick the box above if you want to charge these levies on sales.
+                </p>
+              )}
             </div>
-          )}
 
-          {customTaxSummary.rows.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2.5 text-xs">
-              <span className="font-semibold text-muted-foreground">Charged on issued invoices:</span>
-              {customTaxSummary.rows.map((r) => (
-                <span
-                  key={r.name}
-                  className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 tabular-nums"
-                >
-                  <span className="font-medium text-foreground">{r.name}:</span>
-                  <span className="text-primary font-semibold">{formatMoney(r.total, currency)}</span>
-                </span>
-              ))}
+            {/* 2. Standard VAT */}
+            <div className="px-5 py-5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-0.5 min-w-[240px] flex-1">
+                  <div className="text-sm font-semibold text-foreground">Standard VAT</div>
+                  <p className="text-xs text-muted-foreground">
+                    Value-Added Tax added on top of the subtotal plus any levies above.
+                    {vat > 0 && (
+                      <span className="ml-1 text-foreground font-medium tabular-nums">
+                        Collected so far: {formatMoney(vat, currency)}
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer select-none shrink-0">
+                  <input
+                    type="checkbox"
+                    disabled={!isAdmin}
+                    checked={vatEnabled}
+                    onChange={(e) => setVatEnabled(e.target.checked)}
+                    className="size-4 accent-primary"
+                  />
+                  {vatEnabled ? 'On' : 'Off'}
+                </label>
+              </div>
+
+              {vatEnabled ? (
+                <div className="max-w-[160px] pt-1">
+                  <label className="block space-y-1 text-xs text-muted-foreground">
+                    <span>VAT Rate (%)</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="50"
+                      disabled={!isAdmin}
+                      value={vatRate}
+                      onChange={(e) => setVatRate(e.target.value)}
+                      className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-60"
+                    />
+                  </label>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Currently off — tick the box above if your business is VAT registered.
+                </p>
+              )}
             </div>
-          )}
 
-          {isCeo && (
-            <div className="flex justify-end pt-1">
+            {/* 3. Custom Taxes */}
+            <div className="px-5 py-5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-0.5 min-w-[240px] flex-1">
+                  <div className="text-sm font-semibold text-foreground">
+                    Extra Custom Taxes (Optional)
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Add any special business tax by name and percentage (for example Service Tax or
+                    Tourism Levy).
+                  </p>
+                </div>
+                {isCeo ? (
+                  <button
+                    type="button"
+                    onClick={addCustomTaxRow}
+                    className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-muted whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="size-3.5" />
+                    Add Tax
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-xs text-muted-foreground shrink-0">
+                    <Lock className="size-3" />
+                    CEO only
+                  </span>
+                )}
+              </div>
+
+              {customTaxDrafts.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No custom taxes added yet.
+                  {isCeo ? ' Click "Add Tax" if you need one.' : ''}
+                </p>
+              ) : (
+                <div className="divide-y divide-border border-t border-border">
+                  {customTaxDrafts.map((row) => (
+                    <div
+                      key={row.id}
+                      className="grid gap-3 py-3 sm:grid-cols-12 items-end"
+                    >
+                      <div className="sm:col-span-5">
+                        <label className="block text-xs text-muted-foreground mb-1">
+                          Tax Name
+                        </label>
+                        <input
+                          type="text"
+                          disabled={!isCeo}
+                          value={row.name}
+                          onChange={(e) =>
+                            setCustomTaxDrafts((prev) =>
+                              prev.map((x) => (x.id === row.id ? { ...x, name: e.target.value } : x))
+                            )
+                          }
+                          placeholder="e.g. Service Tax"
+                          className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground disabled:opacity-60"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs text-muted-foreground mb-1">
+                          Rate (%)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          max="100"
+                          disabled={!isCeo}
+                          value={row.rate}
+                          onChange={(e) =>
+                            setCustomTaxDrafts((prev) =>
+                              prev.map((x) => (x.id === row.id ? { ...x, rate: e.target.value } : x))
+                            )
+                          }
+                          placeholder="5"
+                          className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground tabular-nums disabled:opacity-60"
+                        />
+                      </div>
+                      <div className="sm:col-span-4 flex flex-wrap items-center gap-4 h-9">
+                        <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            disabled={!isCeo}
+                            checked={row.active}
+                            onChange={(e) =>
+                              setCustomTaxDrafts((prev) =>
+                                prev.map((x) =>
+                                  x.id === row.id ? { ...x, active: e.target.checked } : x
+                                )
+                              )
+                            }
+                            className="size-4 accent-primary"
+                          />
+                          On
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            disabled={!isCeo || !row.active}
+                            checked={row.applyByDefault}
+                            onChange={(e) =>
+                              setCustomTaxDrafts((prev) =>
+                                prev.map((x) =>
+                                  x.id === row.id
+                                    ? { ...x, applyByDefault: e.target.checked }
+                                    : x
+                                )
+                              )
+                            }
+                            className="size-4 accent-primary"
+                          />
+                          Add to new invoices
+                        </label>
+                      </div>
+                      {isCeo && (
+                        <div className="sm:col-span-1 flex justify-end h-9 items-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCustomTaxDrafts((prev) => prev.filter((x) => x.id !== row.id))
+                            }
+                            aria-label={`Remove ${row.name || 'tax'}`}
+                            className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+                          >
+                            <Trash2 className="size-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {customTaxSummary.rows.length > 0 && (
+                <div className="pt-2 text-xs text-muted-foreground tabular-nums">
+                  Collected so far:{' '}
+                  {customTaxSummary.rows
+                    .map((r) => `${r.name} ${formatMoney(r.total, currency)}`)
+                    .join(' · ')}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Single Save Bar */}
+          {isAdmin && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/20 px-5 py-3.5">
+              <span className="text-xs text-muted-foreground">
+                Saved now: Levies {savedTax?.leviesEnabled ? 'On' : 'Off'} · VAT{' '}
+                {savedTax?.vatEnabled ? 'On' : 'Off'}
+                {customActiveCount > 0 ? ` · ${customActiveCount} custom tax` : ''}
+              </span>
               <button
                 type="button"
                 disabled={savingTax}
                 onClick={() => void saveTaxSettings()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <CheckCircle2 className="size-3.5" />
-                {savingTax ? 'Saving...' : 'Save Tax Settings'}
+                {savingTax ? 'Saving...' : 'Save Sales Tax Settings'}
               </button>
             </div>
           )}
         </div>
-      </div>
-
-      {/* Statutory Summary Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">PAYE (from Payroll)</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(totalPayePayroll, currency)}</div>
-          <div className="text-xs text-muted-foreground">
-            Paid: <span className="font-medium text-emerald-700 dark:text-emerald-400">{formatMoney(totalPayePaid, currency)}</span>
-            {' · '}Bal: <span className="font-medium text-foreground">{formatMoney(totalPayeOutstanding, currency)}</span>
-          </div>
-        </div>
-        <div className="rounded-xl border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">SSNIT Combined (18.5%)</div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(totalSsnitPayroll, currency)}</div>
-          <div className="text-xs text-muted-foreground">
-            Paid: <span className="font-medium text-emerald-700 dark:text-emerald-400">{formatMoney(totalSsnitPaid, currency)}</span>
-            {' · '}Bal: <span className="font-medium text-foreground">{formatMoney(totalSsnitOutstanding, currency)}</span>
-          </div>
-        </div>
-        <div className="rounded-xl border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">
-            NHIL + GETFund + COVID ({combinedLevyRate}%)
-          </div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums">
-            {formatMoney(totalLeviesCharged, currency)}
-          </div>
-          {totalLeviesCharged > 0 || savedTax?.leviesEnabled ? (
-            <div className="text-[11px] text-muted-foreground tabular-nums">
-              NHIL {formatMoney(nhil, currency)} · GETFund {formatMoney(getfund, currency)} · COVID{' '}
-              {formatMoney(covid, currency)}
-              <span className="block">
-                From {taxedInvoiceCount} invoice{taxedInvoiceCount === 1 ? '' : 's'} &amp; {taxedJobCount} job card
-                {taxedJobCount === 1 ? '' : 's'}
-              </span>
-            </div>
-          ) : (
-            <div className="text-xs text-muted-foreground">Disabled — turn on above to charge on sales</div>
-          )}
-        </div>
-        <div className="rounded-xl border border-border bg-card p-4">
-          <div className="text-xs font-medium text-muted-foreground">
-            Standard VAT ({savedTax?.vatRate ?? 15}%)
-          </div>
-          <div className="mt-1 text-2xl font-semibold tabular-nums">{formatMoney(vat, currency)}</div>
-          <div className="text-xs text-muted-foreground">
-            {vat > 0 || savedTax?.vatEnabled
-              ? `Charged on ${taxedInvoiceCount} invoice${taxedInvoiceCount === 1 ? '' : 's'} & ${taxedJobCount} job card${taxedJobCount === 1 ? '' : 's'}`
-              : 'Disabled — turn on above to charge on sales'}
-          </div>
-        </div>
-      </div>
-
-      {/* CEO-Only GRA PAYE Payment & Remittance Register */}
-      <div className="rounded-xl border border-border bg-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold flex items-center gap-2">
-              <ShieldCheck className="size-4 text-primary" />
-              PAYE Tax Payments Register (Posted to Books)
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              Every recorded PAYE remittance automatically creates an expense, updates the paid-from
-              account balance, and posts a double-entry journal voucher.
-            </p>
-          </div>
-          {isCeo ? (
-            <button
-              type="button"
-              onClick={() => setShowPayeModal(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
-            >
-              <Plus className="size-3.5" />
-              Record PAYE Payment
-            </button>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
-              <Lock className="size-3.5" />
-              CEO only can record PAYE payments
-            </span>
-          )}
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
-            <div className="text-[11px] text-muted-foreground">Total PAYE Assessed (Payroll)</div>
-            <div className="text-lg font-semibold tabular-nums">
-              {formatMoney(totalPayePayroll, currency)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
-            <div className="text-[11px] text-muted-foreground">Total PAYE Paid to GRA</div>
-            <div className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-              {formatMoney(totalPayePaid, currency)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
-            <div className="text-[11px] text-muted-foreground">Outstanding PAYE Balance</div>
-            <div className="text-lg font-semibold tabular-nums">
-              {formatMoney(totalPayeOutstanding, currency)}
-            </div>
-          </div>
-        </div>
-
-        {payePayments.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-xs text-muted-foreground">
-            No GRA PAYE payments have been recorded for this business yet.
-            {isCeo ? ' Click "Record PAYE Payment" above once PAYE is remitted.' : ''}
-          </div>
-        ) : (
-          <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-xs">
-              <thead className="bg-muted/50 text-muted-foreground">
-                <tr>
-                  <th className="px-3.5 py-2 text-left font-medium">Payment Date</th>
-                  <th className="px-3.5 py-2 text-left font-medium">Tax Period</th>
-                  <th className="px-3.5 py-2 text-left font-medium">GRA Receipt / Ref</th>
-                  <th className="px-3.5 py-2 text-left font-medium">Account / Method</th>
-                  <th className="px-3.5 py-2 text-left font-medium">Journal Voucher</th>
-                  <th className="px-3.5 py-2 text-left font-medium">Recorded By</th>
-                  <th className="px-3.5 py-2 text-right font-medium">Amount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {payePayments.map((p) => (
-                  <tr key={p.id}>
-                    <td className="px-3.5 py-2.5 tabular-nums">{p.paymentDate}</td>
-                    <td className="px-3.5 py-2.5 font-medium text-foreground">{p.periodLabel}</td>
-                    <td className="px-3.5 py-2.5 font-mono text-foreground">{p.reference}</td>
-                    <td className="px-3.5 py-2.5 text-muted-foreground">
-                      {p.moneyAccountName || p.paymentMethod.replace('_', ' ')}
-                    </td>
-                    <td className="px-3.5 py-2.5 font-mono text-emerald-700 dark:text-emerald-400">
-                      {p.journalEntryNo || 'Posted'}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-muted-foreground">{p.recordedByName}</td>
-                    <td className="px-3.5 py-2.5 text-right font-semibold tabular-nums text-foreground">
-                      {formatMoney(p.amount, currency)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* Auto-Queued SSNIT Contributions & CEO One-Click Remittance Register */}
-      <div className="rounded-xl border border-border bg-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold flex items-center gap-2">
-              <CheckCircle2 className="size-4 text-blue-600 dark:text-blue-400" />
-              SSNIT Contributions Queue &amp; Remittance (Auto-Recorded from Payroll)
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              Employee SSNIT (5.5%) deducted in payroll appears here automatically. One click from
-              the CEO adds the Employer SSNIT (13.0%) = 18.5% and posts it as paid to SSNIT in the
-              books. Employees on probation are strictly excluded.
-            </p>
-          </div>
-          {isCeo ? (
-            <button
-              type="button"
-              onClick={() => setShowSsnitPicker(true)}
-              disabled={totalSsnitOutstanding <= 0.01}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
-            >
-              <CheckCircle2 className="size-3.5" />
-              Pay SSNIT (Choose Month &amp; Account)
-            </button>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
-              <Lock className="size-3.5" />
-              CEO click required to remit SSNIT
-            </span>
-          )}
-        </div>
-
-        <SsnitControlCard businessId={bizId} />
-
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
-            <div className="text-[11px] text-muted-foreground">Total SSNIT Due (5.5% + 13%)</div>
-            <div className="text-lg font-semibold tabular-nums">
-              {formatMoney(totalSsnitPayroll, currency)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
-            <div className="text-[11px] text-muted-foreground">Total Paid to SSNIT</div>
-            <div className="text-lg font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-              {formatMoney(totalSsnitPaid, currency)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
-            <div className="text-[11px] text-muted-foreground">Pending SSNIT Balance</div>
-            <div className="text-lg font-semibold tabular-nums">
-              {formatMoney(totalSsnitOutstanding, currency)}
-            </div>
-          </div>
-        </div>
-
-        {ssnitQueue.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-xs text-muted-foreground">
-            Run payroll to automatically queue employee SSNIT deductions (5.5%) here for CEO
-            one-click remittance.
-          </div>
-        ) : (
-          <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-xs">
-              <thead className="bg-muted/50 text-muted-foreground">
-                <tr>
-                  <th className="px-3.5 py-2 text-left font-medium">Pay Period</th>
-                  <th className="px-3.5 py-2 text-left font-medium">Staff Eligibility</th>
-                  <th className="px-3.5 py-2 text-right font-medium">Deducted Emp (5.5%)</th>
-                  <th className="px-3.5 py-2 text-right font-medium">+ Employer (13.0%)</th>
-                  <th className="px-3.5 py-2 text-right font-medium">Total to SSNIT (18.5%)</th>
-                  <th className="px-3.5 py-2 text-left font-medium">Status</th>
-                  <th className="px-3.5 py-2 text-right font-medium">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {ssnitQueue.map((q) => (
-                  <tr key={q.run.id}>
-                    <td className="px-3.5 py-2.5 font-medium text-foreground">
-                      {q.run.monthLabel}
-                      <span className="block text-[10.5px] font-mono text-muted-foreground">
-                        {q.run.voucherNo || q.run.runDate}
-                      </span>
-                    </td>
-                    <td className="px-3.5 py-2.5 text-muted-foreground">
-                      <span>{q.eligibleCount} eligible</span>
-                      {q.probationCount > 0 && (
-                        <span className="ml-1.5 inline-block rounded-xs bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
-                          {q.probationCount} probation excluded
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-right font-mono tabular-nums">
-                      {formatMoney(q.empSsnit, currency)}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-blue-700 dark:text-blue-300">
-                      +{formatMoney(q.erSsnit, currency)}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-right font-mono font-bold tabular-nums text-foreground">
-                      {formatMoney(q.combined, currency)}
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      {q.combined <= 0 ? (
-                        <span className="rounded-xs bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                          Exempt / Muted
-                        </span>
-                      ) : q.run.ssnitStatus === 'paid' || q.remaining <= 0.01 ? (
-                        <span className="rounded-xs bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
-                          Paid · {q.run.ssnitPaidDate || ''}
-                        </span>
-                      ) : q.run.ssnitStatus === 'partial' || q.paidSoFar > 0 ? (
-                        <span className="rounded-xs bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 dark:text-amber-300">
-                          Partial · {formatMoney(q.remaining, currency)} left
-                        </span>
-                      ) : (
-                        <span className="rounded-xs bg-blue-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-blue-800 dark:text-blue-300">
-                          Waiting for CEO
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
-                      {q.combined > 0 && q.run.ssnitStatus !== 'paid' && q.remaining > 0.01 ? (
-                        isCeo ? (
-                          <button
-                            type="button"
-                            onClick={() => setSsnitTargetRun(q.run)}
-                            className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-800 cursor-pointer"
-                          >
-                            <CheckCircle2 className="size-3.5" />
-                            {q.paidSoFar > 0 ? 'Pay Balance' : 'Pay SSNIT'}
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-muted-foreground">CEO only</span>
-                        )
-                      ) : q.run.ssnitPaymentRef ? (
-                        <span className="font-mono text-[10.5px] text-muted-foreground">
-                          {q.run.ssnitPaymentRef}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {ssnitPayments.length > 0 && (
-          <div className="space-y-2 pt-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Completed SSNIT Remittance History (Posted to Books)
-            </h3>
-            <div className="overflow-x-auto rounded-lg border border-border">
-              <table className="w-full text-xs">
-                <thead className="bg-muted/50 text-muted-foreground">
-                  <tr>
-                    <th className="px-3 py-2 text-left font-medium">Date</th>
-                    <th className="px-3 py-2 text-left font-medium">Period</th>
-                    <th className="px-3 py-2 text-right font-medium">Emp (5.5%)</th>
-                    <th className="px-3 py-2 text-right font-medium">Er (13%)</th>
-                    <th className="px-3 py-2 text-right font-medium">Total (18.5%)</th>
-                    <th className="px-3 py-2 text-left font-medium">Receipt Ref</th>
-                    <th className="px-3 py-2 text-left font-medium">Voucher</th>
-                    <th className="px-3 py-2 text-left font-medium">CEO</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {ssnitPayments.map((sp) => (
-                    <tr key={sp.id}>
-                      <td className="px-3 py-2 tabular-nums">{sp.paymentDate}</td>
-                      <td className="px-3 py-2 font-medium text-foreground">
-                        {sp.periodLabel}
-                        {sp.probationExcludedCount > 0 && (
-                          <span className="block text-[10px] text-muted-foreground">
-                            {sp.probationExcludedCount} probation excluded
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono tabular-nums">
-                        {formatMoney(sp.employeeSsnit, currency)}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono tabular-nums">
-                        {formatMoney(sp.employerSsnit, currency)}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-                        {formatMoney(sp.totalAmount, currency)}
-                      </td>
-                      <td className="px-3 py-2 font-mono">{sp.reference}</td>
-                      <td className="px-3 py-2 font-mono text-emerald-700 dark:text-emerald-400">
-                        {sp.journalEntryNo || 'Posted'}
-                      </td>
-                      <td className="px-3 py-2 text-muted-foreground">{sp.recordedByName}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Interactive Graduated PAYE Calculator */}
-      <div className="rounded-xl border border-border bg-card p-5 space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h2 className="text-base font-semibold">Interactive Ghana Monthly PAYE Calculator</h2>
-            <p className="text-xs text-muted-foreground">
-              Enter any staff member&apos;s monthly gross pay to see exact graduated GRA tax bands, SSNIT, and take-home salary.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="block space-y-1 text-xs font-medium">
-              <span>Monthly Gross Salary ({currency})</span>
-              <input
-                type="number"
-                step="10"
-                min="0"
-                value={calcGross}
-                onChange={(e) => setCalcGross(e.target.value)}
-                className="h-10 w-44 rounded-md border border-input bg-background px-3 text-sm tabular-nums"
-              />
-            </label>
-            <label className="flex items-center gap-2 text-xs font-medium pt-4 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={ssnitMember}
-                onChange={(e) => setSsnitMember(e.target.checked)}
-                className="size-4 accent-primary"
-              />
-              SSNIT Member (5.5%)
-            </label>
-          </div>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-4">
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
-            <div className="text-[11px] text-muted-foreground">Employee SSNIT (5.5%)</div>
-            <div className="text-lg font-semibold tabular-nums">{formatMoney(empSsnit, currency)}</div>
-            <div className="text-[11px] text-muted-foreground">Employer 13%: {formatMoney(employerSsnit, currency)}</div>
-          </div>
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
-            <div className="text-[11px] text-muted-foreground">Chargeable Income</div>
-            <div className="text-lg font-semibold tabular-nums">{formatMoney(taxable, currency)}</div>
-          </div>
-          <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
-            <div className="text-[11px] text-muted-foreground">Monthly PAYE Tax</div>
-            <div className="text-lg font-bold text-primary tabular-nums">{formatMoney(payeDue, currency)}</div>
-          </div>
-          <div className="rounded-lg border border-emerald-300/60 bg-emerald-50/50 p-3">
-            <div className="text-[11px] text-muted-foreground">Net Take-Home Pay</div>
-            <div className="text-lg font-bold text-emerald-700 tabular-nums">{formatMoney(netPay, currency)}</div>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto rounded-lg border border-border">
-          <table className="w-full text-sm">
-            <thead className="bg-muted/50 text-xs text-muted-foreground">
-              <tr>
-                <th className="px-3.5 py-2 text-left font-medium">GRA Monthly Tax Band</th>
-                <th className="px-3.5 py-2 text-right font-medium">Rate</th>
-                <th className="px-3.5 py-2 text-right font-medium">Taxable Slice</th>
-                <th className="px-3.5 py-2 text-right font-medium">Tax Payable</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {bandRows.map((b) => (
-                <tr key={b.label} className={b.slice > 0 ? '' : 'text-muted-foreground/60'}>
-                  <td className="px-3.5 py-2 text-xs">{b.label}</td>
-                  <td className="px-3.5 py-2 text-right text-xs tabular-nums">
-                    {(b.rate * 100).toFixed(1)}%
-                  </td>
-                  <td className="px-3.5 py-2 text-right text-xs tabular-nums">
-                    {formatMoney(b.slice, currency)}
-                  </td>
-                  <td className="px-3.5 py-2 text-right text-xs font-semibold tabular-nums">
-                    {formatMoney(b.tax, currency)}
-                  </td>
-                </tr>
-              ))}
-              <tr className="bg-muted/40 font-semibold">
-                <td colSpan={2} className="px-3.5 py-2 text-right text-xs">
-                  Total PAYE
-                </td>
-                <td className="px-3.5 py-2 text-right text-xs tabular-nums">
-                  {formatMoney(taxable, currency)}
-                </td>
-                <td className="px-3.5 py-2 text-right text-xs tabular-nums text-primary">
-                  {formatMoney(payeDue, currency)}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
+      )}
 
       <PayePaymentModal
         key={showPayeModal ? 'tax-paye-open' : 'tax-paye-closed'}

@@ -1016,6 +1016,36 @@ export const api = {
     request<{ ok: boolean }>(`/api/workspace/customers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  addCustomerCredit: (
+    id: string,
+    body: {
+      amount: number;
+      method: 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+      moneyAccountId?: string;
+      reference?: string;
+      entryDate?: string;
+      notes?: string;
+      sendSms?: boolean;
+    }
+  ) =>
+    request<{
+      entry: CustomerCreditEntry;
+      customer: Customer;
+      creditBalance: number;
+      smsSent: boolean;
+    }>(`/api/workspace/customers/${encodeURIComponent(id)}/credits`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reverseCustomerCredit: (customerId: string, entryId: string) =>
+    request<{
+      ok: boolean;
+      customer: Customer;
+      creditBalance: number;
+    }>(
+      `/api/workspace/customers/${encodeURIComponent(customerId)}/credits/${encodeURIComponent(entryId)}`,
+      { method: 'DELETE' }
+    ),
   setCustomerBlacklist: (
     id: string,
     body: {
@@ -1266,6 +1296,7 @@ export const api = {
       invoice: Invoice;
       appliedAmount?: number;
       creditedAmount?: number;
+      changeReturned?: number;
       customerCreditBalance?: number;
       receiptUrl?: string;
       receiptDownloadUrl?: string;
