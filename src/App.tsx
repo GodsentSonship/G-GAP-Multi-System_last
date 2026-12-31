@@ -1,116 +1,5 @@
-import React, { useEffect } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
-import {
-  AboutPage,
-  AdvertisementPage,
-  ApprenticeshipPage,
-  BoardPage,
-  ContactPage,
-  HomePage,
-  LocationPage,
-  PublicPayPage,
-  SetupHelpPage,
-  VacanciesPage,
-} from './components/PublicWebsite';
-import {
-  ApplyVacancyPage,
-  ApprenticeshipDocPage,
-  PublicOfferPage,
-  PublicPriceSamplePage,
-  PublicQrPayPage,
-  PublicQuotationPage,
-  PublicReceiptPage,
-  PublicReviewPage,
-} from './components/PublicExtras';
-import { PublicPickupPage } from './components/PublicPickupPage';
-import { AuthPage, OnboardingPage, RecoverAccessPage, SetPasswordPage } from './components/AuthViews';
-import { OpeningWelcomePage } from './components/OpeningWelcomePage';
-import { NewYearGreetingModal } from './components/NewYearGreetingModal';
-import { YearEndClosePage } from './components/YearEndClosePage';
-import { WorkspaceShell } from './components/WorkspaceShell';
-import {
-  BusinessDetailPage,
-  BusinessesListPage,
-  GlobalHubPage,
-  NewBusinessPage,
-} from './components/HubAndBusinesses';
-import {
-  CustomerMessagesPage,
-  CustomersPage,
-  DebtorsPage,
-  EditInvoicePage,
-  EditQuotationPage,
-  InvoiceDetailPage,
-  InvoicesPage,
-  ItemsPage,
-  NewInvoicePage,
-  NewQuotationPage,
-  PaymentsPage,
-  QuotationDetailPage,
-  QuotationsPage,
-  StatementsPage,
-  SuppliersPage,
-} from './components/SalesModules';
-import {
-  NewSamplePriceListPage,
-  SamplePriceDetailPage,
-  SamplePricesListPage,
-} from './components/SamplePricesPage';
-import {
-  MomoBalancesPage,
-  PrintJobsPage,
-  PurchaseOrderDetailPage,
-  PurchaseOrdersPage,
-  StockLevelsPage,
-} from './components/OperationsModules';
-import {
-  AuditLogPage,
-  BusinessLoansPage,
-  ChartOfAccountsPage,
-  DailyClosingPage,
-  ExpensesPage,
-  FinancialReportsPage,
-  GraTaxesPage,
-  LedgerTrialBalancePage,
-  ServiceReviewsPage,
-} from './components/FinanceModules';
-import { AssetRegisterPage } from './components/AssetRegisterPage';
-import { PrintingAccountingPage } from './components/PrintingAccountingPage';
-import { InsuranceManagementPage } from './components/InsuranceManagementPage';
-import {
-  GlobalSettingsPage,
-  PayrollExtrasPage,
-  PayrollRunDetailPage,
-  PayrollRunsPage,
-  ProfilePage,
-} from './components/PayrollAndAdminModules';
-import { PeopleAccessPage } from './components/PeopleAccessPage';
-import { DataRestoreResetPage } from './components/DataRestoreResetPage';
-import {
-  AllowancesDeductionsView,
-  EmployeeSavingsView,
-  EmployeesDirectoryView,
-  MyPayslipView,
-  StaffLoansView,
-} from './components/PayrollPages';
-import {
-  ApprenticeshipAdminPage,
-  RecruitmentAdminPage,
-} from './components/RecruitmentAndApprenticeship';
-import {
-  FreeApprenticeshipPage,
-  HrCentrePage,
-  JournalPage,
-  LiquidityPage,
-  MomoReportPage,
-  SyncOutboxPage,
-} from './components/AdvancedModules';
-import { ControlAccessPage } from './components/ControlAccessPage';
-import {
-  FinancialSummaryPage,
-  MonthlyReportPage,
-  ReportsCentrePage,
-} from './components/ReportsAndAnalytics';
 import { ShieldAlert } from 'lucide-react';
 import {
   PERMISSION_LABELS,
@@ -120,98 +9,242 @@ import {
 } from './lib/permissions';
 import { InitializingScreen } from './components/InitializingScreen';
 import { isLaundryBusiness } from './lib/laundryConfig';
-import {
-  LaundryCustomersPage,
-  LaundryItemsPage,
-  LaundryNewSamplePriceListPage,
-  LaundrySamplePriceDetailPage,
-  LaundrySamplePricesListPage,
-  LaundrySuppliersPage,
-} from './components/LaundrySalesPages';
-import {
-  LaundryDebtorsPage,
-  LaundryInvoiceDetailPage,
-  LaundryInvoiceFormPage,
-  LaundryInvoicesPage,
-  LaundryMessagesPage,
-  LaundryPaymentsPage,
-  LaundryQuotationDetailPage,
-  LaundryQuotationFormPage,
-  LaundryQuotationsPage,
-  LaundryStatementsPage,
-} from './components/LaundryOrdersPages';
-import {
-  LaundryBoardPage,
-  LaundryPurchaseOrderDetailPage,
-  LaundryPurchaseOrdersPage,
-  LaundryReportsCentrePage,
-  LaundryServiceReviewsPage,
-  LaundryStockPage,
-} from './components/LaundryOperationsPages';
-import {
-  LaundryCashoutPage,
-  LaundryClaimsPage,
-  LaundryContractsPage,
-  LaundryDeliveriesPage,
-  LaundryReadyRackPage,
-} from './components/LaundryExtraPages';
 import { isColdStoreBusiness } from './lib/coldStoreConfig';
 import { isWarehouseBusiness } from './lib/warehouseConfig';
 import { isSachetWaterBusiness } from './lib/sachetWaterConfig';
-import {
-  ColdStoreAccountsPage,
-  ColdStoreBoardPage,
-  ColdStoreCashoutPage,
-  ColdStoreClaimsPage,
-  ColdStoreRoomsPage,
-  ColdStoreStockPage,
-} from './components/ColdStorePages';
-import {
-  WarehouseCashoutPage,
-  WarehouseClaimsPage,
-  WarehouseContractorsPage,
-  WarehouseDispatchPage,
-  WarehouseFleetPage,
-  WarehouseStockPage,
-} from './components/WarehousePages';
-import { SachetWaterSettingsPage } from './components/SachetWaterPages';
-import {
-  WaterMaterialsPage,
-  WaterProductionPage,
-} from './components/SachetWaterOpsPages';
-import {
-  WaterFinishedGoodsPage,
-  WaterQualityPage,
-} from './components/SachetWaterQualityStockPages';
-import {
-  WaterDeliveriesPage,
-  WaterDistributorsPage,
-  WaterReturnsPage,
-} from './components/SachetWaterDistributionPages';
-import {
-  WaterMaintenancePage,
-  WaterReportsPage,
-} from './components/SachetWaterMaintenanceReportsPages';
-import {
-  WaterCustomersPage,
-  WaterItemsPage,
-  WaterNewPriceSheetPage,
-  WaterPriceSheetDetailPage,
-  WaterPriceSheetsListPage,
-  WaterSuppliersPage,
-} from './components/SachetWaterSalesPages';
-import {
-  WaterDebtorsPage,
-  WaterInvoiceDetailPage,
-  WaterInvoiceFormPage,
-  WaterInvoicesPage,
-  WaterMessagesPage,
-  WaterPaymentsPage,
-  WaterQuotationDetailPage,
-  WaterQuotationFormPage,
-  WaterQuotationsPage,
-  WaterStatementsPage,
-} from './components/SachetWaterOrdersPages';
+
+// Typed helper to lazy-load named exports cleanly so each route group splits into its own chunk.
+function lazyNamed<T extends Record<string, unknown>, K extends keyof T>(
+  loader: () => Promise<T>,
+  name: K
+): React.LazyExoticComponent<T[K] extends React.ComponentType<infer P> ? React.ComponentType<P> : never> {
+  return lazy(() =>
+    loader().then((mod) => ({
+      default: mod[name] as React.ComponentType<any>,
+    }))
+  ) as React.LazyExoticComponent<T[K] extends React.ComponentType<infer P> ? React.ComponentType<P> : never>;
+}
+
+const loadPublicWebsite = () => import('./components/PublicWebsite');
+const AboutPage = lazyNamed(loadPublicWebsite, 'AboutPage');
+const AdvertisementPage = lazyNamed(loadPublicWebsite, 'AdvertisementPage');
+const ApprenticeshipPage = lazyNamed(loadPublicWebsite, 'ApprenticeshipPage');
+const BoardPage = lazyNamed(loadPublicWebsite, 'BoardPage');
+const ContactPage = lazyNamed(loadPublicWebsite, 'ContactPage');
+const HomePage = lazyNamed(loadPublicWebsite, 'HomePage');
+const LocationPage = lazyNamed(loadPublicWebsite, 'LocationPage');
+const PublicPayPage = lazyNamed(loadPublicWebsite, 'PublicPayPage');
+const SetupHelpPage = lazyNamed(loadPublicWebsite, 'SetupHelpPage');
+const VacanciesPage = lazyNamed(loadPublicWebsite, 'VacanciesPage');
+
+const loadPublicExtras = () => import('./components/PublicExtras');
+const ApplyVacancyPage = lazyNamed(loadPublicExtras, 'ApplyVacancyPage');
+const ApprenticeshipDocPage = lazyNamed(loadPublicExtras, 'ApprenticeshipDocPage');
+const PublicOfferPage = lazyNamed(loadPublicExtras, 'PublicOfferPage');
+const PublicPriceSamplePage = lazyNamed(loadPublicExtras, 'PublicPriceSamplePage');
+const PublicQrPayPage = lazyNamed(loadPublicExtras, 'PublicQrPayPage');
+const PublicQuotationPage = lazyNamed(loadPublicExtras, 'PublicQuotationPage');
+const PublicReceiptPage = lazyNamed(loadPublicExtras, 'PublicReceiptPage');
+const PublicReviewPage = lazyNamed(loadPublicExtras, 'PublicReviewPage');
+
+const PublicPickupPage = lazyNamed(() => import('./components/PublicPickupPage'), 'PublicPickupPage');
+
+const loadAuthViews = () => import('./components/AuthViews');
+const AuthPage = lazyNamed(loadAuthViews, 'AuthPage');
+const OnboardingPage = lazyNamed(loadAuthViews, 'OnboardingPage');
+const RecoverAccessPage = lazyNamed(loadAuthViews, 'RecoverAccessPage');
+const SetPasswordPage = lazyNamed(loadAuthViews, 'SetPasswordPage');
+
+const OpeningWelcomePage = lazyNamed(() => import('./components/OpeningWelcomePage'), 'OpeningWelcomePage');
+const NewYearGreetingModal = lazyNamed(() => import('./components/NewYearGreetingModal'), 'NewYearGreetingModal');
+const YearEndClosePage = lazyNamed(() => import('./components/YearEndClosePage'), 'YearEndClosePage');
+const WorkspaceShell = lazyNamed(() => import('./components/WorkspaceShell'), 'WorkspaceShell');
+
+const loadHubAndBusinesses = () => import('./components/HubAndBusinesses');
+const BusinessDetailPage = lazyNamed(loadHubAndBusinesses, 'BusinessDetailPage');
+const BusinessesListPage = lazyNamed(loadHubAndBusinesses, 'BusinessesListPage');
+const GlobalHubPage = lazyNamed(loadHubAndBusinesses, 'GlobalHubPage');
+const NewBusinessPage = lazyNamed(loadHubAndBusinesses, 'NewBusinessPage');
+
+const loadSalesModules = () => import('./components/SalesModules');
+const CustomerMessagesPage = lazyNamed(loadSalesModules, 'CustomerMessagesPage');
+const CustomersPage = lazyNamed(loadSalesModules, 'CustomersPage');
+const DebtorsPage = lazyNamed(loadSalesModules, 'DebtorsPage');
+const EditInvoicePage = lazyNamed(loadSalesModules, 'EditInvoicePage');
+const EditQuotationPage = lazyNamed(loadSalesModules, 'EditQuotationPage');
+const InvoiceDetailPage = lazyNamed(loadSalesModules, 'InvoiceDetailPage');
+const InvoicesPage = lazyNamed(loadSalesModules, 'InvoicesPage');
+const ItemsPage = lazyNamed(loadSalesModules, 'ItemsPage');
+const NewInvoicePage = lazyNamed(loadSalesModules, 'NewInvoicePage');
+const NewQuotationPage = lazyNamed(loadSalesModules, 'NewQuotationPage');
+const PaymentsPage = lazyNamed(loadSalesModules, 'PaymentsPage');
+const QuotationDetailPage = lazyNamed(loadSalesModules, 'QuotationDetailPage');
+const QuotationsPage = lazyNamed(loadSalesModules, 'QuotationsPage');
+const StatementsPage = lazyNamed(loadSalesModules, 'StatementsPage');
+const SuppliersPage = lazyNamed(loadSalesModules, 'SuppliersPage');
+
+const loadSamplePricesPage = () => import('./components/SamplePricesPage');
+const NewSamplePriceListPage = lazyNamed(loadSamplePricesPage, 'NewSamplePriceListPage');
+const SamplePriceDetailPage = lazyNamed(loadSamplePricesPage, 'SamplePriceDetailPage');
+const SamplePricesListPage = lazyNamed(loadSamplePricesPage, 'SamplePricesListPage');
+
+const loadOperationsModules = () => import('./components/OperationsModules');
+const MomoBalancesPage = lazyNamed(loadOperationsModules, 'MomoBalancesPage');
+const PrintJobsPage = lazyNamed(loadOperationsModules, 'PrintJobsPage');
+const PurchaseOrderDetailPage = lazyNamed(loadOperationsModules, 'PurchaseOrderDetailPage');
+const PurchaseOrdersPage = lazyNamed(loadOperationsModules, 'PurchaseOrdersPage');
+const StockLevelsPage = lazyNamed(loadOperationsModules, 'StockLevelsPage');
+
+const loadFinanceModules = () => import('./components/FinanceModules');
+const AuditLogPage = lazyNamed(loadFinanceModules, 'AuditLogPage');
+const BusinessLoansPage = lazyNamed(loadFinanceModules, 'BusinessLoansPage');
+const ChartOfAccountsPage = lazyNamed(loadFinanceModules, 'ChartOfAccountsPage');
+const DailyClosingPage = lazyNamed(loadFinanceModules, 'DailyClosingPage');
+const ExpensesPage = lazyNamed(loadFinanceModules, 'ExpensesPage');
+const GraTaxesPage = lazyNamed(loadFinanceModules, 'GraTaxesPage');
+const LedgerTrialBalancePage = lazyNamed(loadFinanceModules, 'LedgerTrialBalancePage');
+const ServiceReviewsPage = lazyNamed(loadFinanceModules, 'ServiceReviewsPage');
+
+const AssetRegisterPage = lazyNamed(() => import('./components/AssetRegisterPage'), 'AssetRegisterPage');
+const PrintingAccountingPage = lazyNamed(() => import('./components/PrintingAccountingPage'), 'PrintingAccountingPage');
+const InsuranceManagementPage = lazyNamed(() => import('./components/InsuranceManagementPage'), 'InsuranceManagementPage');
+
+const loadPayrollAndAdminModules = () => import('./components/PayrollAndAdminModules');
+const GlobalSettingsPage = lazyNamed(loadPayrollAndAdminModules, 'GlobalSettingsPage');
+const PayrollExtrasPage = lazyNamed(loadPayrollAndAdminModules, 'PayrollExtrasPage');
+const PayrollRunDetailPage = lazyNamed(loadPayrollAndAdminModules, 'PayrollRunDetailPage');
+const PayrollRunsPage = lazyNamed(loadPayrollAndAdminModules, 'PayrollRunsPage');
+const ProfilePage = lazyNamed(loadPayrollAndAdminModules, 'ProfilePage');
+
+const PeopleAccessPage = lazyNamed(() => import('./components/PeopleAccessPage'), 'PeopleAccessPage');
+const DataRestoreResetPage = lazyNamed(() => import('./components/DataRestoreResetPage'), 'DataRestoreResetPage');
+
+const loadPayrollPages = () => import('./components/PayrollPages');
+const AllowancesDeductionsView = lazyNamed(loadPayrollPages, 'AllowancesDeductionsView');
+const EmployeeSavingsView = lazyNamed(loadPayrollPages, 'EmployeeSavingsView');
+const EmployeesDirectoryView = lazyNamed(loadPayrollPages, 'EmployeesDirectoryView');
+const MyPayslipView = lazyNamed(loadPayrollPages, 'MyPayslipView');
+const StaffLoansView = lazyNamed(loadPayrollPages, 'StaffLoansView');
+
+const loadRecruitmentAndApprenticeship = () => import('./components/RecruitmentAndApprenticeship');
+const ApprenticeshipAdminPage = lazyNamed(loadRecruitmentAndApprenticeship, 'ApprenticeshipAdminPage');
+const RecruitmentAdminPage = lazyNamed(loadRecruitmentAndApprenticeship, 'RecruitmentAdminPage');
+
+const loadAdvancedModules = () => import('./components/AdvancedModules');
+const FreeApprenticeshipPage = lazyNamed(loadAdvancedModules, 'FreeApprenticeshipPage');
+const HrCentrePage = lazyNamed(loadAdvancedModules, 'HrCentrePage');
+const JournalPage = lazyNamed(loadAdvancedModules, 'JournalPage');
+const LiquidityPage = lazyNamed(loadAdvancedModules, 'LiquidityPage');
+const MomoReportPage = lazyNamed(loadAdvancedModules, 'MomoReportPage');
+const SyncOutboxPage = lazyNamed(loadAdvancedModules, 'SyncOutboxPage');
+
+const ControlAccessPage = lazyNamed(() => import('./components/ControlAccessPage'), 'ControlAccessPage');
+
+const loadReportsAndAnalytics = () => import('./components/ReportsAndAnalytics');
+const FinancialSummaryPage = lazyNamed(loadReportsAndAnalytics, 'FinancialSummaryPage');
+const MonthlyReportPage = lazyNamed(loadReportsAndAnalytics, 'MonthlyReportPage');
+const ReportsCentrePage = lazyNamed(loadReportsAndAnalytics, 'ReportsCentrePage');
+
+const loadLaundrySalesPages = () => import('./components/LaundrySalesPages');
+const LaundryCustomersPage = lazyNamed(loadLaundrySalesPages, 'LaundryCustomersPage');
+const LaundryItemsPage = lazyNamed(loadLaundrySalesPages, 'LaundryItemsPage');
+const LaundryNewSamplePriceListPage = lazyNamed(loadLaundrySalesPages, 'LaundryNewSamplePriceListPage');
+const LaundrySamplePriceDetailPage = lazyNamed(loadLaundrySalesPages, 'LaundrySamplePriceDetailPage');
+const LaundrySamplePricesListPage = lazyNamed(loadLaundrySalesPages, 'LaundrySamplePricesListPage');
+const LaundrySuppliersPage = lazyNamed(loadLaundrySalesPages, 'LaundrySuppliersPage');
+
+const loadLaundryOrdersPages = () => import('./components/LaundryOrdersPages');
+const LaundryDebtorsPage = lazyNamed(loadLaundryOrdersPages, 'LaundryDebtorsPage');
+const LaundryInvoiceDetailPage = lazyNamed(loadLaundryOrdersPages, 'LaundryInvoiceDetailPage');
+const LaundryInvoiceFormPage = lazyNamed(loadLaundryOrdersPages, 'LaundryInvoiceFormPage');
+const LaundryInvoicesPage = lazyNamed(loadLaundryOrdersPages, 'LaundryInvoicesPage');
+const LaundryMessagesPage = lazyNamed(loadLaundryOrdersPages, 'LaundryMessagesPage');
+const LaundryPaymentsPage = lazyNamed(loadLaundryOrdersPages, 'LaundryPaymentsPage');
+const LaundryQuotationDetailPage = lazyNamed(loadLaundryOrdersPages, 'LaundryQuotationDetailPage');
+const LaundryQuotationFormPage = lazyNamed(loadLaundryOrdersPages, 'LaundryQuotationFormPage');
+const LaundryQuotationsPage = lazyNamed(loadLaundryOrdersPages, 'LaundryQuotationsPage');
+const LaundryStatementsPage = lazyNamed(loadLaundryOrdersPages, 'LaundryStatementsPage');
+
+const loadLaundryOperationsPages = () => import('./components/LaundryOperationsPages');
+const LaundryBoardPage = lazyNamed(loadLaundryOperationsPages, 'LaundryBoardPage');
+const LaundryPurchaseOrderDetailPage = lazyNamed(loadLaundryOperationsPages, 'LaundryPurchaseOrderDetailPage');
+const LaundryPurchaseOrdersPage = lazyNamed(loadLaundryOperationsPages, 'LaundryPurchaseOrdersPage');
+const LaundryReportsCentrePage = lazyNamed(loadLaundryOperationsPages, 'LaundryReportsCentrePage');
+const LaundryServiceReviewsPage = lazyNamed(loadLaundryOperationsPages, 'LaundryServiceReviewsPage');
+const LaundryStockPage = lazyNamed(loadLaundryOperationsPages, 'LaundryStockPage');
+
+const loadLaundryExtraPages = () => import('./components/LaundryExtraPages');
+const LaundryCashoutPage = lazyNamed(loadLaundryExtraPages, 'LaundryCashoutPage');
+const LaundryClaimsPage = lazyNamed(loadLaundryExtraPages, 'LaundryClaimsPage');
+const LaundryContractsPage = lazyNamed(loadLaundryExtraPages, 'LaundryContractsPage');
+const LaundryDeliveriesPage = lazyNamed(loadLaundryExtraPages, 'LaundryDeliveriesPage');
+const LaundryReadyRackPage = lazyNamed(loadLaundryExtraPages, 'LaundryReadyRackPage');
+
+const loadColdStorePages = () => import('./components/ColdStorePages');
+const ColdStoreAccountsPage = lazyNamed(loadColdStorePages, 'ColdStoreAccountsPage');
+const ColdStoreBoardPage = lazyNamed(loadColdStorePages, 'ColdStoreBoardPage');
+const ColdStoreCashoutPage = lazyNamed(loadColdStorePages, 'ColdStoreCashoutPage');
+const ColdStoreClaimsPage = lazyNamed(loadColdStorePages, 'ColdStoreClaimsPage');
+const ColdStoreRoomsPage = lazyNamed(loadColdStorePages, 'ColdStoreRoomsPage');
+const ColdStoreStockPage = lazyNamed(loadColdStorePages, 'ColdStoreStockPage');
+
+const loadWarehousePages = () => import('./components/WarehousePages');
+const WarehouseCashoutPage = lazyNamed(loadWarehousePages, 'WarehouseCashoutPage');
+const WarehouseClaimsPage = lazyNamed(loadWarehousePages, 'WarehouseClaimsPage');
+const WarehouseContractorsPage = lazyNamed(loadWarehousePages, 'WarehouseContractorsPage');
+const WarehouseDispatchPage = lazyNamed(loadWarehousePages, 'WarehouseDispatchPage');
+const WarehouseFleetPage = lazyNamed(loadWarehousePages, 'WarehouseFleetPage');
+const WarehouseStockPage = lazyNamed(loadWarehousePages, 'WarehouseStockPage');
+
+const SachetWaterSettingsPage = lazyNamed(() => import('./components/SachetWaterPages'), 'SachetWaterSettingsPage');
+
+const loadSachetWaterOpsPages = () => import('./components/SachetWaterOpsPages');
+const WaterMaterialsPage = lazyNamed(loadSachetWaterOpsPages, 'WaterMaterialsPage');
+const WaterProductionPage = lazyNamed(loadSachetWaterOpsPages, 'WaterProductionPage');
+
+const loadSachetWaterQualityStockPages = () => import('./components/SachetWaterQualityStockPages');
+const WaterFinishedGoodsPage = lazyNamed(loadSachetWaterQualityStockPages, 'WaterFinishedGoodsPage');
+const WaterQualityPage = lazyNamed(loadSachetWaterQualityStockPages, 'WaterQualityPage');
+
+const loadSachetWaterDistributionPages = () => import('./components/SachetWaterDistributionPages');
+const WaterDeliveriesPage = lazyNamed(loadSachetWaterDistributionPages, 'WaterDeliveriesPage');
+const WaterDistributorsPage = lazyNamed(loadSachetWaterDistributionPages, 'WaterDistributorsPage');
+const WaterReturnsPage = lazyNamed(loadSachetWaterDistributionPages, 'WaterReturnsPage');
+
+const loadSachetWaterMaintenanceReportsPages = () => import('./components/SachetWaterMaintenanceReportsPages');
+const WaterMaintenancePage = lazyNamed(loadSachetWaterMaintenanceReportsPages, 'WaterMaintenancePage');
+const WaterReportsPage = lazyNamed(loadSachetWaterMaintenanceReportsPages, 'WaterReportsPage');
+
+const loadSachetWaterSalesPages = () => import('./components/SachetWaterSalesPages');
+const WaterCustomersPage = lazyNamed(loadSachetWaterSalesPages, 'WaterCustomersPage');
+const WaterItemsPage = lazyNamed(loadSachetWaterSalesPages, 'WaterItemsPage');
+const WaterNewPriceSheetPage = lazyNamed(loadSachetWaterSalesPages, 'WaterNewPriceSheetPage');
+const WaterPriceSheetDetailPage = lazyNamed(loadSachetWaterSalesPages, 'WaterPriceSheetDetailPage');
+const WaterPriceSheetsListPage = lazyNamed(loadSachetWaterSalesPages, 'WaterPriceSheetsListPage');
+const WaterSuppliersPage = lazyNamed(loadSachetWaterSalesPages, 'WaterSuppliersPage');
+
+const loadSachetWaterOrdersPages = () => import('./components/SachetWaterOrdersPages');
+const WaterDebtorsPage = lazyNamed(loadSachetWaterOrdersPages, 'WaterDebtorsPage');
+const WaterInvoiceDetailPage = lazyNamed(loadSachetWaterOrdersPages, 'WaterInvoiceDetailPage');
+const WaterInvoiceFormPage = lazyNamed(loadSachetWaterOrdersPages, 'WaterInvoiceFormPage');
+const WaterInvoicesPage = lazyNamed(loadSachetWaterOrdersPages, 'WaterInvoicesPage');
+const WaterMessagesPage = lazyNamed(loadSachetWaterOrdersPages, 'WaterMessagesPage');
+const WaterPaymentsPage = lazyNamed(loadSachetWaterOrdersPages, 'WaterPaymentsPage');
+const WaterQuotationDetailPage = lazyNamed(loadSachetWaterOrdersPages, 'WaterQuotationDetailPage');
+const WaterQuotationFormPage = lazyNamed(loadSachetWaterOrdersPages, 'WaterQuotationFormPage');
+const WaterQuotationsPage = lazyNamed(loadSachetWaterOrdersPages, 'WaterQuotationsPage');
+const WaterStatementsPage = lazyNamed(loadSachetWaterOrdersPages, 'WaterStatementsPage');
+
+function InlinePageSpinner() {
+  return (
+    <div className="flex min-h-[40vh] items-center justify-center p-6">
+      <div className="flex items-center gap-2.5 text-sm text-muted-foreground">
+        <span className="size-4 animate-spin rounded-full border-2 border-primary/25 border-t-primary" />
+        <span>Loading page…</span>
+      </div>
+    </div>
+  );
+}
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authLoading, workspaceLoading, workspace, activeBusiness, path, navigate } = useApp();
@@ -297,7 +330,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
   return (
     <WorkspaceShell>
-      {children}
+      <Suspense fallback={<InlinePageSpinner />}>{children}</Suspense>
       <NewYearGreetingModal />
     </WorkspaceShell>
   );
@@ -598,7 +631,9 @@ function AppRouter() {
 export default function App() {
   return (
     <AppProvider>
-      <AppRouter />
+      <Suspense fallback={<InitializingScreen />}>
+        <AppRouter />
+      </Suspense>
     </AppProvider>
   );
 }

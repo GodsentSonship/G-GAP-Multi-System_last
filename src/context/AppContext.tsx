@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api, type PublicSiteData, type SafeUser, type WorkspaceData } from '../lib/api';
 import type { Business } from '../types/ggap';
 
@@ -59,6 +59,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
   const [loginSessionTick, setLoginSessionTick] = useState(0);
+  const workspaceInFlightRef = useRef<Promise<void> | null>(null);
+  const workspacePendingSilentRef = useRef(false);
+  const sseRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -138,35 +141,60 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshWorkspace = useCallback(async (opts?: { silent?: boolean }) => {
-    if (!opts?.silent) setWorkspaceLoading(true);
-    try {
-      const data = await api.getWorkspace();
-      setWorkspace(data);
-      setUser(data.user);
-      setActiveBusinessIdState((curr) => {
-        if (curr && data.businesses.some((b) => b.id === curr)) return curr;
-        const preferred =
-          data.user.businessId && data.businesses.some((b) => b.id === data.user.businessId)
-            ? data.user.businessId
-            : data.businesses[0]?.id || '';
-        try {
-          if (preferred) localStorage.setItem('ggap_active_business', preferred);
-        } catch {
-          // ignore
-        }
-        return preferred;
-      });
-    } catch (err) {
-      if (!opts?.silent) {
-        setWorkspace(null);
+    if (workspaceInFlightRef.current) {
+      if (opts?.silent) {
+        workspacePendingSilentRef.current = true;
       }
-      if ((err as Error).message.toLowerCase().includes('authentication')) {
-        setUser(null);
-      }
-    } finally {
-      if (!opts?.silent) setWorkspaceLoading(false);
+      return workspaceInFlightRef.current;
     }
+    if (!opts?.silent) setWorkspaceLoading(true);
+    const task = (async () => {
+      try {
+        const data = await api.getWorkspace();
+        setWorkspace(data);
+        setUser(data.user);
+        setActiveBusinessIdState((curr) => {
+          if (curr && data.businesses.some((b) => b.id === curr)) return curr;
+          const preferred =
+            data.user.businessId && data.businesses.some((b) => b.id === data.user.businessId)
+              ? data.user.businessId
+              : data.businesses[0]?.id || '';
+          try {
+            if (preferred) localStorage.setItem('ggap_active_business', preferred);
+          } catch {
+            // ignore
+          }
+          return preferred;
+        });
+      } catch (err) {
+        if (!opts?.silent) {
+          setWorkspace(null);
+        }
+        if ((err as Error).message.toLowerCase().includes('authentication')) {
+          setUser(null);
+        }
+      } finally {
+        if (!opts?.silent) setWorkspaceLoading(false);
+        workspaceInFlightRef.current = null;
+        if (workspacePendingSilentRef.current) {
+          workspacePendingSilentRef.current = false;
+          setTimeout(() => {
+            void refreshWorkspace({ silent: true });
+          }, 150);
+        }
+      }
+    })();
+    workspaceInFlightRef.current = task;
+    return task;
   }, []);
+
+  const scheduleSilentWorkspaceRefresh = useCallback(() => {
+    if (sseRefreshTimerRef.current) return;
+    sseRefreshTimerRef.current = setTimeout(() => {
+      sseRefreshTimerRef.current = null;
+      void refreshWorkspace({ silent: true });
+    }, 450);
+  }, [refreshWorkspace]);
 
   const refreshApp = useCallback(async () => {
     await Promise.all([refreshPublic(), refreshWorkspace({ silent: true })]);
@@ -175,8 +203,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    // Start public site fetch and session check in parallel — no sequential waterfall.
+    void refreshPublic();
     (async () => {
-      await refreshPublic();
       try {
         const res = await api.getMe();
         if (!active) return;
@@ -221,14 +250,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             amount?: number;
             source?: string;
           };
-          void refreshWorkspace({ silent: true });
+          scheduleSilentWorkspaceRefresh();
           if (data.source && data.source !== 'desk') {
             toast(
               `Online payment confirmed: ${data.receiptNumber || 'Receipt'} for ${data.invoiceNumber || 'invoice'} (${String(data.invoiceStatus || 'paid').toUpperCase()})`
             );
           }
         } catch {
-          void refreshWorkspace({ silent: true });
+          scheduleSilentWorkspaceRefresh();
         }
       });
       source.addEventListener('quotation:responded', (ev) => {
@@ -240,7 +269,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             total?: number;
             currency?: string;
           };
-          void refreshWorkspace({ silent: true });
+          scheduleSilentWorkspaceRefresh();
           if (data.decision === 'accepted') {
             toast(
               `${data.customerName || 'Customer'} accepted quotation ${data.quoteNumber || ''} (${data.currency || 'GHS'} ${Number(data.total || 0).toFixed(2)}). Convert it to an invoice now.`
@@ -249,19 +278,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             toast(`${data.customerName || 'Customer'} declined quotation ${data.quoteNumber || ''}.`, 'error');
           }
         } catch {
-          void refreshWorkspace({ silent: true });
+          scheduleSilentWorkspaceRefresh();
         }
       });
       source.addEventListener('workspace:updated', () => {
-        void refreshWorkspace({ silent: true });
+        scheduleSilentWorkspaceRefresh();
       });
     })();
 
     return () => {
       active = false;
+      if (sseRefreshTimerRef.current) {
+        clearTimeout(sseRefreshTimerRef.current);
+        sseRefreshTimerRef.current = null;
+      }
       source?.close();
     };
-  }, [user?.id, refreshWorkspace, toast]);
+  }, [user?.id, scheduleSilentWorkspaceRefresh, toast]);
 
   const setActiveBusinessId = useCallback((id: string) => {
     setActiveBusinessIdState(id);

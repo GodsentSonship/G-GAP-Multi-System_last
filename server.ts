@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import compression from 'compression';
 import { GoogleGenAI } from '@google/genai';
 import {
   postPrintingPayrollJournalIfNeeded,
@@ -2769,6 +2770,19 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  // Gzip text/JS/CSS/JSON responses (level 4 balances fast TTFB and high compression ratio).
+  app.use(
+    compression({
+      level: 4,
+      threshold: 1024,
+      filter: (req, res) => {
+        if (req.path === '/api/workspace/events') return false;
+        const contentType = String(res.getHeader('Content-Type') || '');
+        if (contentType.includes('text/event-stream')) return false;
+        return compression.filter(req, res);
+      },
+    })
+  );
   app.use((req, res, next) => {
     captureRequestPublicOrigin(req);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -5920,35 +5934,57 @@ async function startServer() {
     return { employee: created, created: true };
   }
 
+  let lastWorkspaceHousekeepingAt = 0;
+
   app.get('/api/workspace', requireAuth, (req: AuthedRequest, res) => {
     const db = getDb();
     const user = req.authUser!;
     const isAdmin = user.role === 'ceo';
     const isGlobal = isGlobalManager(user);
+    const nowMs = Date.now();
+    const runHousekeeping = nowMs - lastWorkspaceHousekeepingAt > 5 * 60 * 1000;
 
-    // Ensure every active CEO belongs to at least one business's employee roster so CEO is eligible for salary, incentives, SSNIT & payslips
-    let ceoEnrolled = false;
-    if (db.businesses.length > 0) {
-      for (const ceoUser of db.users) {
-        if (ceoUser.role !== 'ceo' || !ceoUser.active) continue;
-        const emailLower = (ceoUser.email || '').trim().toLowerCase();
-        const hasAnyEmployee = db.employees.some(
-          (e) =>
-            e.userId === ceoUser.id ||
-            (emailLower && (e.email || '').trim().toLowerCase() === emailLower)
-        );
-        if (!hasAnyEmployee) {
-          const targetBiz =
-            (ceoUser.businessId && db.businesses.some((b) => b.id === ceoUser.businessId)
-              ? ceoUser.businessId
-              : db.businesses[0]?.id) || '';
-          if (targetBiz) {
-            ensureCeoEmployeeForBusiness(db, ceoUser, targetBiz);
-            ceoEnrolled = true;
+    if (runHousekeeping) {
+      lastWorkspaceHousekeepingAt = nowMs;
+      // Ensure every active CEO belongs to at least one business's employee roster so CEO is eligible for salary, incentives, SSNIT & payslips
+      let ceoEnrolled = false;
+      if (db.businesses.length > 0) {
+        for (const ceoUser of db.users) {
+          if (ceoUser.role !== 'ceo' || !ceoUser.active) continue;
+          const emailLower = (ceoUser.email || '').trim().toLowerCase();
+          const hasAnyEmployee = db.employees.some(
+            (e) =>
+              e.userId === ceoUser.id ||
+              (emailLower && (e.email || '').trim().toLowerCase() === emailLower)
+          );
+          if (!hasAnyEmployee) {
+            const targetBiz =
+              (ceoUser.businessId && db.businesses.some((b) => b.id === ceoUser.businessId)
+                ? ceoUser.businessId
+                : db.businesses[0]?.id) || '';
+            if (targetBiz) {
+              ensureCeoEmployeeForBusiness(db, ceoUser, targetBiz);
+              ceoEnrolled = true;
+            }
           }
         }
+        if (ceoEnrolled) saveDb(db);
       }
-      if (ceoEnrolled) saveDb(db);
+
+      if (Array.isArray(db.archivedJournalEntries)) {
+        db.archivedJournalEntries = db.archivedJournalEntries.filter(
+          (j) => !j.expiresAt || new Date(j.expiresAt).getTime() > nowMs
+        );
+      } else {
+        db.archivedJournalEntries = [];
+      }
+
+      const autoRan = runDueInsuranceAutoDeductions(db, user);
+      if (autoRan.processedCount > 0) {
+        saveDb(db);
+      }
+    } else if (!Array.isArray(db.archivedJournalEntries)) {
+      db.archivedJournalEntries = [];
     }
 
     const allowedBiz = getAllowedBusinessIds(db, user);
@@ -5961,20 +5997,7 @@ async function startServer() {
     const visibleProgrammes = byBiz(db.apprenticeshipProgrammes);
     const visibleProgIds = new Set(visibleProgrammes.map((p) => p.id));
 
-    const nowMs = Date.now();
-    if (Array.isArray(db.archivedJournalEntries)) {
-      db.archivedJournalEntries = db.archivedJournalEntries.filter(
-        (j) => !j.expiresAt || new Date(j.expiresAt).getTime() > nowMs
-      );
-    } else {
-      db.archivedJournalEntries = [];
-    }
-
-    const autoRan = runDueInsuranceAutoDeductions(db, user);
-    if (autoRan.processedCount > 0) {
-      saveDb(db);
-    }
-
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json({
       user: sanitizeUser(user),
       settings: {
@@ -27496,7 +27519,19 @@ async function startServer() {
         `[SERVER] Production frontend build not found at ${indexHtmlPath}. Run "npm run build" before starting.`
       );
     }
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        etag: true,
+        maxAge: '7d',
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
       if (!fs.existsSync(indexHtmlPath)) {
         res
@@ -27505,6 +27540,7 @@ async function startServer() {
           .send('Frontend build missing. Run "npm run build" on deploy.');
         return;
       }
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(indexHtmlPath);
     });
   }
