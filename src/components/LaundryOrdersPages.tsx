@@ -724,29 +724,43 @@ export function LaundryQuotationsPage() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [busyId, setBusyId] = useState('');
 
+  const bizInvoices = useMemo(
+    () => (workspace?.invoices || []).filter((i) => i.businessId === bizId),
+    [workspace?.invoices, bizId]
+  );
+
+  const hasLinkedInvoice = (qt: Quotation) =>
+    bizInvoices.some(
+      (i) =>
+        i.id === qt.convertedInvoiceId ||
+        i.convertedFromQuoteId === qt.id ||
+        (qt.quoteNumber &&
+          (i.notes || '').toLowerCase().includes(`converted from ${qt.quoteNumber.toLowerCase()}`))
+    );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return quotes.filter((qt) => {
-      if (qt.status === 'converted') return false;
+      if (qt.status === 'converted' && hasLinkedInvoice(qt)) return false;
       if (statusFilter !== 'all' && qt.status !== statusFilter) return false;
       if (!q) return true;
       return `${qt.quoteNumber} ${qt.customerName} ${qt.subject || ''} ${qt.jobReference || ''}`
         .toLowerCase()
         .includes(q);
     });
-  }, [quotes, search, statusFilter]);
+  }, [quotes, bizInvoices, search, statusFilter]);
 
   const stats = useMemo(() => {
     let pendingVal = 0;
     let converted = 0;
     for (const q of quotes) {
-      if (q.status === 'converted') converted += 1;
+      if (q.status === 'converted' && hasLinkedInvoice(q)) converted += 1;
       if (q.status === 'sent' || q.status === 'draft' || q.status === 'accepted') {
         pendingVal += Number(q.total || 0);
       }
     }
     return { total: quotes.length, converted, pendingVal: round2(pendingVal) };
-  }, [quotes]);
+  }, [quotes, bizInvoices]);
 
   async function handleConvert(qt: Quotation) {
     setBusyId(qt.id);
@@ -1526,18 +1540,20 @@ export function LaundryInvoicesPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return invoices.filter((inv) => {
-      const st = (inv.artworkStatus || 'Received / Tagged').toLowerCase();
-      if (tab === 'received' && !st.includes('received') && !st.includes('sorting')) return false;
-      if (tab === 'processing' && !st.includes('washing') && !st.includes('drying') && !st.includes('ironing') && !st.includes('quality')) return false;
-      if (tab === 'ready' && !st.includes('ready') && !st.includes('out for delivery')) return false;
-      if (tab === 'collected' && !st.includes('collected') && !st.includes('delivered')) return false;
-      if (tab === 'unpaid' && (inv.status === 'written_off' || invoiceBalanceDue(inv) <= 0.01)) return false;
-      if (!q) return true;
-      return `${inv.invoiceNumber} ${inv.jobReference || ''} ${inv.customerName} ${inv.subject || ''} ${inv.artworkStatus || ''}`
-        .toLowerCase()
-        .includes(q);
-    });
+    return invoices
+      .filter((inv) => {
+        const st = (inv.artworkStatus || 'Received / Tagged').toLowerCase();
+        if (tab === 'received' && !st.includes('received') && !st.includes('sorting')) return false;
+        if (tab === 'processing' && !st.includes('washing') && !st.includes('drying') && !st.includes('ironing') && !st.includes('quality')) return false;
+        if (tab === 'ready' && !st.includes('ready') && !st.includes('out for delivery')) return false;
+        if (tab === 'collected' && !st.includes('collected') && !st.includes('delivered')) return false;
+        if (tab === 'unpaid' && (inv.status === 'written_off' || invoiceBalanceDue(inv) <= 0.01)) return false;
+        if (!q) return true;
+        return `${inv.invoiceNumber} ${inv.jobReference || ''} ${inv.customerName} ${inv.subject || ''} ${inv.artworkStatus || ''} ${inv.convertedFromQuoteNumber || ''} ${inv.notes || ''}`
+          .toLowerCase()
+          .includes(q);
+      })
+      .sort((a, b) => `${b.createdAt || b.issueDate || ''}`.localeCompare(`${a.createdAt || a.issueDate || ''}`));
   }, [invoices, tab, search]);
 
   async function updateStatus(inv: Invoice, nextStatus: string) {
@@ -1667,6 +1683,18 @@ export function LaundryInvoicesPage() {
                           {inv.jobReference}
                         </div>
                       )}
+                      {(() => {
+                        const fromQuote =
+                          inv.convertedFromQuoteNumber ||
+                          inv.notes?.match(/Converted from ([A-Z0-9-]+)/i)?.[1];
+                        return fromQuote ? (
+                          <div className="mt-1">
+                            <span className="inline-flex items-center rounded border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                              From {fromQuote}
+                            </span>
+                          </div>
+                        ) : null;
+                      })()}
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-medium text-foreground">{inv.customerName}</div>
@@ -3039,7 +3067,19 @@ export function LaundryStatementsPage() {
   }, [customers]);
 
   const [selectedId, setSelectedId] = useState(initialCustomerId);
-  const customer = customers.find((c) => c.id === selectedId) || customers[0];
+  const [customerSearch, setCustomerSearch] = useState('');
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter((c) =>
+      `${c.name} ${c.phone || ''} ${c.email || ''} ${c.id || ''}`.toLowerCase().includes(q)
+    );
+  }, [customers, customerSearch]);
+  const customer =
+    filteredCustomers.find((c) => c.id === selectedId) ||
+    customers.find((c) => c.id === selectedId) ||
+    filteredCustomers[0] ||
+    customers[0];
 
   const ledger = useMemo(() => {
     if (!customer) return { rows: [] as Array<{ date: string; ref: string; detail: string; debit: number; credit: number; tag?: string }>, billed: 0, paid: 0, balance: 0, creditBal: 0 };
@@ -3113,16 +3153,67 @@ export function LaundryStatementsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (filteredCustomers.length > 0) setSelectedId(filteredCustomers[0].id);
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={customerSearch}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCustomerSearch(val);
+                  const q = val.trim().toLowerCase();
+                  if (q) {
+                    const first = customers.find((c) =>
+                      `${c.name} ${c.phone || ''} ${c.email || ''} ${c.id || ''}`
+                        .toLowerCase()
+                        .includes(q)
+                    );
+                    if (first) setSelectedId(first.id);
+                  }
+                }}
+                placeholder="Search client name or phone..."
+                className="rounded-lg border border-border bg-card pl-8 pr-7 py-2 text-xs text-foreground w-52 focus:border-primary focus:outline-none"
+              />
+              {customerSearch && (
+                <button
+                  type="button"
+                  onClick={() => setCustomerSearch('')}
+                  aria-label="Clear client search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+            >
+              <Search className="size-3.5" />
+              Search
+            </button>
+          </form>
           <select
             value={customer?.id || ''}
             onChange={(e) => setSelectedId(e.target.value)}
-            className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground min-w-[220px]"
+            className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground min-w-[200px]"
           >
-            {customers.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} {c.phone ? `(${c.phone})` : ''}
-              </option>
-            ))}
+            {filteredCustomers.length === 0 ? (
+              <option value="">No matching client</option>
+            ) : (
+              filteredCustomers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} {c.phone ? `(${c.phone})` : ''}
+                </option>
+              ))
+            )}
           </select>
           <button
             type="button"

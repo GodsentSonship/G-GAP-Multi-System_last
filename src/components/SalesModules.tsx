@@ -4744,21 +4744,35 @@ export function QuotationsPage() {
     [workspace?.quotations, bizId]
   );
 
+  const bizInvoices = useMemo(
+    () => (workspace?.invoices || []).filter((i) => i.businessId === bizId),
+    [workspace?.invoices, bizId]
+  );
+
+  const hasLinkedInvoice = (qt: Quotation) =>
+    bizInvoices.some(
+      (i) =>
+        i.id === qt.convertedInvoiceId ||
+        i.convertedFromQuoteId === qt.id ||
+        (qt.quoteNumber &&
+          (i.notes || '').toLowerCase().includes(`converted from ${qt.quoteNumber.toLowerCase()}`))
+    );
+
   const kpis = useMemo(() => {
     const totalQuoted = allQuotes.reduce((s, q) => s + Number(q.total || 0), 0);
     const activeValue = allQuotes
-      .filter((q) => q.status !== 'converted')
+      .filter((q) => !(q.status === 'converted' && hasLinkedInvoice(q)))
       .reduce((s, q) => s + Number(q.total || 0), 0);
     const convertedValue = allQuotes
-      .filter((q) => q.status === 'converted')
+      .filter((q) => q.status === 'converted' && hasLinkedInvoice(q))
       .reduce((s, q) => s + Number(q.total || 0), 0);
     return { totalQuoted, activeValue, convertedValue };
-  }, [allQuotes]);
+  }, [allQuotes, bizInvoices]);
 
   const quotations = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = allQuotes
-      .filter((qt) => qt.status !== 'converted')
+      .filter((qt) => !(qt.status === 'converted' && hasLinkedInvoice(qt)))
       .filter((qt) => statusFilter === 'all' || qt.status === statusFilter)
       .filter(
         (qt) =>
@@ -4768,7 +4782,7 @@ export function QuotationsPage() {
     if (sortBy === 'total_desc') return [...list].sort((a, b) => b.total - a.total);
     if (sortBy === 'expiry_asc') return [...list].sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
     return list;
-  }, [allQuotes, search, statusFilter, sortBy]);
+  }, [allQuotes, bizInvoices, search, statusFilter, sortBy]);
 
   async function convert(id: string) {
     try {
@@ -5619,10 +5633,23 @@ export function InvoicesPage() {
     return { billed, received, outstanding };
   }, [allInvoices]);
 
+  const isFromQuotation = (i: Invoice) =>
+    Boolean(
+      i.convertedFromQuoteId ||
+        i.convertedFromQuoteNumber ||
+        /converted from [a-z0-9-]+/i.test(i.notes || '')
+    );
+
   const invoices = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = allInvoices
-      .filter((i) => statusFilter === 'all' || i.status === statusFilter)
+      .filter((i) =>
+        statusFilter === 'all'
+          ? true
+          : statusFilter === 'from_quote'
+          ? isFromQuotation(i)
+          : i.status === statusFilter
+      )
       .filter(
         (i) =>
           !q ||
@@ -5638,7 +5665,11 @@ export function InvoicesPage() {
     if (sortBy === 'due_asc') {
       return [...list].sort((a, b) => a.dueDate.localeCompare(b.dueDate));
     }
-    return list;
+    return [...list].sort((a, b) => {
+      const aKey = `${a.createdAt || a.issueDate || ''}`;
+      const bKey = `${b.createdAt || b.issueDate || ''}`;
+      return bKey.localeCompare(aKey);
+    });
   }, [allInvoices, search, statusFilter, sortBy]);
 
   const pendingRequests = (workspace?.invoiceRequests || []).filter(
@@ -5767,11 +5798,12 @@ export function InvoicesPage() {
       <FilterBar
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder="Search number or customer..."
+        searchPlaceholder="Search invoice #, quote #, or customer..."
         filterValue={statusFilter}
         onFilterChange={setStatusFilter}
         filterOptions={[
           { value: 'all', label: 'All statuses' },
+          { value: 'from_quote', label: 'Converted from quote' },
           { value: 'draft', label: 'Draft' },
           { value: 'sent', label: 'Sent / Unpaid' },
           { value: 'partial', label: 'Partially Paid' },
@@ -5827,7 +5859,7 @@ export function InvoicesPage() {
                           inv.convertedFromQuoteNumber ||
                           inv.notes?.match(/Converted from ([A-Z0-9-]+)/i)?.[1];
                         return fromQuote ? (
-                          <div className="text-[11px] font-normal text-muted-foreground">
+                          <div className="mt-0.5 inline-flex items-center rounded border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                             From {fromQuote}
                           </div>
                         ) : null;
@@ -11865,7 +11897,25 @@ export function StatementsPage() {
       ? new URLSearchParams(window.location.search).get('customer') || customers[0]?.id || ''
       : customers[0]?.id || '';
   const [selectedId, setSelectedId] = useState(initialCustomer);
+  const [customerSearch, setCustomerSearch] = useState('');
   const [creditModalOpen, setCreditModalOpen] = useState(false);
+
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter((c) =>
+      `${c.name} ${c.phone || ''} ${c.email || ''} ${c.id || ''}`.toLowerCase().includes(q)
+    );
+  }, [customers, customerSearch]);
+
+  function handleCustomerSearchSubmit(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (filteredCustomers.length > 0) {
+      setSelectedId(filteredCustomers[0].id);
+    } else if (customerSearch.trim()) {
+      toast('No customer matched your search.', 'error');
+    }
+  }
 
   useEffect(() => {
     if (customers.length > 0 && !customers.some((c) => c.id === selectedId)) {
@@ -12072,16 +12122,62 @@ export function StatementsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <form onSubmit={handleCustomerSearchSubmit} className="flex items-center gap-1.5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={customerSearch}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCustomerSearch(val);
+                  const q = val.trim().toLowerCase();
+                  if (q) {
+                    const first = customers.find((c) =>
+                      `${c.name} ${c.phone || ''} ${c.email || ''} ${c.id || ''}`
+                        .toLowerCase()
+                        .includes(q)
+                    );
+                    if (first) setSelectedId(first.id);
+                  }
+                }}
+                placeholder="Search customer name or phone..."
+                className="h-10 w-52 sm:w-60 rounded-md border border-input bg-card pl-8 pr-7 text-xs focus:border-primary focus:outline-none"
+              />
+              {customerSearch && (
+                <button
+                  type="button"
+                  onClick={() => setCustomerSearch('')}
+                  aria-label="Clear customer search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="submit"
+              className="inline-flex h-10 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium hover:bg-secondary cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Search className="size-3.5" />
+              Search
+            </button>
+          </form>
           <select
             value={selectedId}
             onChange={(e) => setSelectedId(e.target.value)}
-            className="h-10 rounded-md border border-input bg-card px-3 text-sm"
+            className="h-10 rounded-md border border-input bg-card px-3 text-sm max-w-[240px]"
           >
-            {customers.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
+            {filteredCustomers.length === 0 ? (
+              <option value="">No matching customer</option>
+            ) : (
+              filteredCustomers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                  {c.phone ? ` · ${c.phone}` : ''}
+                </option>
+              ))
+            )}
           </select>
           {cust && (
             <>
@@ -12121,6 +12217,12 @@ export function StatementsPage() {
           )}
         </div>
       </div>
+
+      {customerSearch.trim() && (
+        <div className="print:hidden text-xs text-muted-foreground">
+          Showing {filteredCustomers.length} of {customers.length} customer(s) matching &ldquo;{customerSearch.trim()}&rdquo;
+        </div>
+      )}
 
       {cust ? (
         <div className="rounded-xl border border-border bg-card p-6 space-y-5 print:border-0 print:shadow-none">

@@ -12467,8 +12467,21 @@ async function startServer() {
     }
     if (!assertBusinessAccess(db, req.authUser!, qt.businessId, res)) return;
     if (qt.status === 'converted') {
-      res.status(409).json({ error: 'This quotation has already been converted to an invoice.' });
-      return;
+      const existingInv = db.invoices.find(
+        (i) =>
+          i.businessId === qt.businessId &&
+          (i.id === qt.convertedInvoiceId ||
+            i.convertedFromQuoteId === qt.id ||
+            (qt.quoteNumber &&
+              (i.notes || '').toLowerCase().includes(`converted from ${String(qt.quoteNumber).toLowerCase()}`)))
+      );
+      if (existingInv) {
+        res.status(409).json({
+          error: `This quotation has already been converted to invoice ${existingInv.invoiceNumber}.`,
+          invoiceId: existingInv.id,
+        });
+        return;
+      }
     }
     const qtCust = db.customers.find((c) => c.id === qt.customerId);
     if (
@@ -12492,7 +12505,8 @@ async function startServer() {
       buildBusinessDocPrefix('INV', qt.businessId, db.businesses),
       db.invoices.filter((i) => i.businessId === qt.businessId).length + 1
     );
-    const subtotal = qt.subtotal ?? qt.total;
+    const totalNum = Number.isFinite(Number(qt.total)) ? Number(qt.total) : 0;
+    const subtotal = qt.subtotal ?? totalNum;
     const discountTotal = qt.discountTotal ?? 0;
     const taxAmount = qt.taxAmount ?? 0;
     const netRevenue = Math.max(0, Math.round((subtotal - discountTotal) * 100) / 100);
@@ -12500,10 +12514,10 @@ async function startServer() {
     const nowIso = new Date().toISOString();
     const cust = db.customers.find((c) => c.id === qt.customerId);
     const availableCredit = cust ? Math.max(0, roundMoney2(cust.creditBalance || 0)) : 0;
-    const creditToApply = Math.min(Number(qt.total || 0), availableCredit);
-    const billPayableAfterCredit = Math.max(0, roundMoney2(Number(qt.total || 0) - creditToApply));
+    const creditToApply = Math.min(totalNum, availableCredit);
+    const billPayableAfterCredit = Math.max(0, roundMoney2(totalNum - creditToApply));
     const invStatus: 'sent' | 'partial' | 'paid' =
-      creditToApply >= Number(qt.total || 0) - 0.01 && Number(qt.total || 0) > 0
+      creditToApply >= totalNum - 0.01 && totalNum > 0
         ? 'paid'
         : creditToApply > 0.01
         ? 'partial'
@@ -13480,6 +13494,21 @@ async function startServer() {
       return;
     }
     db.invoices.splice(idx, 1);
+    for (const q of db.quotations || []) {
+      const quoteObj = q as any;
+      if (q.businessId !== inv.businessId) continue;
+      const matchesById =
+        (inv.convertedFromQuoteId && q.id === inv.convertedFromQuoteId) ||
+        quoteObj.convertedInvoiceId === inv.id;
+      const matchesByNote =
+        q.quoteNumber &&
+        (inv.notes || '').toLowerCase().includes(`converted from ${String(q.quoteNumber).toLowerCase()}`);
+      if (q.status === 'converted' && (matchesById || matchesByNote)) {
+        q.status = 'accepted';
+        delete quoteObj.convertedInvoiceId;
+        delete quoteObj.convertedInvoiceNumber;
+      }
+    }
     for (const pj of db.printJobs || []) {
       if (pj.businessId === inv.businessId && pj.invoiceId === inv.id) {
         pj.invoiceId = null;

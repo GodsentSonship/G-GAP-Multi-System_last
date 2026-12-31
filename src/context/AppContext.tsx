@@ -142,9 +142,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshWorkspace = useCallback(async (opts?: { silent?: boolean }) => {
     if (workspaceInFlightRef.current) {
-      if (opts?.silent) {
-        workspacePendingSilentRef.current = true;
-      }
+      workspacePendingSilentRef.current = true;
       return workspaceInFlightRef.current;
     }
     if (!opts?.silent) setWorkspaceLoading(true);

@@ -186,17 +186,31 @@ export function WaterQuotationsPage() {
   const [deleteTarget, setDeleteTarget] = useState<Quotation | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
+  const bizInvoices = useMemo(
+    () => (workspace?.invoices || []).filter((i) => i.businessId === bizId),
+    [workspace?.invoices, bizId]
+  );
+
+  const hasLinkedInvoice = (qt: Quotation) =>
+    bizInvoices.some(
+      (i) =>
+        i.id === qt.convertedInvoiceId ||
+        i.convertedFromQuoteId === qt.id ||
+        (qt.quoteNumber &&
+          (i.notes || '').toLowerCase().includes(`converted from ${qt.quoteNumber.toLowerCase()}`))
+    );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return quotes.filter((qt) => {
-      if (qt.status === 'converted') return false;
+      if (qt.status === 'converted' && hasLinkedInvoice(qt)) return false;
       if (statusFilter !== 'all' && qt.status !== statusFilter) return false;
       if (!q) return true;
       return `${qt.quoteNumber} ${qt.customerName} ${qt.subject || ''} ${qt.notes || ''}`
         .toLowerCase()
         .includes(q);
     });
-  }, [quotes, search, statusFilter]);
+  }, [quotes, bizInvoices, search, statusFilter]);
 
   async function handleConvert(qt: Quotation) {
     try {
@@ -1177,7 +1191,9 @@ export function WaterInvoicesPage() {
     () =>
       (workspace?.invoices || [])
         .filter((i) => i.businessId === bizId)
-        .sort((a, b) => (b.issueDate || '').localeCompare(a.issueDate || '')),
+        .sort((a, b) =>
+          `${b.issueDate || ''} ${b.createdAt || ''}`.localeCompare(`${a.issueDate || ''} ${a.createdAt || ''}`)
+        ),
     [workspace?.invoices, bizId]
   );
 
@@ -1192,7 +1208,7 @@ export function WaterInvoicesPage() {
       const meta = parseMetaFromNotes(inv.notes);
       if (channelFilter !== 'all' && meta.channel !== channelFilter) return false;
       if (!q) return true;
-      return `${inv.invoiceNumber} ${inv.customerName} ${meta.channel} ${meta.deliveryAddress}`
+      return `${inv.invoiceNumber} ${inv.customerName} ${meta.channel} ${meta.deliveryAddress} ${inv.convertedFromQuoteNumber || ''} ${inv.notes || ''}`
         .toLowerCase()
         .includes(q);
     });
@@ -1339,6 +1355,18 @@ export function WaterInvoicesPage() {
                         >
                           {inv.invoiceNumber}
                         </button>
+                        {(() => {
+                          const fromQuote =
+                            inv.convertedFromQuoteNumber ||
+                            inv.notes?.match(/Converted from ([A-Z0-9-]+)/i)?.[1];
+                          return fromQuote ? (
+                            <div className="mt-0.5">
+                              <span className="inline-flex items-center rounded border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                                From {fromQuote}
+                              </span>
+                            </div>
+                          ) : null;
+                        })()}
                       </td>
                       <td className="px-4 py-3 font-medium text-foreground">{inv.customerName}</td>
                       <td className="px-4 py-3 text-muted-foreground">{meta.channel}</td>
@@ -2777,7 +2805,21 @@ export function WaterStatementsPage() {
   );
 
   const [customerId, setCustomerId] = useState(customers[0]?.id || '');
-  const selected = customers.find((c) => c.id === customerId) || customers[0];
+  const [customerSearch, setCustomerSearch] = useState('');
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter((c) =>
+      `${c.name} ${c.phone || ''} ${c.email || ''} ${c.customerType || ''} ${c.id || ''}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [customers, customerSearch]);
+  const selected =
+    filteredCustomers.find((c) => c.id === customerId) ||
+    customers.find((c) => c.id === customerId) ||
+    filteredCustomers[0] ||
+    customers[0];
 
   const rows = useMemo(() => {
     if (!selected) return [];
@@ -2820,16 +2862,63 @@ export function WaterStatementsPage() {
             Customer &amp; Distributor Statements
           </h1>
         </div>
-        <div className="flex items-center gap-2 print:hidden">
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (filteredCustomers.length > 0) setCustomerId(filteredCustomers[0].id);
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={customerSearch}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCustomerSearch(val);
+                  const q = val.trim().toLowerCase();
+                  if (q) {
+                    const first = customers.find((c) =>
+                      `${c.name} ${c.phone || ''} ${c.email || ''} ${c.customerType || ''} ${c.id || ''}`
+                        .toLowerCase()
+                        .includes(q)
+                    );
+                    if (first) setCustomerId(first.id);
+                  }
+                }}
+                placeholder="Search buyer name or phone..."
+                className="rounded-lg border border-border bg-card pl-8 pr-7 py-2 text-xs w-52 focus:border-sky-500 focus:outline-none"
+              />
+              {customerSearch && (
+                <button
+                  type="button"
+                  onClick={() => setCustomerSearch('')}
+                  aria-label="Clear buyer search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium hover:bg-muted cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5" />
+              Search
+            </button>
+          </form>
           <select
             value={selected?.id || ''}
             onChange={(e) => setCustomerId(e.target.value)}
             className="rounded-lg border border-border bg-card px-3 py-2 text-xs"
           >
-            {customers.length === 0 ? (
-              <option value="">No buyers yet</option>
+            {filteredCustomers.length === 0 ? (
+              <option value="">No matching buyers</option>
             ) : (
-              customers.map((c) => (
+              filteredCustomers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name} ({c.customerType || 'Buyer'})
                 </option>
