@@ -25402,6 +25402,8 @@ async function startServer() {
     opts?: { periodStart?: string; periodEnd?: string }
   ): AccountAuditReport {
     const biz = db.businesses.find((b) => b.id === businessId);
+    const cur = biz?.currency || 'GHS';
+    const fmt = (n: number) => `${cur} ${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-GH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const findings: AccountAuditFinding[] = [];
     const now = Date.now();
     const todayStr = opts?.periodEnd || new Date().toISOString().slice(0, 10);
@@ -25413,171 +25415,544 @@ async function startServer() {
       return true;
     };
 
+    const bizCustomers = db.customers.filter((c) => c.businessId === businessId);
+    const custById = new Map(bizCustomers.map((c) => [c.id, c]));
     const bizInvoices = db.invoices.filter((i) => i.businessId === businessId && (!opts?.periodEnd || i.issueDate.slice(0, 10) <= opts.periodEnd));
+    const bizInvoicesInPeriod = bizInvoices.filter((i) => i.status !== 'draft' && inPeriod(i.issueDate));
     const bizPayments = db.payments.filter((p) => p.businessId === businessId && (!opts?.periodEnd || p.paymentDate.slice(0, 10) <= opts.periodEnd));
+    const bizPaymentsInPeriod = bizPayments.filter((p) => inPeriod(p.paymentDate));
     const bizExpenses = db.expenses.filter((e) => e.businessId === businessId && inPeriod(e.date));
     const bizAccounts = db.moneyAccounts.filter((m) => m.businessId === businessId);
     const bizStock = db.stockItems.filter((s) => s.businessId === businessId);
     const bizJournals = db.journalEntries.filter((j) => j.businessId === businessId);
-    const bizReviews = db.serviceReviews.filter((r) => r.businessId === businessId);
+    const bizReviews = db.serviceReviews.filter((r) => r.businessId === businessId && inPeriod(r.submittedAt));
     const bizSupPays = (db.supplierPayments || []).filter((p) => p.businessId === businessId);
     const bizPayroll = db.payrollRuns.filter((r) => r.businessId === businessId && r.status !== 'draft' && inPeriod(r.runDate));
+    const bizEmployees = db.employees.filter((e) => e.businessId === businessId && e.status === 'active');
     const bizPayePaid = (db.payePayments || []).filter((p) => p.businessId === businessId && inPeriod(p.paymentDate));
     const bizSsnitPaid = (db.ssnitPayments || []).filter((p) => p.businessId === businessId && inPeriod(p.paymentDate));
     const bizLoans = (db.businessLoans || []).filter((l) => l.businessId === businessId && l.status === 'active');
     const bizAssets = (db.assets || []).filter((a) => a.businessId === businessId && a.status === 'active');
+    const bizPrintJobs = db.printJobs.filter((j) => j.businessId === businessId);
+    const bizQuotes = db.quotations.filter((q) => q.businessId === businessId);
+    const bizClosings = (db.dailyClosings || []).filter((c) => c.businessId === businessId && inPeriod(c.closingDate));
 
-    // 1. Invoice vs Payments reconciliation
-    const invPaidSum = Math.round(bizInvoices.reduce((s, i) => s + i.paidAmount, 0) * 100) / 100;
-    const paySum = Math.round(bizPayments.reduce((s, p) => s + p.amount, 0) * 100) / 100;
+    // 1. Invoice vs Payments reconciliation (accounts for deleted/orphaned receipts and creditApplied)
+    const invPaidSum = Math.round(bizInvoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0) * 100) / 100;
+    const paySum = Math.round(bizPayments.reduce((s, p) => s + Number(p.amount || 0), 0) * 100) / 100;
     const payDiff = Math.round(Math.abs(invPaidSum - paySum) * 100) / 100;
+    const invIdSet = new Set(bizInvoices.map((i) => i.id));
+    const orphanPayments = bizPayments.filter((p) => p.invoiceId && !invIdSet.has(p.invoiceId));
     if (payDiff > 0.05) {
       findings.push({
         id: 'audit-inv-pay',
         severity: 'critical',
         category: 'Revenue Reconciliation',
-        title: 'Invoice paid totals differ from payment receipts register',
-        detail: `Sum of invoice paid amounts is GHS ${invPaidSum.toFixed(2)}, while payment receipts total GHS ${paySum.toFixed(2)} (variance: GHS ${payDiff.toFixed(2)}).`,
-        metric: `GHS ${payDiff.toFixed(2)} variance`,
-        solution: 'Review the Payments register for deleted or manual receipts without matching invoice links, and reconcile invoice paidAmount balances.',
+        title: 'Invoice paid totals do not match the Payment Receipts register',
+        detail: `Invoices show ${fmt(invPaidSum)} paid, while Payment Receipts add up to ${fmt(paySum)} — a gap of ${fmt(payDiff)}.`,
+        whyItMatters: 'When invoices and receipts disagree, your reported cash collections, customer debts, and sales figures cannot be fully trusted for year-end reporting or tax filing.',
+        metric: `${fmt(payDiff)} gap`,
+        affectedRecords:
+          orphanPayments.length > 0
+            ? orphanPayments.slice(0, 8).map((p) => `Receipt ${p.receiptNumber} (${fmt(p.amount)}) — missing invoice link`)
+            : [`Invoices total paid: ${fmt(invPaidSum)}`, `Receipts register total: ${fmt(paySum)}`],
+        steps: [
+          'Open Sales → Payments and filter for receipts created without a matching invoice or after an invoice was edited/voided.',
+          'Check for duplicate payment entries or payments recorded manually on invoices whose receipt was deleted.',
+          'Match every receipt to its invoice so both registers show the exact same total, then re-run this Pre-Close Audit.',
+        ],
+        solution: 'Open the Payments register, resolve any unlinked or duplicate receipts, and verify every invoice paid total matches its recorded receipts.',
+        actionPath: '/sales/payments',
+        actionLabel: 'Open Payments',
+        fixEffort: 'urgent',
       });
     } else {
       findings.push({
         id: 'audit-inv-pay-ok',
         severity: 'pass',
         category: 'Revenue Reconciliation',
-        title: 'Invoices and payment receipts are reconciled',
-        detail: `Invoice paid amounts (GHS ${invPaidSum.toFixed(2)}) match the receipts register (GHS ${paySum.toFixed(2)}).`,
+        title: 'Invoices and payment receipts agree',
+        detail: `Total paid on invoices (${fmt(invPaidSum)}) matches the payment receipts register (${fmt(paySum)}).`,
+        whyItMatters: 'This confirms every customer payment you counted is backed by a proper receipt and credited to the right invoice.',
         metric: 'Balanced',
-        solution: 'No corrective action required.',
+        solution: 'No corrective action needed.',
       });
     }
 
     // 2. Trial Balance ledger check
     const ledger = db.ledgerAccounts.filter((a) => a.businessId === businessId);
-    const drTotal = ledger.filter((a) => a.type === 'asset' || a.type === 'expense').reduce((s, a) => s + a.balance, 0);
-    const crTotal = ledger.filter((a) => a.type === 'liability' || a.type === 'equity' || a.type === 'income').reduce((s, a) => s + a.balance, 0);
+    const drTotal = ledger.filter((a) => a.type === 'asset' || a.type === 'expense').reduce((s, a) => s + Number(a.balance || 0), 0);
+    const crTotal = ledger.filter((a) => a.type === 'liability' || a.type === 'equity' || a.type === 'income').reduce((s, a) => s + Number(a.balance || 0), 0);
     const tbDiff = Math.round(Math.abs(drTotal - crTotal) * 100) / 100;
     if (tbDiff > 1) {
       findings.push({
         id: 'audit-tb',
         severity: 'warning',
         category: 'General Ledger',
-        title: 'Chart of Accounts opening/running balances out of balance',
-        detail: `Debit-normal accounts total GHS ${drTotal.toFixed(2)} vs Credit-normal accounts GHS ${crTotal.toFixed(2)} (difference: GHS ${tbDiff.toFixed(2)}).`,
-        metric: `GHS ${tbDiff.toFixed(2)} diff`,
-        solution: 'Open Ledger & Trial Balance, click "Build & Post Journals", and post an adjusting entry to Owner’s Capital / Retained Earnings for opening balances.',
+        title: 'Trial Balance debits and credits are out of balance',
+        detail: `Assets + Expenses (Debits) total ${fmt(drTotal)}, while Liabilities + Equity + Income (Credits) total ${fmt(crTotal)} — a difference of ${fmt(tbDiff)}.`,
+        whyItMatters: 'In double-entry bookkeeping, every transaction has two equal sides. An imbalance usually means opening balances were entered on one side only or some transactions were never posted to the journal.',
+        metric: `${fmt(tbDiff)} out`,
+        steps: [
+          'Open Finance → Ledger & Trial Balance and click "Build & Post Journals" to post any missing entries.',
+          'Check for one-sided manual opening balances on Cash, Bank, MoMo, Inventory, or Loans accounts.',
+          'If the difference comes from starting balances brought in before using this system, post an adjusting entry to Owner’s Capital / Retained Earnings (3100).',
+        ],
+        solution: 'Run "Build & Post Journals" in Ledger & Trial Balance and post an opening-balance adjustment to Equity (3000/3100) if needed.',
+        actionPath: '/finance/ledger',
+        actionLabel: 'Open Trial Balance',
+        fixEffort: 'review',
       });
     } else {
       findings.push({
         id: 'audit-tb-ok',
         severity: 'pass',
         category: 'General Ledger',
-        title: 'Trial Balance totals are balanced',
-        detail: `Debit and credit ledger totals agree within tolerance (GHS ${drTotal.toFixed(2)}).`,
+        title: 'Trial Balance is in balance',
+        detail: `Debit accounts (${fmt(drTotal)}) and Credit accounts (${fmt(crTotal)}) agree within tolerance.`,
+        whyItMatters: 'Balanced debits and credits mean your underlying accounting books are structurally sound for closing.',
         metric: 'Balanced',
-        solution: 'Continue running Build & Post Journals at month end.',
+        solution: 'Keep posting journals regularly at each month end.',
       });
     }
 
     // 3. Unposted source transactions
-    const postedKeys = new Set(bizJournals.filter((j) => j.sourceType && j.sourceId).map((j) => `${j.sourceType}:${j.sourceId}`));
-    const unpostedInv = bizInvoices.filter((i) => i.status !== 'draft' && i.total > 0 && !postedKeys.has(`invoice:${i.id}`)).length;
-    const unpostedPay = bizPayments.filter((p) => p.amount > 0 && !postedKeys.has(`payment:${p.id}`)).length;
-    const unpostedExp = bizExpenses.filter((e) => e.amount > 0 && !postedKeys.has(`expense:${e.id}`)).length;
-    const unpostedPayroll = bizPayroll.filter((r) => r.totalGross > 0 && !postedKeys.has(`payroll:${r.id}`)).length;
-    const totalUnposted = unpostedInv + unpostedPay + unpostedExp + unpostedPayroll;
+    const postedKeys = new Set(
+      [...bizJournals, ...(db.archivedJournalEntries || []).filter((j) => j.businessId === businessId)]
+        .filter((j) => j.sourceType && j.sourceId)
+        .map((j) => `${j.sourceType}:${j.sourceId}`)
+    );
+    const unpostedInvList = bizInvoicesInPeriod.filter((i) => i.total > 0 && !postedKeys.has(`invoice:${i.id}`));
+    const unpostedPayList = bizPaymentsInPeriod.filter((p) => p.amount > 0 && !postedKeys.has(`payment:${p.id}`));
+    const unpostedExpList = bizExpenses.filter((e) => e.amount > 0 && !postedKeys.has(`expense:${e.id}`));
+    const unpostedPayrollList = bizPayroll.filter((r) => r.totalGross > 0 && !postedKeys.has(`payroll:${r.id}`));
+    const totalUnposted = unpostedInvList.length + unpostedPayList.length + unpostedExpList.length + unpostedPayrollList.length;
     if (totalUnposted > 0) {
       findings.push({
         id: 'audit-unposted',
         severity: 'warning',
         category: 'Journal Posting',
-        title: `${totalUnposted} operational record(s) not yet posted to double-entry journal`,
-        detail: `Unposted: ${unpostedInv} invoice(s), ${unpostedPay} payment receipt(s), ${unpostedExp} expense(s), and ${unpostedPayroll} payroll run(s).`,
+        title: `${totalUnposted} transaction(s) have not been posted to the General Journal`,
+        detail: `Missing journal entries: ${unpostedInvList.length} invoice(s), ${unpostedPayList.length} payment receipt(s), ${unpostedExpList.length} expense(s), and ${unpostedPayrollList.length} payroll run(s).`,
+        whyItMatters: 'Unposted records show up in Sales/Expenses lists but do not update your official General Ledger or Trial Balance until posted.',
         metric: `${totalUnposted} unposted`,
-        solution: 'Enable "Auto-post unposted transactions" when closing the period, or click "Build & Post Journals" in Ledger & Trial Balance.',
+        affectedRecords: [
+          ...unpostedInvList.slice(0, 3).map((i) => `Invoice ${i.invoiceNumber} (${fmt(i.total)})`),
+          ...unpostedPayList.slice(0, 3).map((p) => `Receipt ${p.receiptNumber} (${fmt(p.amount)})`),
+          ...unpostedExpList.slice(0, 2).map((e) => `Expense: ${e.description} (${fmt(e.amount)})`),
+          ...unpostedPayrollList.slice(0, 2).map((r) => `Payroll ${r.monthLabel} (${fmt(r.totalGross)})`),
+        ],
+        steps: [
+          'Keep the "Auto-post unposted operational records" checkbox ticked when closing this period (easiest fix).',
+          'Or open Finance → Ledger & Trial Balance and click "Build & Post Journals" right now, then re-run this audit.',
+        ],
+        solution: 'Keep "Auto-post unposted operational records" enabled during close, or click "Build & Post Journals" in Ledger & Trial Balance.',
+        actionPath: '/finance/ledger',
+        actionLabel: 'Post Journals',
+        fixEffort: 'quick_fix',
       });
     } else {
       findings.push({
         id: 'audit-unposted-ok',
         severity: 'pass',
         category: 'Journal Posting',
-        title: 'All operational records are posted to the journal',
-        detail: 'Every active invoice, receipt, expense, and payroll run has a matching journal entry.',
+        title: 'All period transactions are posted to the journal',
+        detail: 'Every active invoice, receipt, expense, and payroll run in this period has a double-entry journal voucher.',
         metric: '100% posted',
         solution: 'No action needed.',
       });
     }
 
-    // 4. Overdue Supplier Inventory Receipts (> 12 hours after payment)
-    const overdueSup = bizSupPays.filter((p) => !p.inventoryReceived && now >= new Date(p.receiveAlertAt).getTime());
-    if (overdueSup.length > 0) {
-      const val = overdueSup.reduce((s, p) => s + p.amount, 0);
-      findings.push({
-        id: 'audit-sup-12h',
-        severity: 'critical',
-        category: 'Inventory Control',
-        title: `${overdueSup.length} paid supplier order(s) not received after 12 hours`,
-        detail: `Payments totalling GHS ${val.toFixed(2)} were recorded more than 12 hours ago without inventory receipt confirmation.`,
-        metric: `${overdueSup.length} overdue`,
-        solution: 'Open Inventory / Stock Levels immediately, confirm delivery with the supplier, and record received quantities to update stock.',
-      });
-    }
-
-    // 5. Overdue customer invoices
-    const overdueInv = bizInvoices.filter((i) => i.status !== 'draft' && i.status !== 'paid' && i.status !== 'written_off' && getInvoiceCollectibleBalance(i) > 0.01 && i.dueDate < todayStr);
-    if (overdueInv.length > 0) {
-      const overdueAmt = overdueInv.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
-      findings.push({
-        id: 'audit-overdue-debtors',
-        severity: overdueAmt > 500 ? 'warning' : 'info',
-        category: 'Accounts Receivable',
-        title: `${overdueInv.length} overdue customer invoice(s) to carry forward`,
-        detail: `Total overdue receivables stand at GHS ${overdueAmt.toFixed(2)}.`,
-        metric: `GHS ${overdueAmt.toFixed(2)}`,
-        solution: 'Visit the Debtors page to send SMS/WhatsApp reminders with direct payment links and assess bad debt provisions if uncollectible.',
-      });
-    }
-
-    // 6. Low stock items
-    const lowStock = bizStock.filter((s) => s.quantityOnHand <= s.reorderLevel);
-    if (lowStock.length > 0) {
-      findings.push({
-        id: 'audit-low-stock',
-        severity: 'warning',
-        category: 'Inventory Control',
-        title: `${lowStock.length} material(s) at or below reorder level`,
-        detail: `Affected: ${lowStock.map((s) => `${s.name} (${s.quantityOnHand} ${s.unit})`).join(', ')}.`,
-        metric: `${lowStock.length} low`,
-        solution: 'Perform a physical year-end stock count and restock low materials before starting the new period.',
-      });
-    }
-
-    // 7. Negative money accounts
-    const negAcc = bizAccounts.filter((a) => a.balance < 0);
+    // 4. Negative money accounts
+    const negAcc = bizAccounts.filter((a) => Number(a.balance || 0) < -0.01);
     if (negAcc.length > 0) {
       findings.push({
         id: 'audit-neg-cash',
         severity: 'critical',
         category: 'Cash & Liquidity',
-        title: 'Negative cash/wallet account balance detected',
-        detail: `Accounts below zero: ${negAcc.map((a) => `${a.name} (GHS ${a.balance.toFixed(2)})`).join(', ')}.`,
-        metric: `${negAcc.length} account(s)`,
-        solution: 'Check for unrecorded cash injections, transfer misclassifications, or duplicate expenses in the affected account.',
+        title: 'Impossible negative Cash, MoMo, or Bank balance found',
+        detail: `You cannot physically hold less than zero in a cash box or wallet. Affected: ${negAcc.map((a) => `${a.name} (${fmt(a.balance)})`).join(', ')}.`,
+        whyItMatters: 'A negative wallet/cash balance usually means an expense or withdrawal was recorded twice, put in the wrong account, or an opening balance / deposit was never entered.',
+        metric: `${negAcc.length} negative`,
+        affectedRecords: negAcc.map((a) => `${a.name} (${a.kind.toUpperCase()}): ${fmt(a.balance)}`),
+        steps: [
+          'Open the affected account under Cash / Liquidity / MoMo Balances and inspect recent expenses and transfers.',
+          'Look for duplicate expenses, expenses paid from the wrong account, or missing owner deposits/opening cash.',
+          'Record the missing deposit or reverse/correct the duplicate entry until the system balance matches your real cash box, MoMo, or bank statement.',
+        ],
+        solution: 'Reconcile the affected account(s) against your real cash count, MoMo app, and bank statement and correct missing deposits or duplicate withdrawals.',
+        actionPath: '/finance/liquidity',
+        actionLabel: 'Check Cash & Bank',
+        fixEffort: 'urgent',
       });
     } else {
       findings.push({
         id: 'audit-cash-ok',
         severity: 'pass',
         category: 'Cash & Liquidity',
-        title: 'All cash, MoMo, and bank accounts are non-negative',
-        detail: `${bizAccounts.length} active money account(s) verified with positive/zero balances ready to carry forward.`,
+        title: 'All cash, MoMo, and bank balances are positive or zero',
+        detail: `${bizAccounts.length} money account(s) verified with realistic non-negative balances ready to carry forward.`,
         metric: `${bizAccounts.length} verified`,
-        solution: 'No corrective action required.',
+        solution: 'Double-check each balance against your physical cash box and bank/MoMo statements before finalizing year-end.',
       });
     }
 
-    // 8. Statutory Tax Compliance (PAYE & SSNIT)
+    // 5. Overdue Supplier Inventory Receipts (> 12 hours after payment)
+    const overdueSup = bizSupPays.filter((p) => !p.inventoryReceived && now >= new Date(p.receiveAlertAt).getTime());
+    if (overdueSup.length > 0) {
+      const val = overdueSup.reduce((s, p) => s + Number(p.amount || 0), 0);
+      findings.push({
+        id: 'audit-sup-12h',
+        severity: 'critical',
+        category: 'Inventory Control',
+        title: `${overdueSup.length} paid supplier order(s) have not been marked received`,
+        detail: `You paid ${fmt(val)} to suppliers more than 12 hours ago, but the stock items were never confirmed as received into inventory.`,
+        whyItMatters: 'Your cash went down, yet your Inventory stock count never increased — making stock look lower than reality and skewing your Balance Sheet.',
+        metric: `${overdueSup.length} unreceived`,
+        affectedRecords: overdueSup.slice(0, 8).map((p) => `${p.supplierName || 'Supplier'} — ${fmt(p.amount)} (paid ${String(p.paymentDate || '').slice(0, 10)})`),
+        steps: [
+          'Call or confirm with your supplier/storekeeper whether the goods have physically arrived.',
+          'Open Inventory → Stock Levels or Purchase Orders and click Confirm Received with the exact quantities.',
+          'If a supplier refunded or failed to deliver, record a refund or follow up before carrying the balance forward.',
+        ],
+        solution: 'Confirm delivery and update received stock quantities in Inventory / Purchase Orders immediately.',
+        actionPath: '/inventory/purchases',
+        actionLabel: 'Check Purchases',
+        fixEffort: 'urgent',
+      });
+    }
+
+    // 6. Undelivered Print Jobs Holding Invoices Out of Debtors
+    if (bizPrintJobs.length > 0) {
+      const heldInvoices = bizInvoices.filter((inv) => {
+        if (inv.status === 'draft' || inv.status === 'paid' || inv.status === 'written_off') return false;
+        if (getInvoiceCollectibleBalance(inv) <= 0.01) return false;
+        return getInvoicePrintJobGate(inv, bizPrintJobs).hasUndeliveredJob;
+      });
+      if (heldInvoices.length > 0) {
+        const heldAmt = heldInvoices.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
+        findings.push({
+          id: 'audit-undelivered-jobs',
+          severity: 'warning',
+          category: 'Operations & Billing',
+          title: `${heldInvoices.length} unpaid invoice(s) linked to unfinished / undelivered print jobs`,
+          detail: `${fmt(heldAmt)} is currently held out of the Debtors list because the linked print job has not yet been marked Delivered.`,
+          whyItMatters: 'These customers will not receive debt recovery reminders until the job is actually completed and handed over — leaving both production status and receivables incomplete.',
+          metric: `${fmt(heldAmt)} held`,
+          affectedRecords: heldInvoices.slice(0, 8).map((i) => `${i.invoiceNumber} — ${i.customerName} (${fmt(getInvoiceCollectibleBalance(i))})`),
+          steps: [
+            'Open Operations → Print Jobs and review jobs stuck in Designing, Printing, Finishing, or Ready.',
+            'If a customer has already collected the work, mark the job Delivered immediately so the invoice enters Debtors cleanly.',
+            'If the job is genuinely still in progress, keep it open and complete it before pursuing payment.',
+          ],
+          solution: 'Update finished print jobs to Delivered in Print Jobs so completed orders properly enter Debtors and aging reports.',
+          actionPath: '/industry/print-jobs',
+          actionLabel: 'Open Print Jobs',
+          fixEffort: 'review',
+        });
+      }
+    }
+
+    // 7. Daily Closing Variances (Cash / MoMo / Bank shortages or overages)
+    const varianceClosings = bizClosings.filter(
+      (c) => Math.abs(Number(c.cashVariance || 0)) > 1 || Math.abs(Number(c.momoVariance || 0)) > 1 || Math.abs(Number(c.bankVariance || 0)) > 1
+    );
+    if (varianceClosings.length > 0) {
+      const totalVar = varianceClosings.reduce(
+        (s, c) => s + Math.abs(Number(c.cashVariance || 0)) + Math.abs(Number(c.momoVariance || 0)) + Math.abs(Number(c.bankVariance || 0)),
+        0
+      );
+      findings.push({
+        id: 'audit-daily-variances',
+        severity: 'warning',
+        category: 'Daily Cash Control',
+        title: `${varianceClosings.length} daily closing(s) had cash, MoMo, or bank variances`,
+        detail: `Unexplained shortages or overages across ${varianceClosings.length} day(s) total ${fmt(totalVar)} (absolute sum).`,
+        whyItMatters: 'Recurring daily variances point to unrecorded petty-cash expenses, missed sales receipts, change errors, or possible cash leakage.',
+        metric: `${fmt(totalVar)} variance`,
+        affectedRecords: varianceClosings.slice(0, 8).map((c) => {
+          const parts = [
+            Math.abs(Number(c.cashVariance || 0)) > 1 ? `Cash ${fmt(c.cashVariance)}` : '',
+            Math.abs(Number(c.momoVariance || 0)) > 1 ? `MoMo ${fmt(c.momoVariance)}` : '',
+            Math.abs(Number(c.bankVariance || 0)) > 1 ? `Bank ${fmt(c.bankVariance)}` : '',
+          ].filter(Boolean);
+          return `${c.closingDate}: ${parts.join(', ')}`;
+        }),
+        steps: [
+          'Open Finance → Daily Closing and review the notes for each flagged date.',
+          'Check whether any off-system expenses, owner drawings, or deposits were omitted on those dates.',
+          'Record missing entries and tighten end-of-day hand-count sign-offs going into the new period.',
+        ],
+        solution: 'Investigate and explain each flagged daily closing variance in Daily Closing so real balances match recorded books.',
+        actionPath: '/finance/closing',
+        actionLabel: 'Review Daily Closing',
+        fixEffort: 'review',
+      });
+    } else if (bizClosings.length > 0) {
+      findings.push({
+        id: 'audit-daily-variances-ok',
+        severity: 'pass',
+        category: 'Daily Cash Control',
+        title: 'All recorded daily closings balanced cleanly',
+        detail: `${bizClosings.length} daily closing record(s) in this period reconciled without major variances.`,
+        metric: `${bizClosings.length} balanced`,
+        solution: 'Keep performing daily cash counts at closing time.',
+      });
+    } else {
+      findings.push({
+        id: 'audit-no-closings',
+        severity: 'info',
+        category: 'Daily Cash Control',
+        title: 'No daily cash closings were recorded during this period',
+        detail: 'Regular end-of-day cash counts help catch shortages and missing expenses immediately instead of at year-end.',
+        whyItMatters: 'Without daily closing records, it is harder to prove when a cash or MoMo difference happened.',
+        steps: [
+          'Start recording a quick end-of-day count in Finance → Daily Closing every working day.',
+          'Compare physical cash, MoMo wallet, and bank alerts against system totals before going home.',
+        ],
+        solution: 'Begin using Daily Closing regularly in the new period to catch cash variances early.',
+        actionPath: '/finance/closing',
+        actionLabel: 'Open Daily Closing',
+        fixEffort: 'quick_fix',
+      });
+    }
+
+    // 8. Overdue Customer Invoices & Collection Rate
+    const overdueInv = bizInvoices.filter(
+      (i) => i.status !== 'draft' && i.status !== 'paid' && i.status !== 'written_off' && getInvoiceCollectibleBalance(i) > 0.01 && i.dueDate < todayStr
+    );
+    if (overdueInv.length > 0) {
+      const overdueAmt = overdueInv.reduce((s, i) => s + getInvoiceCollectibleBalance(i), 0);
+      findings.push({
+        id: 'audit-overdue-debtors',
+        severity: overdueAmt > 500 ? 'warning' : 'info',
+        category: 'Accounts Receivable',
+        title: `${overdueInv.length} customer invoice(s) are past their due date`,
+        detail: `Customers owe ${fmt(overdueAmt)} on overdue invoices that will carry forward into the next period.`,
+        whyItMatters: 'Money tied up in unpaid invoices reduces your working capital to buy stock, pay salaries, and settle suppliers on time.',
+        metric: `${fmt(overdueAmt)} overdue`,
+        affectedRecords: overdueInv
+          .slice()
+          .sort((a, b) => getInvoiceCollectibleBalance(b) - getInvoiceCollectibleBalance(a))
+          .slice(0, 8)
+          .map((i) => `${i.invoiceNumber} — ${i.customerName}: ${fmt(getInvoiceCollectibleBalance(i))} (due ${i.dueDate})`),
+        steps: [
+          'Open Sales → Debtors → Classification & Groups to review overdue and long-outstanding accounts.',
+          'Use the Communication Centre to send polite SMS/WhatsApp reminders with payment instructions.',
+          'Agree on installment dates for large balances, and formally write off any truly uncollectible bad debts.',
+        ],
+        solution: 'Follow up with overdue customers via the Debtors Communication Centre and assess bad debt write-offs if uncollectible.',
+        actionPath: '/sales/debtors',
+        actionLabel: 'Open Debtors',
+        fixEffort: 'review',
+      });
+    }
+
+    // Cash collection efficiency check
+    const periodRevenue = bizInvoicesInPeriod.reduce((s, i) => s + Number(i.total || 0), 0);
+    const periodCollected = bizPaymentsInPeriod.reduce((s, p) => s + Number(p.amount || 0), 0);
+    if (periodRevenue > 0) {
+      const collectionPct = Math.round((periodCollected / periodRevenue) * 100);
+      if (collectionPct < 70) {
+        findings.push({
+          id: 'audit-collection-rate',
+          severity: 'warning',
+          category: 'Cash Flow & Credit Control',
+          title: `Low cash collection rate (${collectionPct}% of sales collected)`,
+          detail: `You billed ${fmt(periodRevenue)} during this period but collected only ${fmt(periodCollected)} in cash, MoMo, or bank.`,
+          whyItMatters: 'You can look profitable on paper while struggling to pay bills if too much of your sales revenue sits unpaid as customer debt.',
+          metric: `${collectionPct}% collected`,
+          steps: [
+            'Require a deposit (e.g. 50%–70%) before starting large jobs or credit orders.',
+            'Tighten credit limits and payment due dates for repeat slow payers.',
+            'Review the top unpaid customers in Debtors and schedule weekly follow-up calls.',
+          ],
+          solution: 'Collect deposits upfront on new jobs and follow up aggressively on open credit balances.',
+          actionPath: '/sales/debtors',
+          actionLabel: 'Review Collections',
+          fixEffort: 'review',
+        });
+      } else {
+        findings.push({
+          id: 'audit-collection-ok',
+          severity: 'pass',
+          category: 'Cash Flow & Credit Control',
+          title: `Healthy cash collection rate (${collectionPct}%)`,
+          detail: `You collected ${fmt(periodCollected)} against ${fmt(periodRevenue)} billed during this period.`,
+          metric: `${collectionPct}% collected`,
+          solution: 'Keep maintaining strong deposit and credit-follow-up habits.',
+        });
+      }
+    }
+
+    // 9. Debtors missing phone numbers
+    const debtorCustIdsMissingPhone = new Set<string>();
+    for (const inv of overdueInv) {
+      const cust = inv.customerId ? custById.get(inv.customerId) : undefined;
+      if (!cust?.phone || cust.phone.replace(/\D/g, '').length < 7) {
+        debtorCustIdsMissingPhone.add(`${inv.customerName} (${inv.invoiceNumber})`);
+      }
+    }
+    if (debtorCustIdsMissingPhone.size > 0) {
+      findings.push({
+        id: 'audit-debtors-no-phone',
+        severity: 'warning',
+        category: 'Customer Data Hygiene',
+        title: `${debtorCustIdsMissingPhone.size} owing customer(s) have no valid phone number`,
+        detail: 'SMS and WhatsApp payment reminders cannot reach these debtors until their phone numbers are updated.',
+        whyItMatters: 'Missing contact details silently block automated debt recovery and slow down collections.',
+        metric: `${debtorCustIdsMissingPhone.size} missing phone`,
+        affectedRecords: Array.from(debtorCustIdsMissingPhone).slice(0, 8),
+        steps: [
+          'Open Sales → Customers and search for the customers listed above.',
+          'Add a valid telephone number (e.g. 024XXXXXXX) on each customer profile.',
+        ],
+        solution: 'Update telephone numbers on customer records so debt reminders and pickup alerts can be delivered.',
+        actionPath: '/sales/customers',
+        actionLabel: 'Update Customers',
+        fixEffort: 'quick_fix',
+      });
+    }
+
+    // 10. Accepted quotations not converted to invoices
+    const unconvertedQuotes = bizQuotes.filter((q) => q.status === 'accepted' && inPeriod(q.quoteDate));
+    if (unconvertedQuotes.length > 0) {
+      const qVal = unconvertedQuotes.reduce((s, q) => s + Number(q.total || 0), 0);
+      findings.push({
+        id: 'audit-unconverted-quotes',
+        severity: 'warning',
+        category: 'Billing Hygiene',
+        title: `${unconvertedQuotes.length} accepted quotation(s) not yet converted to invoices`,
+        detail: `Customers accepted quotes worth ${fmt(qVal)}, but no invoice was generated yet.`,
+        whyItMatters: 'If work was delivered without converting the quote to an invoice, revenue and customer debt are completely missing from your year-end accounts.',
+        metric: `${fmt(qVal)} unbilled`,
+        affectedRecords: unconvertedQuotes.slice(0, 8).map((q) => `${q.quoteNumber} — ${q.customerName} (${fmt(q.total)})`),
+        steps: [
+          'Open Sales → Quotations and filter by Accepted.',
+          'Convert completed/confirmed quotes into Invoices, or mark cancelled quotes as Declined.',
+        ],
+        solution: 'Convert confirmed accepted quotations into invoices or decline cancelled quotes before closing the period.',
+        actionPath: '/sales/quotations',
+        actionLabel: 'Open Quotations',
+        fixEffort: 'quick_fix',
+      });
+    }
+
+    // 11. Draft invoices check
+    const drafts = bizInvoices.filter((i) => i.status === 'draft');
+    if (drafts.length > 0) {
+      const draftVal = drafts.reduce((s, i) => s + Number(i.total || 0), 0);
+      findings.push({
+        id: 'audit-drafts',
+        severity: 'info',
+        category: 'Billing Hygiene',
+        title: `${drafts.length} draft invoice(s) still open (${fmt(draftVal)})`,
+        detail: 'Draft invoices are NOT counted in revenue, Debtors, or the General Ledger until finalized.',
+        whyItMatters: 'If any draft represents a real completed sale, your year-end sales and customer balances will be understated.',
+        metric: `${drafts.length} draft(s)`,
+        affectedRecords: drafts.slice(0, 8).map((i) => `${i.invoiceNumber} — ${i.customerName} (${fmt(i.total)})`),
+        steps: [
+          'Open Sales → Invoices and review each Draft invoice.',
+          'Finalize and issue genuine sales invoices, or delete obsolete/test drafts.',
+        ],
+        solution: 'Finalize genuine draft invoices or remove unused drafts before locking the period.',
+        actionPath: '/sales/invoices',
+        actionLabel: 'Open Invoices',
+        fixEffort: 'quick_fix',
+      });
+    }
+
+    // 12. Expense Hygiene (pending approval, missing vendor/receipt)
+    const pendingExp = bizExpenses.filter((e) => e.approvalStatus === 'pending');
+    const missingReceiptExp = bizExpenses.filter((e) => e.approvalStatus !== 'rejected' && e.approvalStatus !== 'reversed' && !e.receiptUrl && Number(e.amount || 0) >= 100);
+    const missingVendorExp = bizExpenses.filter((e) => !String(e.vendor || '').trim());
+    if (pendingExp.length > 0) {
+      const pVal = pendingExp.reduce((s, e) => s + Number(e.amount || 0), 0);
+      findings.push({
+        id: 'audit-pending-expenses',
+        severity: 'warning',
+        category: 'Expense Controls',
+        title: `${pendingExp.length} expense(s) are still awaiting approval`,
+        detail: `Unapproved expenses totalling ${fmt(pVal)} are sitting in Pending status.`,
+        whyItMatters: 'Unapproved spending should be reviewed before closing so only legitimate business costs reduce your profit.',
+        metric: `${pendingExp.length} pending`,
+        affectedRecords: pendingExp.slice(0, 6).map((e) => `${e.date} — ${e.description} (${fmt(e.amount)})`),
+        steps: [
+          'Open Finance → Expenses and review each Pending record.',
+          'Approve valid business expenses with supporting proof, or reject/reverse invalid entries.',
+        ],
+        solution: 'Approve or reject all pending expense records before closing the period.',
+        actionPath: '/finance/expenses',
+        actionLabel: 'Review Expenses',
+        fixEffort: 'quick_fix',
+      });
+    }
+    if (missingReceiptExp.length > 0 || missingVendorExp.length > 0) {
+      findings.push({
+        id: 'audit-expense-docs',
+        severity: 'info',
+        category: 'Expense Controls',
+        title: 'Some expenses are missing receipts or supplier names',
+        detail: `${missingReceiptExp.length} expense(s) of ${fmt(100)}+ have no uploaded receipt, and ${missingVendorExp.length} expense(s) lack a vendor/payee name.`,
+        whyItMatters: 'Tax auditors and management reviews require receipts and payee names to verify that business costs are genuine.',
+        metric: `${missingReceiptExp.length} no receipt`,
+        affectedRecords: missingReceiptExp.slice(0, 5).map((e) => `${e.date} — ${e.description} (${fmt(e.amount)})`),
+        steps: [
+          'Attach photo/PDF receipts on significant expenses under Finance → Expenses.',
+          'Require staff to record the payee/supplier name on every future expense.',
+        ],
+        solution: 'Upload missing supporting receipts and fill in vendor/payee names for audit readiness.',
+        actionPath: '/finance/expenses',
+        actionLabel: 'Open Expenses',
+        fixEffort: 'review',
+      });
+    }
+
+    // 13. Profitability & Margin Check
+    const totalExpAmount = bizExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+    const totalPayGross = bizPayroll.reduce((s, r) => s + Number(r.totalGross || 0), 0);
+    const periodNet = periodRevenue - totalExpAmount - totalPayGross;
+    if (periodRevenue > 0 && periodNet < 0) {
+      findings.push({
+        id: 'audit-net-loss',
+        severity: 'warning',
+        category: 'Profitability',
+        title: `Business recorded an operating loss of ${fmt(Math.abs(periodNet))}`,
+        detail: `Total expenses (${fmt(totalExpAmount)}) plus payroll (${fmt(totalPayGross)}) exceeded billed revenue (${fmt(periodRevenue)}).`,
+        whyItMatters: 'Persistent losses drain cash reserves and reduce Owner’s Equity / Retained Earnings.',
+        metric: `Loss ${fmt(Math.abs(periodNet))}`,
+        steps: [
+          'Review your largest expense categories in Finance → Financial Reports to spot runaway costs (fuel, repairs, drawings, overtime).',
+          'Check job pricing and material waste to ensure selling prices cover materials, labour, and overhead.',
+          'Verify whether any owner personal drawings or capital asset purchases (machines/furniture) were mistakenly entered as ordinary expenses.',
+        ],
+        solution: 'Verify no asset purchases or drawings were misclassified as expenses, then review pricing and overhead costs.',
+        actionPath: '/finance/reports',
+        actionLabel: 'View Profit & Loss',
+        fixEffort: 'review',
+      });
+    } else if (periodRevenue > 0 && (periodNet / periodRevenue) * 100 < 10) {
+      const mPct = Math.round((periodNet / periodRevenue) * 1000) / 10;
+      findings.push({
+        id: 'audit-thin-margin',
+        severity: 'info',
+        category: 'Profitability',
+        title: `Thin net profit margin (${mPct}%)`,
+        detail: `After expenses and payroll, only ${fmt(periodNet)} remains from ${fmt(periodRevenue)} in sales.`,
+        whyItMatters: 'A small margin leaves little cushion for equipment repairs, price increases, or slow months.',
+        metric: `${mPct}% margin`,
+        steps: [
+          'Inspect material costs per job and confirm your price list reflects current paper, ink, fuel, and electricity rates.',
+          'Look for recurring expenses that can be renegotiated or reduced in the new year.',
+        ],
+        solution: 'Review pricing margins and top operating expenses before setting budgets for the next period.',
+        actionPath: '/finance/reports',
+        actionLabel: 'View Reports',
+        fixEffort: 'review',
+      });
+    }
+
+    // 14. Statutory Tax Compliance (PAYE & SSNIT) + Payroll Completeness
     const payeDue = bizPayroll.reduce((s, r) => s + Number(r.totalPaye || 0), 0);
     const payeRemitted = bizPayePaid.reduce((s, p) => s + Number(p.amount || 0), 0);
     const payeOut = Math.round(Math.max(0, payeDue - payeRemitted) * 100) / 100;
@@ -25589,24 +25964,121 @@ async function startServer() {
         id: 'audit-tax-compliance',
         severity: 'warning',
         category: 'Tax & Statutory Compliance',
-        title: 'Unremitted PAYE / SSNIT payroll liabilities carried forward',
-        detail: `PAYE outstanding: GHS ${payeOut.toFixed(2)} · SSNIT outstanding: GHS ${ssnitOut.toFixed(2)}.`,
-        metric: `GHS ${(payeOut + ssnitOut).toFixed(2)} due`,
-        solution: 'Remit outstanding GRA PAYE and SSNIT contributions promptly via Payroll / Taxes to avoid statutory penalties.',
+        title: 'Unpaid PAYE / SSNIT payroll obligations remain open',
+        detail: `PAYE still due: ${fmt(payeOut)} · SSNIT still due: ${fmt(ssnitOut)}.`,
+        whyItMatters: 'PAYE and SSNIT are legal statutory obligations. Late payments attract GRA/SSNIT interest and penalties.',
+        metric: `${fmt(payeOut + ssnitOut)} due`,
+        steps: [
+          'Open Finance → Taxes & Statutory (GRA) or Payroll Runs.',
+          'Verify whether payments were made offline and forgot to be recorded in the system.',
+          'Record or remit any genuinely unpaid PAYE and SSNIT balances and attach official receipts.',
+        ],
+        solution: 'Remit or record outstanding GRA PAYE and SSNIT payments promptly to avoid statutory penalties.',
+        actionPath: '/finance/taxes',
+        actionLabel: 'Open Taxes',
+        fixEffort: 'review',
       });
     } else if (bizPayroll.length > 0) {
       findings.push({
         id: 'audit-tax-ok',
         severity: 'pass',
         category: 'Tax & Statutory Compliance',
-        title: 'PAYE and SSNIT statutory obligations are settled',
-        detail: 'All recorded payroll tax and pension obligations match remittances for the period.',
+        title: 'PAYE and SSNIT obligations are settled',
+        detail: 'Recorded payroll tax and SSNIT pension remittances match liabilities for this period.',
         metric: 'Compliant',
-        solution: 'Retain remittance receipts with the period closing pack.',
+        solution: 'Keep official GRA and SSNIT receipts filed with this closing pack.',
       });
     }
 
-    // 9. Active Loans & Fixed Assets review
+    // Check missing payroll months if closing >= 90 days with active staff
+    if (bizEmployees.length > 0 && opts?.periodStart && opts?.periodEnd) {
+      const spanDays = Math.max(0, (Date.parse(`${opts.periodEnd}T00:00:00Z`) - Date.parse(`${opts.periodStart}T00:00:00Z`)) / 86_400_000);
+      const expectedMonths = Math.min(12, Math.floor(spanDays / 30));
+      if (expectedMonths >= 3 && bizPayroll.length < expectedMonths) {
+        findings.push({
+          id: 'audit-payroll-months',
+          severity: 'info',
+          category: 'Payroll Completeness',
+          title: `Only ${bizPayroll.length} payroll run(s) recorded across ~${expectedMonths} months`,
+          detail: `You have ${bizEmployees.length} active employee(s), so some months in this period may not have a posted payroll run.`,
+          whyItMatters: 'Missing payroll runs understate your real salary expense, overstate profit, and leave PAYE/SSNIT liabilities unrecorded.',
+          metric: `${bizPayroll.length} of ~${expectedMonths} runs`,
+          steps: [
+            'Open Payroll → Payroll Runs and check which months are missing or still in Draft.',
+            'Finalize and post any completed payroll runs that were paid outside the system.',
+          ],
+          solution: 'Verify every active month’s salary run has been finalized in Payroll Runs.',
+          actionPath: '/payroll/runs',
+          actionLabel: 'Open Payroll',
+          fixEffort: 'review',
+        });
+      }
+    }
+
+    // 15. Inventory valuation hygiene (negative stock, zero cost, low stock)
+    const negStock = bizStock.filter((s) => Number(s.quantityOnHand || 0) < 0);
+    if (negStock.length > 0) {
+      findings.push({
+        id: 'audit-neg-stock',
+        severity: 'critical',
+        category: 'Inventory Control',
+        title: `${negStock.length} stock item(s) have a negative quantity on hand`,
+        detail: 'Stock cannot physically be below zero. This usually means sales/usage were deducted before incoming purchases were entered.',
+        whyItMatters: 'Negative stock reduces your Inventory Asset value on the Balance Sheet and distorts your profit.',
+        metric: `${negStock.length} negative`,
+        affectedRecords: negStock.slice(0, 8).map((s) => `${s.name} (${s.sku}): ${s.quantityOnHand} ${s.unit}`),
+        steps: [
+          'Do a physical count of each listed item.',
+          'Open Inventory → Stock Levels and record missing incoming purchases or adjust the counted quantity.',
+        ],
+        solution: 'Perform a physical stock count and correct negative quantities in Stock Levels.',
+        actionPath: '/inventory/stock',
+        actionLabel: 'Fix Stock Levels',
+        fixEffort: 'urgent',
+      });
+    }
+    const zeroCostStock = bizStock.filter((s) => Number(s.quantityOnHand || 0) > 0 && Number(s.unitCost || 0) <= 0);
+    if (zeroCostStock.length > 0) {
+      findings.push({
+        id: 'audit-zero-cost-stock',
+        severity: 'warning',
+        category: 'Inventory Control',
+        title: `${zeroCostStock.length} in-stock item(s) have a zero unit cost`,
+        detail: 'These items are physically in stock but valued at 0.00 in your closing inventory total.',
+        whyItMatters: 'Zero-cost inventory understates your total business assets carried forward into the new year.',
+        metric: `${zeroCostStock.length} unvalued`,
+        affectedRecords: zeroCostStock.slice(0, 8).map((s) => `${s.name} (${s.quantityOnHand} ${s.unit})`),
+        steps: [
+          'Open Inventory → Stock Levels and enter the real purchase unit cost for each item listed above.',
+        ],
+        solution: 'Enter accurate unit purchase costs for all items in stock.',
+        actionPath: '/inventory/stock',
+        actionLabel: 'Update Unit Costs',
+        fixEffort: 'quick_fix',
+      });
+    }
+    const lowStock = bizStock.filter((s) => Number(s.quantityOnHand || 0) >= 0 && Number(s.quantityOnHand || 0) <= Number(s.reorderLevel || 0));
+    if (lowStock.length > 0) {
+      findings.push({
+        id: 'audit-low-stock',
+        severity: 'info',
+        category: 'Inventory Control',
+        title: `${lowStock.length} material(s) are at or below reorder level`,
+        detail: 'Plan restocking before starting the new period to avoid interrupting customer orders.',
+        metric: `${lowStock.length} low`,
+        affectedRecords: lowStock.slice(0, 8).map((s) => `${s.name} (${s.quantityOnHand} ${s.unit})`),
+        steps: [
+          'Review each low item in Inventory → Stock Levels.',
+          'Raise Purchase Orders for essential consumables before opening the new year.',
+        ],
+        solution: 'Perform a physical year-end stock count and restock essential low materials.',
+        actionPath: '/inventory/stock',
+        actionLabel: 'View Stock',
+        fixEffort: 'review',
+      });
+    }
+
+    // 16. Active Loans review
     if (bizLoans.length > 0) {
       const loanTotal = bizLoans.reduce((s, l) => s + Number(l.balanceRemaining || 0), 0);
       findings.push({
@@ -25614,51 +26086,83 @@ async function startServer() {
         severity: 'info',
         category: 'Liabilities & Financing',
         title: `${bizLoans.length} active loan facility(ies) carrying forward`,
-        detail: `Total outstanding loan principal balance: GHS ${loanTotal.toFixed(2)}.`,
-        metric: `GHS ${loanTotal.toFixed(2)}`,
-        solution: 'Verify loan statements against lender schedules before finalizing year-end accounts.',
+        detail: `Total remaining loan principal: ${fmt(loanTotal)}.`,
+        whyItMatters: 'Loan balances must match your lender’s statement so liabilities on your Balance Sheet are accurate.',
+        metric: fmt(loanTotal),
+        affectedRecords: bizLoans.slice(0, 6).map((l) => `${l.lender}: ${fmt(l.balanceRemaining)} remaining`),
+        steps: [
+          'Compare each balance above against your latest bank or lender loan statement.',
+          'Record any loan repayments made during the period that are not yet entered in Finance → Loans.',
+        ],
+        solution: 'Verify loan balances against lender statements before finalizing year-end accounts.',
+        actionPath: '/finance/loans',
+        actionLabel: 'Review Loans',
+        fixEffort: 'review',
       });
     }
 
-    if (bizAssets.length > 0) {
+    // 17. Fixed Assets check
+    const badAssets = bizAssets.filter((a) => Number(a.purchaseCost || 0) <= 0 || Number(a.usefulLifeYears || 0) <= 0);
+    if (badAssets.length > 0) {
+      findings.push({
+        id: 'audit-bad-assets',
+        severity: 'warning',
+        category: 'Fixed Assets Register',
+        title: `${badAssets.length} fixed asset(s) missing purchase cost or useful life`,
+        detail: 'Without cost and useful life, the system cannot calculate accurate depreciation or Net Book Value.',
+        metric: `${badAssets.length} incomplete`,
+        affectedRecords: badAssets.slice(0, 6).map((a) => `${a.assetTag} — ${a.name}`),
+        steps: [
+          'Open Finance → Fixed Assets and edit each listed asset to add its purchase cost and estimated useful life in years.',
+        ],
+        solution: 'Complete missing purchase cost and useful life values in the Asset Register.',
+        actionPath: '/finance/assets',
+        actionLabel: 'Open Asset Register',
+        fixEffort: 'quick_fix',
+      });
+    } else if (bizAssets.length > 0) {
       findings.push({
         id: 'audit-assets-ok',
         severity: 'pass',
         category: 'Fixed Assets Register',
-        title: `${bizAssets.length} active fixed asset(s) included in closing valuation`,
-        detail: 'Fixed assets carry forward at Net Book Value (Purchase Cost less Accumulated Depreciation).',
+        title: `${bizAssets.length} active fixed asset(s) verified with depreciation`,
+        detail: 'All active assets carry forward cleanly at Net Book Value (Purchase Cost minus Accumulated Depreciation).',
         metric: `${bizAssets.length} asset(s)`,
-        solution: 'Confirm physical asset tags exist and review maintenance schedules for the new year.',
+        solution: 'Confirm physical asset tags still match the register during your year-end check.',
       });
     }
 
-    // 10. Low service reviews (< 3.5 avg)
+    // 18. Low service reviews (< 3.5 avg)
     const lowRevs = bizReviews.filter((r) => (r.serviceRating + r.qualityRating + r.timelinessRating) / 3 < 3.5);
     if (lowRevs.length > 0) {
       findings.push({
         id: 'audit-low-reviews',
         severity: 'warning',
         category: 'Service Quality',
-        title: `${lowRevs.length} low customer rating(s) require management follow-up`,
-        detail: 'Customers rated service, print quality, or timeliness below 3.5 / 5.',
+        title: `${lowRevs.length} low customer rating(s) need follow-up`,
+        detail: 'Customers scored service, quality, or timeliness below 3.5 out of 5 during this period.',
+        whyItMatters: 'Unresolved quality complaints cause lost repeat customers and lower revenue in the new year.',
         metric: `${lowRevs.length} alert(s)`,
-        solution: 'Inspect the Service Reviews report to see which products/handlers need quality coaching and follow up with affected clients.',
+        affectedRecords: lowRevs.slice(0, 6).map((r) => `${r.customerName} (${r.invoiceNumber}) — avg ${((r.serviceRating + r.qualityRating + r.timelinessRating) / 3).toFixed(1)}/5`),
+        steps: [
+          'Open Reports → Customer Reviews to read each customer’s comments.',
+          'Call affected customers to apologize/resolve issues and coach staff on quality or turnaround time.',
+        ],
+        solution: 'Review low ratings and address recurring quality or timeliness issues before the new period.',
+        actionPath: '/reports/service-reviews',
+        actionLabel: 'View Reviews',
+        fixEffort: 'review',
       });
     }
 
-    // 11. Draft invoices check
-    const drafts = bizInvoices.filter((i) => i.status === 'draft');
-    if (drafts.length > 0) {
-      findings.push({
-        id: 'audit-drafts',
-        severity: 'info',
-        category: 'Billing Hygiene',
-        title: `${drafts.length} unsent draft invoice(s)`,
-        detail: 'Draft invoices are excluded from receivables and revenue until finalized.',
-        metric: `${drafts.length} draft(s)`,
-        solution: 'Finalize and send completed jobs to customers or void obsolete drafts before closing.',
-      });
-    }
+    // Sort findings so most urgent problems always appear first
+    const sevRank: Record<AccountAuditFinding['severity'], number> = {
+      critical: 0,
+      warning: 1,
+      info: 2,
+      pass: 3,
+    };
+    findings.sort((a, b) => sevRank[a.severity] - sevRank[b.severity]);
 
     const summary = {
       critical: findings.filter((f) => f.severity === 'critical').length,
@@ -25666,12 +26170,23 @@ async function startServer() {
       info: findings.filter((f) => f.severity === 'info').length,
       pass: findings.filter((f) => f.severity === 'pass').length,
     };
-    const healthScore = Math.max(20, Math.min(100, 100 - summary.critical * 25 - summary.warning * 10 - summary.info * 3));
+    const healthScore = Math.max(15, Math.min(100, 100 - summary.critical * 20 - summary.warning * 7 - summary.info * 2));
+
+    const executiveSummary =
+      summary.critical > 0
+        ? `Stop and fix ${summary.critical} critical issue(s) first before closing. Out of ${fmt(periodRevenue)} billed, you collected ${fmt(periodCollected)} and spent ${fmt(totalExpAmount + totalPayGross)} on expenses & payroll.`
+        : summary.warning > 0
+          ? `Your books have no critical blockers, but please review ${summary.warning} warning(s) to make sure your closing numbers are accurate. Out of ${fmt(periodRevenue)} billed, you collected ${fmt(periodCollected)}.`
+          : `Great job! Your books passed every major accounting check cleanly and are ready to close. Out of ${fmt(periodRevenue)} billed, you collected ${fmt(periodCollected)}.`;
 
     return {
       generatedAt: new Date().toISOString(),
       businessId,
       businessName: biz?.name || 'Business',
+      currency: cur,
+      periodStart: opts?.periodStart,
+      periodEnd: opts?.periodEnd,
+      executiveSummary,
       healthScore,
       summary,
       findings,

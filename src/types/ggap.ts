@@ -2000,12 +2000,22 @@ export interface AccountAuditFinding {
   detail: string;
   metric?: string;
   solution: string;
+  whyItMatters?: string;
+  steps?: string[];
+  affectedRecords?: string[];
+  actionPath?: string;
+  actionLabel?: string;
+  fixEffort?: 'urgent' | 'review' | 'quick_fix';
 }
 
 export interface AccountAuditReport {
   generatedAt: string;
   businessId: string;
   businessName: string;
+  currency?: string;
+  periodStart?: string;
+  periodEnd?: string;
+  executiveSummary?: string;
   healthScore: number;
   summary: {
     critical: number;
