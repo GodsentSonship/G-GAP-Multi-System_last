@@ -1477,6 +1477,7 @@ export const api = {
     periodLabel?: string;
     employeeSsnit?: number;
     employerSsnit?: number;
+    amount?: number;
     paymentDate?: string;
     paymentMethod?: 'bank_transfer' | 'momo' | 'cash' | 'cheque';
     moneyAccountId?: string;

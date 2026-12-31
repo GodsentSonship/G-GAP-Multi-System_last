@@ -281,6 +281,14 @@ export interface BusinessTaxSettings {
   vatEnabled: boolean;    // default false
   vatRate: number;        // default 15.0%
   customTaxes?: CustomTaxRule[];
+  /** When false, SSNIT deductions/accruals are muted until company SSNIT registration is complete. */
+  ssnitEnabled?: boolean;
+  /** Employer SSNIT registration number once registered. */
+  ssnitRegistrationNumber?: string;
+  /** YYYY-MM month from which SSNIT deductions/payments begin. */
+  ssnitStartMonth?: string;
+  /** Optional note explaining why SSNIT is currently muted/paused. */
+  ssnitMutedReason?: string;
 }
 
 export interface Branch {

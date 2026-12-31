@@ -538,7 +538,7 @@ export interface PrintingAccountingReport {
     totalSsnitEmployee: number;
     totalSsnitEmployer: number;
     totalSsnit: number;
-    ssnitStatus: 'unpaid' | 'paid';
+    ssnitStatus: 'unpaid' | 'partial' | 'paid';
     ssnitPaidAmount: number;
     ssnitPaidDate?: string;
     ssnitPaymentRef?: string;
@@ -1219,7 +1219,7 @@ export function buildPrintingAccountingReport(
         totalSsnitEmployee,
         totalSsnitEmployer,
         totalSsnit,
-        ssnitStatus: (r.ssnitStatus === 'paid' ? 'paid' : 'unpaid') as 'unpaid' | 'paid',
+        ssnitStatus: (r.ssnitStatus === 'paid' ? 'paid' : r.ssnitStatus === 'partial' ? 'partial' : 'unpaid') as 'unpaid' | 'partial' | 'paid',
         ssnitPaidAmount: round2(r.ssnitPaidAmount || 0),
         ssnitPaidDate: r.ssnitPaidDate,
         ssnitPaymentRef: r.ssnitPaymentRef,

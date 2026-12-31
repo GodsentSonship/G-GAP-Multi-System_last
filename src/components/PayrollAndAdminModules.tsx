@@ -22,6 +22,7 @@ import type { ApprenticeshipProgramme, Employee, PayrollRun, UserRoleCode, Vacan
 import { ConfirmDialog, EmptyState, FilterBar, StatusLabel } from './UiPrimitives';
 import { PayePaymentModal } from './PayePaymentModal';
 import { SsnitPaymentModal } from './SsnitPaymentModal';
+import { SsnitControlCard } from './SsnitControlCard';
 import { CagdPayrollSchedule } from './CagdPayrollSchedule';
 import { PayslipDocument } from './PayslipDocument';
 import { WebsiteEditorPanel } from './WebsiteEditorPanel';
@@ -532,6 +533,8 @@ export function PayrollRunsPage() {
           </button>
         </form>
       </div>
+
+      {activeBusiness && <SsnitControlCard businessId={activeBusiness.id} compact />}
 
       {isCeo && activeBusiness && !ceoEmpInBiz && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm">

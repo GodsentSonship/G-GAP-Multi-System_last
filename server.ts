@@ -2199,16 +2199,65 @@ function ensureSavingsClauseInBody(body: string, savingsGhs: number): string {
 const SSNIT_TERMS_TEXT =
   'SSNIT Contribution (Statutory Pension): 5.5% of your monthly basic salary will be deducted as your employee contribution, and the company will contribute an additional 13.0% on top (total 18.5% remitted to SSNIT). SSNIT applies after successful completion of any probation period.';
 
-function ensureSsnitClauseInBody(body: string): string {
-  const replaced = String(body || '').replace(/\{\{\s*ssnit_terms\s*\}\}/gi, SSNIT_TERMS_TEXT);
+const SSNIT_PENDING_TERMS_TEXT =
+  'SSNIT Contribution (Statutory Pension): The company is currently completing its employer SSNIT registration. Once SSNIT registration is completed and activated, 5.5% of your monthly basic salary will be deducted as your employee contribution, and the company will contribute an additional 13.0% on top (total 18.5% remitted to SSNIT). SSNIT applies after successful completion of any probation period.';
+
+const MONTH_NAME_MAP: Record<string, string> = {
+  jan: '01', january: '01',
+  feb: '02', february: '02',
+  mar: '03', march: '03',
+  apr: '04', april: '04',
+  may: '05',
+  jun: '06', june: '06',
+  jul: '07', july: '07',
+  aug: '08', august: '08',
+  sep: '09', sept: '09', september: '09',
+  oct: '10', october: '10',
+  nov: '11', november: '11',
+  dec: '12', december: '12',
+};
+
+function parseMonthLabelToYearMonth(label?: string): string | null {
+  const raw = String(label || '').trim();
+  if (!raw) return null;
+  const isoMatch = raw.match(/\b(\d{4})-(\d{2})\b/);
+  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}`;
+  const namedMatch = raw.toLowerCase().match(/\b([a-z]+)\s+(\d{4})\b/);
+  if (namedMatch && MONTH_NAME_MAP[namedMatch[1]]) {
+    return `${namedMatch[2]}-${MONTH_NAME_MAP[namedMatch[1]]}`;
+  }
+  const reverseMatch = raw.toLowerCase().match(/\b(\d{4})\s+([a-z]+)\b/);
+  if (reverseMatch && MONTH_NAME_MAP[reverseMatch[2]]) {
+    return `${reverseMatch[1]}-${MONTH_NAME_MAP[reverseMatch[2]]}`;
+  }
+  return null;
+}
+
+function isSsnitActiveForBusiness(
+  biz?: Business | null,
+  monthLabel?: string
+): boolean {
+  const ts = biz?.taxSettings;
+  if (ts?.ssnitEnabled === false) return false;
+  const startMonth = String(ts?.ssnitStartMonth || '').trim();
+  if (/^\d{4}-\d{2}$/.test(startMonth) && monthLabel) {
+    const targetYm = parseMonthLabelToYearMonth(monthLabel);
+    if (targetYm && targetYm < startMonth) return false;
+  }
+  return true;
+}
+
+function ensureSsnitClauseInBody(body: string, ssnitActive = true): string {
+  const clauseText = ssnitActive ? SSNIT_TERMS_TEXT : SSNIT_PENDING_TERMS_TEXT;
+  const replaced = String(body || '').replace(/\{\{\s*ssnit_terms\s*\}\}/gi, clauseText);
   if (/\bssnit\b/i.test(replaced) && /5\.5%|13(\.0)?%|18\.5%/i.test(replaced)) {
     return replaced;
   }
   const signoffMatch = replaced.search(/\n\n(Sincerely|Yours faithfully|Warm regards|Best wishes|Kind regards),/i);
   if (signoffMatch > 0) {
-    return `${replaced.slice(0, signoffMatch)}\n\n${SSNIT_TERMS_TEXT}${replaced.slice(signoffMatch)}`;
+    return `${replaced.slice(0, signoffMatch)}\n\n${clauseText}${replaced.slice(signoffMatch)}`;
   }
-  return `${replaced.trim()}\n\n${SSNIT_TERMS_TEXT}`;
+  return `${replaced.trim()}\n\n${clauseText}`;
 }
 
 function canSetOfferSavings(user: UserAccount): boolean {
@@ -2266,13 +2315,16 @@ function ensureJobHrLetter(
       savingsGhs > 0
         ? `Monthly Employee Savings Deduction: GHS ${savingsGhs.toFixed(2)} (deducted monthly from your salary into your dedicated employee savings balance).`
         : `Monthly Employee Savings Deduction: GHS 0.00 (no monthly employee savings deduction currently set).`;
+    const bizSsnitActive = biz?.taxSettings?.ssnitEnabled !== false;
+    const ssnitClause = bizSsnitActive ? SSNIT_TERMS_TEXT : SSNIT_PENDING_TERMS_TEXT;
     const defaultBody =
       letterType === 'offer'
-        ? `Dear ${appRec.fullName},\n\nWe are pleased to offer you the position of ${appRec.vacancyTitle} at ${orgName}, with an indicative monthly salary of GHS ${salaryGhs.toFixed(2)}, expected to commence on ${startDate}.\n\n${savingsText}\n\n${SSNIT_TERMS_TEXT}\n\nPlease read the terms of this offer carefully and submit your response (Accept, Reject, or Accept with a Condition) using the buttons below within 24 hours (one full working day) of receiving this offer.\n\nWe look forward to welcoming you to the team.\n\nSincerely,\nHuman Resources\n${orgName}`
-        : `Dear ${appRec.fullName},\n\nWe are pleased to formally confirm your appointment as ${appRec.vacancyTitle} at ${orgName}${extra?.staffNumber ? ` (Staff No: ${extra.staffNumber})` : ''}, effective ${startDate}, at a monthly basic salary of GHS ${salaryGhs.toFixed(2)}.\n\n${savingsText}\n\n${SSNIT_TERMS_TEXT}\n\nPlease keep a copy of this official appointment letter for your records and contact HR for your onboarding schedule.\n\nWelcome to the team!\n\nSincerely,\nHuman Resources\n${orgName}`;
+        ? `Dear ${appRec.fullName},\n\nWe are pleased to offer you the position of ${appRec.vacancyTitle} at ${orgName}, with an indicative monthly salary of GHS ${salaryGhs.toFixed(2)}, expected to commence on ${startDate}.\n\n${savingsText}\n\n${ssnitClause}\n\nPlease read the terms of this offer carefully and submit your response (Accept, Reject, or Accept with a Condition) using the buttons below within 24 hours (one full working day) of receiving this offer.\n\nWe look forward to welcoming you to the team.\n\nSincerely,\nHuman Resources\n${orgName}`
+        : `Dear ${appRec.fullName},\n\nWe are pleased to formally confirm your appointment as ${appRec.vacancyTitle} at ${orgName}${extra?.staffNumber ? ` (Staff No: ${extra.staffNumber})` : ''}, effective ${startDate}, at a monthly basic salary of GHS ${salaryGhs.toFixed(2)}.\n\n${savingsText}\n\n${ssnitClause}\n\nPlease keep a copy of this official appointment letter for your records and contact HR for your onboarding schedule.\n\nWelcome to the team!\n\nSincerely,\nHuman Resources\n${orgName}`;
     const finalSubject = (customSubject || defaultSubject).trim();
     const finalBody = ensureSsnitClauseInBody(
-      ensureSavingsClauseInBody((customBody || defaultBody).trim(), savingsGhs)
+      ensureSavingsClauseInBody((customBody || defaultBody).trim(), savingsGhs),
+      bizSsnitActive
     );
     const nowMs = Date.now();
     existing = {
@@ -6814,15 +6866,63 @@ async function startServer() {
         }
         nextCustomTaxes = cleanedCustom;
       }
+      const hasSsnitChange =
+        ts.ssnitEnabled !== undefined ||
+        ts.ssnitRegistrationNumber !== undefined ||
+        ts.ssnitStartMonth !== undefined ||
+        ts.ssnitMutedReason !== undefined;
+      if (hasSsnitChange && user.role !== 'ceo') {
+        res.status(403).json({
+          error: 'Only the CEO / Administrator can mute, activate, or configure SSNIT registration settings.',
+        });
+        return;
+      }
+      const prevSsnitEnabled = biz.taxSettings?.ssnitEnabled !== false;
+      const nextSsnitEnabled =
+        ts.ssnitEnabled !== undefined ? Boolean(ts.ssnitEnabled) : biz.taxSettings?.ssnitEnabled;
+      const nextSsnitRegNo =
+        ts.ssnitRegistrationNumber !== undefined
+          ? String(ts.ssnitRegistrationNumber || '').trim().slice(0, 60) || undefined
+          : biz.taxSettings?.ssnitRegistrationNumber;
+      const rawStartMonth =
+        ts.ssnitStartMonth !== undefined
+          ? String(ts.ssnitStartMonth || '').trim().slice(0, 7)
+          : biz.taxSettings?.ssnitStartMonth;
+      if (rawStartMonth && !/^\d{4}-\d{2}$/.test(rawStartMonth)) {
+        res.status(400).json({ error: 'SSNIT start month must be formatted as YYYY-MM.' });
+        return;
+      }
+      const nextSsnitMutedReason =
+        ts.ssnitMutedReason !== undefined
+          ? String(ts.ssnitMutedReason || '').trim().slice(0, 200) || undefined
+          : biz.taxSettings?.ssnitMutedReason;
+
       biz.taxSettings = {
-        leviesEnabled: Boolean(ts.leviesEnabled),
+        leviesEnabled:
+          ts.leviesEnabled !== undefined ? Boolean(ts.leviesEnabled) : Boolean(biz.taxSettings?.leviesEnabled),
         nhilRate: clampRate(ts.nhilRate ?? biz.taxSettings?.nhilRate, 2.5),
         getfundRate: clampRate(ts.getfundRate ?? biz.taxSettings?.getfundRate, 2.5),
         covidRate: clampRate(ts.covidRate ?? biz.taxSettings?.covidRate, 1.0),
-        vatEnabled: Boolean(ts.vatEnabled),
+        vatEnabled:
+          ts.vatEnabled !== undefined ? Boolean(ts.vatEnabled) : Boolean(biz.taxSettings?.vatEnabled),
         vatRate: clampRate(ts.vatRate ?? biz.taxSettings?.vatRate, 15.0),
         ...(nextCustomTaxes !== undefined ? { customTaxes: nextCustomTaxes } : {}),
+        ...(nextSsnitEnabled !== undefined ? { ssnitEnabled: nextSsnitEnabled } : {}),
+        ...(nextSsnitRegNo ? { ssnitRegistrationNumber: nextSsnitRegNo } : {}),
+        ...(rawStartMonth ? { ssnitStartMonth: rawStartMonth } : {}),
+        ...(nextSsnitMutedReason ? { ssnitMutedReason: nextSsnitMutedReason } : {}),
       };
+      if (hasSsnitChange && prevSsnitEnabled !== (nextSsnitEnabled !== false)) {
+        appendAudit(
+          db,
+          user,
+          nextSsnitEnabled === false ? 'muted SSNIT payments' : 'enabled SSNIT payments',
+          biz.name,
+          nextSsnitEnabled === false
+            ? nextSsnitMutedReason || 'Pending SSNIT registration'
+            : `Start month: ${rawStartMonth || 'Immediate'}${nextSsnitRegNo ? ` · Reg No: ${nextSsnitRegNo}` : ''}`
+        );
+      }
     }
     if (body.smsSettings && typeof body.smsSettings === 'object') {
       const sms = body.smsSettings as Record<string, unknown>;
@@ -17098,9 +17198,11 @@ async function startServer() {
       // Employee savings is ALWAYS deducted — including for employees on probation
       const employeeSavings = Math.max(0, Math.round((e.savingsDeduction || 0) * 100) / 100);
       const otherDeductions = Math.round((extraDeductions + loanDeduction) * 100) / 100;
-      // Employees on probation are exempt from SSNIT (both employee 5.5% and employer 13%)
+      // Employees on probation are exempt from SSNIT, and SSNIT can also be muted by the CEO until registration completes
+      const payrollBiz = db.businesses.find((bz) => bz.id === businessId);
+      const businessSsnitActive = isSsnitActiveForBusiness(payrollBiz, monthLabel);
       const onProbation = Boolean(e.onProbation);
-      const ssnitEligible = Boolean(e.ssnitMember) && !onProbation;
+      const ssnitEligible = businessSsnitActive && Boolean(e.ssnitMember) && !onProbation;
       const ssnitEmployee = ssnitEligible ? Math.round(e.basicSalary * 0.055 * 100) / 100 : 0;
       const ssnitEmployer = ssnitEligible ? Math.round(e.basicSalary * 0.13 * 100) / 100 : 0;
       const totalAllowances = Math.round((e.allowances + extraAllowances) * 100) / 100;
@@ -17111,9 +17213,14 @@ async function startServer() {
         0,
         Math.round((gross - ssnitEmployee - paye - employeeSavings - otherDeductions) * 100) / 100
       );
+      const ssnitLabel = !businessSsnitActive
+        ? 'SSNIT (Muted — Pending Registration)'
+        : onProbation
+          ? 'SSNIT (Exempt on Probation)'
+          : 'SSNIT (Employee 5.5%)';
       const deductionsBreakdown: Array<{ label: string; amount: number }> = [
         { label: 'GRA PAYE Tax', amount: paye },
-        { label: onProbation ? 'SSNIT (Exempt on Probation)' : 'SSNIT (Employee 5.5%)', amount: ssnitEmployee },
+        { label: ssnitLabel, amount: ssnitEmployee },
       ];
       if (employeeSavings > 0) {
         deductionsBreakdown.push({ label: 'Employee Savings', amount: employeeSavings });
@@ -17602,12 +17709,36 @@ async function startServer() {
           : Math.round(((employeeSsnit / 0.055) * 0.13) * 100) / 100;
     }
 
-    const totalAmount = Math.round((employeeSsnit + employerSsnit) * 100) / 100;
-    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+    const prevPaidOnRun = Math.max(0, Math.round(Number(linkedRun?.ssnitPaidAmount || 0) * 100) / 100);
+    const fullRunTotal = Math.round((employeeSsnit + employerSsnit) * 100) / 100;
+    const remainingDue = linkedRun ? Math.max(0, Math.round((fullRunTotal - prevPaidOnRun) * 100) / 100) : fullRunTotal;
+    if (!Number.isFinite(remainingDue) || remainingDue <= 0) {
       res.status(400).json({
-        error: 'No eligible SSNIT contributions to remit (probation staff are excluded from SSNIT).',
+        error: linkedRun
+          ? `SSNIT for ${linkedRun.monthLabel} has no remaining balance due.`
+          : 'No eligible SSNIT contributions to remit (probation staff are excluded from SSNIT).',
       });
       return;
+    }
+
+    const requestedAmountRaw = b.amount !== undefined && b.amount !== '' ? Number(b.amount) : undefined;
+    if (requestedAmountRaw !== undefined && (!Number.isFinite(requestedAmountRaw) || requestedAmountRaw <= 0)) {
+      res.status(400).json({ error: 'Payment amount must be greater than zero.' });
+      return;
+    }
+    const payAmount =
+      requestedAmountRaw !== undefined
+        ? Math.round(Math.min(requestedAmountRaw, remainingDue) * 100) / 100
+        : remainingDue;
+
+    let totalAmount = payAmount;
+    if (linkedRun && payAmount < fullRunTotal) {
+      const ratio = fullRunTotal > 0 ? payAmount / fullRunTotal : 0;
+      employeeSsnit = Math.round(employeeSsnit * ratio * 100) / 100;
+      employerSsnit = Math.round((payAmount - employeeSsnit) * 100) / 100;
+      totalAmount = Math.round((employeeSsnit + employerSsnit) * 100) / 100;
+    } else if (linkedRun) {
+      totalAmount = remainingDue;
     }
 
     const periodLabel = String(b.periodLabel || linkedRun?.monthLabel || '').trim().slice(0, 120);
@@ -17628,16 +17759,30 @@ async function startServer() {
     const notes = String(b.notes || '').trim().slice(0, 400);
 
     const requestedAccountId = String(b.moneyAccountId || '').trim();
-    const moneyAccount =
-      (requestedAccountId
-        ? db.moneyAccounts.find((m) => m.id === requestedAccountId && m.businessId === businessId)
-        : undefined) ||
-      db.moneyAccounts.find(
-        (m) =>
-          m.businessId === businessId &&
-          (paymentMethod === 'cash' ? m.kind === 'cash' : paymentMethod === 'momo' ? m.kind === 'momo' : m.kind === 'bank')
-      ) ||
-      db.moneyAccounts.find((m) => m.businessId === businessId);
+    let moneyAccount = requestedAccountId
+      ? db.moneyAccounts.find((m) => m.id === requestedAccountId && m.businessId === businessId)
+      : undefined;
+    if (requestedAccountId && !moneyAccount) {
+      res.status(400).json({ error: 'Selected payment account was not found for this business.' });
+      return;
+    }
+    if (!moneyAccount) {
+      moneyAccount =
+        db.moneyAccounts.find(
+          (m) =>
+            m.businessId === businessId &&
+            (paymentMethod === 'cash' ? m.kind === 'cash' : paymentMethod === 'momo' ? m.kind === 'momo' : m.kind === 'bank')
+        ) || db.moneyAccounts.find((m) => m.businessId === businessId);
+    }
+
+    const ssnitBiz = db.businesses.find((bz) => bz.id === businessId);
+    const ssnitCurrency = ssnitBiz?.currency || 'GHS';
+    if (moneyAccount && Number(moneyAccount.balance || 0) + 0.005 < totalAmount) {
+      res.status(400).json({
+        error: `Insufficient funds in ${moneyAccount.name} (Available: ${ssnitCurrency} ${Number(moneyAccount.balance || 0).toFixed(2)}, Requested: ${ssnitCurrency} ${totalAmount.toFixed(2)}). Choose another account or enter a partial amount.`,
+      });
+      return;
+    }
 
     const nowIso = new Date().toISOString();
     const payId = `ssnit-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
@@ -17645,19 +17790,19 @@ async function startServer() {
     const jeId = `je-ssnit-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const jeNo = `JV-${new Date().getFullYear()}-${String(db.journalEntries.length + 1).padStart(4, '0')}`;
 
-    // 1. Deduct combined 18.5% from selected money account balance
+    // 1. Deduct payment amount from selected money account balance
     if (moneyAccount) {
       moneyAccount.balance = Math.max(0, Math.round((moneyAccount.balance - totalAmount) * 100) / 100);
     }
 
     // 2. Record remittance record (for Printing Press, source='ssnit_payment' settles liability 2310 — never counted as P&L expense)
-    const ssnitBiz = db.businesses.find((bz) => bz.id === businessId);
     const isPrintingPressSsnit = ssnitBiz?.industry === 'printing_press';
     const ssnitDebitCode = isPrintingPressSsnit ? '2310' : '2120';
     const ssnitDebitLabel = isPrintingPressSsnit
       ? '2310 SSNIT Payable (18.5%)'
       : '2120 SSNIT contributions payable (18.5%)';
-    const expDesc = `SSNIT Remittance (18.5%) — ${periodLabel} [Emp 5.5%: ${employeeSsnit.toFixed(2)} + Er 13%: ${employerSsnit.toFixed(2)}]${probationExcludedCount > 0 ? ` · ${probationExcludedCount} probation staff excluded` : ''} (Ref: ${reference})${notes ? ` · ${notes}` : ''}`;
+    const isPartialPayment = Boolean(linkedRun && prevPaidOnRun + totalAmount + 0.01 < fullRunTotal);
+    const expDesc = `SSNIT Remittance (18.5%${isPartialPayment ? ' · Partial' : ''}) — ${periodLabel} [Emp 5.5%: ${employeeSsnit.toFixed(2)} + Er 13%: ${employerSsnit.toFixed(2)}]${probationExcludedCount > 0 ? ` · ${probationExcludedCount} probation staff excluded` : ''} (Ref: ${reference})${notes ? ` · ${notes}` : ''}`;
     const expense = {
       id: expId,
       businessId,
@@ -17723,7 +17868,7 @@ async function startServer() {
       debitAccount: ssnitDebitLabel,
       creditAccount: creditAccountLabel,
       amount: totalAmount,
-      memo: `CEO paid SSNIT for ${periodLabel} (Emp 5.5%: ${employeeSsnit.toFixed(2)} + Employer 13%: ${employerSsnit.toFixed(2)}) · Ref: ${reference}`,
+      memo: `CEO paid SSNIT${isPartialPayment ? ' (partial)' : ''} for ${periodLabel} from ${moneyAccount?.name || creditAccountLabel} (Emp 5.5%: ${employeeSsnit.toFixed(2)} + Employer 13%: ${employerSsnit.toFixed(2)}) · Ref: ${reference}`,
       sourceType: 'expense',
       sourceId: expId,
       recordedBy: req.authUser!.fullName,
@@ -17758,21 +17903,22 @@ async function startServer() {
     if (!db.ssnitPayments) db.ssnitPayments = [];
     db.ssnitPayments.unshift(payment);
 
-    // 6. Mark linked Payroll Run SSNIT as Paid
+    // 6. Update linked Payroll Run SSNIT paid total & status (supports partial & full settlement)
     if (linkedRun) {
-      linkedRun.ssnitPaidAmount = totalAmount;
+      const nextPaid = Math.round((prevPaidOnRun + totalAmount) * 100) / 100;
+      linkedRun.ssnitPaidAmount = Math.min(fullRunTotal, nextPaid);
       linkedRun.ssnitPaidDate = paymentDate;
       linkedRun.ssnitPaymentRef = reference;
       linkedRun.ssnitPaidBy = req.authUser!.fullName;
-      linkedRun.ssnitStatus = 'paid';
+      linkedRun.ssnitStatus = nextPaid + 0.01 >= fullRunTotal ? 'paid' : 'partial';
     }
 
     appendAudit(
       db,
       req.authUser!,
-      'recorded SSNIT payment (18.5%)',
-      `${periodLabel} — GHS ${totalAmount.toFixed(2)}`,
-      `Emp 5.5%: ${employeeSsnit.toFixed(2)} + Er 13%: ${employerSsnit.toFixed(2)} · Ref: ${reference} · Voucher: ${jeNo}`
+      isPartialPayment ? 'recorded partial SSNIT payment (18.5%)' : 'recorded SSNIT payment (18.5%)',
+      `${periodLabel} — ${ssnitCurrency} ${totalAmount.toFixed(2)}`,
+      `Account: ${moneyAccount?.name || creditAccountLabel} · Emp 5.5%: ${employeeSsnit.toFixed(2)} + Er 13%: ${employerSsnit.toFixed(2)} · Ref: ${reference} · Voucher: ${jeNo}`
     );
     saveDb(db);
     res.status(201).json({ payment, expense, journalEntry, payrollRun: linkedRun });
@@ -25953,6 +26099,7 @@ async function startServer() {
     }
 
     // 14. Statutory Tax Compliance (PAYE & SSNIT) + Payroll Completeness
+    const ssnitMutedForBiz = biz?.taxSettings?.ssnitEnabled === false;
     const payeDue = bizPayroll.reduce((s, r) => s + Number(r.totalPaye || 0), 0);
     const payeRemitted = bizPayePaid.reduce((s, p) => s + Number(p.amount || 0), 0);
     const payeOut = Math.round(Math.max(0, payeDue - payeRemitted) * 100) / 100;
@@ -25965,17 +26112,36 @@ async function startServer() {
         severity: 'warning',
         category: 'Tax & Statutory Compliance',
         title: 'Unpaid PAYE / SSNIT payroll obligations remain open',
-        detail: `PAYE still due: ${fmt(payeOut)} · SSNIT still due: ${fmt(ssnitOut)}.`,
+        detail: `PAYE still due: ${fmt(payeOut)} · SSNIT still due: ${fmt(ssnitOut)}${ssnitMutedForBiz ? ' (note: new SSNIT deductions are currently muted pending registration)' : ''}.`,
         whyItMatters: 'PAYE and SSNIT are legal statutory obligations. Late payments attract GRA/SSNIT interest and penalties.',
         metric: `${fmt(payeOut + ssnitOut)} due`,
         steps: [
           'Open Finance → Taxes & Statutory (GRA) or Payroll Runs.',
           'Verify whether payments were made offline and forgot to be recorded in the system.',
-          'Record or remit any genuinely unpaid PAYE and SSNIT balances and attach official receipts.',
+          'Select the exact month, payment account, and amount you wish to remit and attach official receipts.',
         ],
         solution: 'Remit or record outstanding GRA PAYE and SSNIT payments promptly to avoid statutory penalties.',
         actionPath: '/finance/taxes',
         actionLabel: 'Open Taxes',
+        fixEffort: 'review',
+      });
+    } else if (ssnitMutedForBiz) {
+      findings.push({
+        id: 'audit-ssnit-muted',
+        severity: 'info',
+        category: 'Tax & Statutory Compliance',
+        title: 'SSNIT deductions are muted pending company registration',
+        detail: biz?.taxSettings?.ssnitMutedReason || 'The CEO has temporarily muted SSNIT deductions and accruals until company SSNIT registration is completed.',
+        whyItMatters: 'This avoids deducting SSNIT from staff before your employer SSNIT registration is active. Remember to enable it once registered.',
+        metric: 'Muted (CEO)',
+        steps: [
+          'Complete your employer SSNIT registration with SSNIT.',
+          'Open Finance → Taxes & Statutory (GRA) and click Enable SSNIT once your registration number is ready.',
+          'Set the exact start month so future payroll runs deduct 5.5% employee and accrue 13.0% employer SSNIT automatically.',
+        ],
+        solution: 'Enable SSNIT in Taxes & Statutory (GRA) once employer SSNIT registration is complete.',
+        actionPath: '/finance/taxes',
+        actionLabel: 'Manage SSNIT',
         fixEffort: 'review',
       });
     } else if (bizPayroll.length > 0) {

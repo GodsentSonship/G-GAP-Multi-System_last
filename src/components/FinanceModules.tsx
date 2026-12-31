@@ -35,6 +35,7 @@ import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { PayePaymentModal } from './PayePaymentModal';
 import { SsnitPaymentModal } from './SsnitPaymentModal';
+import { SsnitControlCard } from './SsnitControlCard';
 import {
   computePayeClient,
   exportCsv,
@@ -1205,6 +1206,7 @@ export function GraTaxesPage() {
 
   const [showPayeModal, setShowPayeModal] = useState(false);
   const [ssnitTargetRun, setSsnitTargetRun] = useState<PayrollRun | null>(null);
+  const [showSsnitPicker, setShowSsnitPicker] = useState(false);
   const [calcGross, setCalcGross] = useState('3500');
   const [ssnitMember, setSsnitMember] = useState(true);
 
@@ -1436,14 +1438,18 @@ export function GraTaxesPage() {
       empSsnit = Math.round(empSsnit * 100) / 100;
       erSsnit = Math.round(erSsnit * 100) / 100;
       const combined = Math.round((empSsnit + erSsnit) * 100) / 100;
+      const paidSoFar = Math.max(0, Math.round(Number(run.ssnitPaidAmount || 0) * 100) / 100);
+      const remaining = Math.max(0, Math.round((combined - paidSoFar) * 100) / 100);
       return {
         run,
         empSsnit,
         erSsnit,
         combined,
+        paidSoFar,
+        remaining,
         eligibleCount,
         probationCount,
-        isPaid: run.ssnitStatus === 'paid' || combined <= 0,
+        isPaid: run.ssnitStatus === 'paid' || remaining <= 0.01,
       };
     });
   }, [payrollRuns, bizEmployees]);
@@ -2025,13 +2031,25 @@ export function GraTaxesPage() {
               books. Employees on probation are strictly excluded.
             </p>
           </div>
-          {!isCeo && (
+          {isCeo ? (
+            <button
+              type="button"
+              onClick={() => setShowSsnitPicker(true)}
+              disabled={totalSsnitOutstanding <= 0.01}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+            >
+              <CheckCircle2 className="size-3.5" />
+              Pay SSNIT (Choose Month &amp; Account)
+            </button>
+          ) : (
             <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/50 px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
               <Lock className="size-3.5" />
               CEO click required to remit SSNIT
             </span>
           )}
         </div>
+
+        <SsnitControlCard businessId={bizId} />
 
         <div className="grid gap-3 sm:grid-cols-3">
           <div className="rounded-lg border border-border bg-muted/30 p-3">
@@ -2102,11 +2120,15 @@ export function GraTaxesPage() {
                     <td className="px-3.5 py-2.5">
                       {q.combined <= 0 ? (
                         <span className="rounded-xs bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                          Exempt / Nil
+                          Exempt / Muted
                         </span>
-                      ) : q.run.ssnitStatus === 'paid' ? (
+                      ) : q.run.ssnitStatus === 'paid' || q.remaining <= 0.01 ? (
                         <span className="rounded-xs bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
                           Paid · {q.run.ssnitPaidDate || ''}
+                        </span>
+                      ) : q.run.ssnitStatus === 'partial' || q.paidSoFar > 0 ? (
+                        <span className="rounded-xs bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 dark:text-amber-300">
+                          Partial · {formatMoney(q.remaining, currency)} left
                         </span>
                       ) : (
                         <span className="rounded-xs bg-blue-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-blue-800 dark:text-blue-300">
@@ -2115,7 +2137,7 @@ export function GraTaxesPage() {
                       )}
                     </td>
                     <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
-                      {q.combined > 0 && q.run.ssnitStatus !== 'paid' ? (
+                      {q.combined > 0 && q.run.ssnitStatus !== 'paid' && q.remaining > 0.01 ? (
                         isCeo ? (
                           <button
                             type="button"
@@ -2123,7 +2145,7 @@ export function GraTaxesPage() {
                             className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-800 cursor-pointer"
                           >
                             <CheckCircle2 className="size-3.5" />
-                            Pay &amp; Add 13%
+                            {q.paidSoFar > 0 ? 'Pay Balance' : 'Pay SSNIT'}
                           </button>
                         ) : (
                           <span className="text-[11px] text-muted-foreground">CEO only</span>
@@ -2300,12 +2322,16 @@ export function GraTaxesPage() {
       />
 
       <SsnitPaymentModal
-        key={ssnitTargetRun?.id || 'tax-ssnit-closed'}
-        open={Boolean(ssnitTargetRun)}
+        key={showSsnitPicker ? 'tax-ssnit-picker' : ssnitTargetRun?.id || 'tax-ssnit-closed'}
+        open={Boolean(ssnitTargetRun) || showSsnitPicker}
         businessId={bizId}
         currency={currency}
         run={ssnitTargetRun}
-        onClose={() => setSsnitTargetRun(null)}
+        allowMonthSelect={showSsnitPicker}
+        onClose={() => {
+          setSsnitTargetRun(null);
+          setShowSsnitPicker(false);
+        }}
       />
     </div>
   );

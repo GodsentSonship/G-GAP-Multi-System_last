@@ -22,6 +22,7 @@ import {
 import type { AccountTransfer, ExpenseRecord, PayrollRun, Supplier, SupplierBill } from '../types/ggap';
 import { ASSET_CATEGORY_LABELS, DEPRECIATION_METHOD_LABELS } from '../lib/assets';
 import { SsnitPaymentModal } from './SsnitPaymentModal';
+import { SsnitControlCard } from './SsnitControlCard';
 import { AssetRegisterPage } from './AssetRegisterPage';
 import { ConfirmDialog } from './UiPrimitives';
 
@@ -1131,6 +1132,8 @@ export function PayrollAccountView({
         <strong>Connected to HR Payroll &amp; SSNIT:</strong> Salaries automatically post to double-entry accounting whenever marked paid (zero duplicates). Statutory <strong>SSNIT (5.5% Employee + 13.0% Employer = 18.5%)</strong> is tracked separately under liability <strong>2310</strong> and settled when remitted — probation staff remain exempt.
       </div>
 
+      <SsnitControlCard businessId={businessId} compact />
+
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-border bg-card p-3.5">
           <div className="text-[11px] text-muted-foreground">SSNIT Employee (5.5%)</div>
@@ -1186,8 +1189,20 @@ export function PayrollAccountView({
                       <td className="px-3 py-2 text-right whitespace-nowrap">
                         <div className="font-medium">{formatMoney(run.totalSsnit, currency)}</div>
                         {run.totalSsnit > 0 && (
-                          <div className={`text-[10px] font-semibold ${run.ssnitStatus === 'paid' ? 'text-emerald-700 dark:text-emerald-400' : 'text-blue-700 dark:text-blue-400'}`}>
-                            {run.ssnitStatus === 'paid' ? 'SSNIT Paid' : 'SSNIT Due'}
+                          <div
+                            className={`text-[10px] font-semibold ${
+                              run.ssnitStatus === 'paid'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : run.ssnitStatus === 'partial'
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-blue-700 dark:text-blue-400'
+                            }`}
+                          >
+                            {run.ssnitStatus === 'paid'
+                              ? 'SSNIT Paid'
+                              : run.ssnitStatus === 'partial'
+                                ? 'SSNIT Partial'
+                                : 'SSNIT Due'}
                           </div>
                         )}
                       </td>
@@ -1210,7 +1225,7 @@ export function PayrollAccountView({
                               onClick={() => setSsnitTargetRun(rawRun)}
                               className="inline-flex h-7 items-center gap-1 rounded bg-blue-700 px-2.5 text-[11px] font-semibold text-white hover:bg-blue-800 cursor-pointer"
                             >
-                              <ShieldCheck className="size-3" /> Pay SSNIT
+                              <ShieldCheck className="size-3" /> {run.ssnitStatus === 'partial' ? 'Pay Balance' : 'Pay SSNIT'}
                             </button>
                           )}
                           {run.isPosted ? (
