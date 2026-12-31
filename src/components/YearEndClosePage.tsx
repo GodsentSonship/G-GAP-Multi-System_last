@@ -12,6 +12,7 @@ import {
   Eye,
   FileSearch,
   FileSpreadsheet,
+  FileText,
   HelpCircle,
   Info,
   Lightbulb,
@@ -31,6 +32,7 @@ import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/format';
 import { downloadFiscalClosePdf } from '../lib/fiscalClosePdf';
+import { downloadFiscalCloseDocx } from '../lib/fiscalCloseDocx';
 import type {
   AccountAuditFinding,
   FiscalPeriodClosePreview,
@@ -953,6 +955,7 @@ export function YearEndClosePage() {
   const [reopenReason, setReopenReason] = useState('');
   const [busyReopen, setBusyReopen] = useState(false);
   const [busyPdfId, setBusyPdfId] = useState<string | null>(null);
+  const [busyDocxId, setBusyDocxId] = useState<string | null>(null);
 
   const closedPeriods = useMemo(
     () =>
@@ -1091,19 +1094,41 @@ export function YearEndClosePage() {
     }
   }
 
-  async function exportPdf(rec: FiscalPeriodClosingRecord) {
-    setBusyPdfId(rec.id);
+  async function exportPdf(rec: FiscalPeriodClosingRecord | FiscalPeriodClosePreview, keyId: string) {
+    setBusyPdfId(keyId);
+    const refLabel = 'reportRef' in rec ? rec.reportRef : 'PRE-CLOSE-AUDIT';
     try {
       await downloadFiscalClosePdf({
         record: rec,
         business: activeBusiness,
         allBusinesses: workspace?.businesses,
+        notes: 'reportRef' in rec ? rec.notes : notes.trim(),
+        generatedBy: user?.fullName || user?.email || 'CEO / Administrator',
       });
-      toast(`Downloaded ${rec.reportRef}.pdf`);
+      toast(`Downloaded ${refLabel}.pdf`);
     } catch (err) {
       toast((err as Error).message || 'Could not generate PDF report.', 'error');
     } finally {
       setBusyPdfId(null);
+    }
+  }
+
+  async function exportDocx(rec: FiscalPeriodClosingRecord | FiscalPeriodClosePreview, keyId: string) {
+    setBusyDocxId(keyId);
+    const refLabel = 'reportRef' in rec ? rec.reportRef : 'PRE-CLOSE-AUDIT';
+    try {
+      await downloadFiscalCloseDocx({
+        record: rec,
+        business: activeBusiness,
+        allBusinesses: workspace?.businesses,
+        notes: 'reportRef' in rec ? rec.notes : notes.trim(),
+        generatedBy: user?.fullName || user?.email || 'CEO / Administrator',
+      });
+      toast(`Downloaded ${refLabel}.docx`);
+    } catch (err) {
+      toast((err as Error).message || 'Could not generate Word document.', 'error');
+    } finally {
+      setBusyDocxId(null);
     }
   }
 
@@ -1380,14 +1405,34 @@ export function YearEndClosePage() {
                       {preview.auditReport.healthScore} / 100
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => downloadCsv(preview, currency)}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium hover:bg-muted cursor-pointer"
-                  >
-                    <FileSpreadsheet className="size-3.5" />
-                    Preview CSV
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyDocxId === 'preview'}
+                      onClick={() => void exportDocx(preview, 'preview')}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md border border-blue-500/40 bg-blue-50/70 dark:bg-blue-950/30 px-3 text-xs font-semibold text-blue-800 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/40 disabled:opacity-60 cursor-pointer"
+                    >
+                      <FileText className="size-3.5" />
+                      {busyDocxId === 'preview' ? 'Word…' : 'Download Word (.docx)'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyPdfId === 'preview'}
+                      onClick={() => void exportPdf(preview, 'preview')}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Download className="size-3.5" />
+                      {busyPdfId === 'preview' ? 'PDF…' : 'Download PDF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadCsv(preview, currency)}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium hover:bg-muted cursor-pointer"
+                    >
+                      <FileSpreadsheet className="size-3.5" />
+                      CSV
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1658,8 +1703,18 @@ export function YearEndClosePage() {
                         </button>
                         <button
                           type="button"
+                          disabled={busyDocxId === rec.id}
+                          onClick={() => void exportDocx(rec, rec.id)}
+                          className="inline-flex h-8 items-center gap-1 rounded border border-blue-500/40 bg-blue-50/70 dark:bg-blue-950/30 px-2.5 text-xs font-semibold text-blue-800 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/40 disabled:opacity-60 cursor-pointer"
+                          title="Download Word (.docx)"
+                        >
+                          <FileText className="size-3.5" />
+                          {busyDocxId === rec.id ? 'Word…' : 'Word'}
+                        </button>
+                        <button
+                          type="button"
                           disabled={busyPdfId === rec.id}
-                          onClick={() => void exportPdf(rec)}
+                          onClick={() => void exportPdf(rec, rec.id)}
                           className="inline-flex h-8 items-center gap-1 rounded bg-primary px-2.5 text-xs font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60 cursor-pointer"
                         >
                           <Download className="size-3.5" />
@@ -1765,12 +1820,21 @@ export function YearEndClosePage() {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={busyDocxId === viewingRecord.id}
+                  onClick={() => void exportDocx(viewingRecord, viewingRecord.id)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-blue-500/40 bg-blue-50/70 dark:bg-blue-950/30 px-3.5 text-xs font-semibold text-blue-800 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/40 disabled:opacity-60 cursor-pointer"
+                >
+                  <FileText className="size-3.5" />
+                  {busyDocxId === viewingRecord.id ? 'Generating Word…' : 'Download Word (.docx)'}
+                </button>
+                <button
+                  type="button"
                   disabled={busyPdfId === viewingRecord.id}
-                  onClick={() => void exportPdf(viewingRecord)}
+                  onClick={() => void exportPdf(viewingRecord, viewingRecord.id)}
                   className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60 cursor-pointer"
                 >
                   <Download className="size-3.5" />
-                  {busyPdfId === viewingRecord.id ? 'Generating PDF…' : 'Download Branded PDF Pack'}
+                  {busyPdfId === viewingRecord.id ? 'Generating PDF…' : 'Download PDF Pack'}
                 </button>
                 <button
                   type="button"

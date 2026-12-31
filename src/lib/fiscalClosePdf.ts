@@ -1,9 +1,18 @@
 import { jsPDF } from 'jspdf';
-import type { Business, FiscalPeriodClosingRecord } from '../types/ggap';
+import type {
+  Business,
+  FiscalPeriodClosePreview,
+  FiscalPeriodClosingRecord,
+} from '../types/ggap';
 import { resolveBusinessInvoiceTheme } from './invoicePdf';
 import { drawSignatureAndStampOnPdf, preparePdfImageAsset } from './pdfAssets';
 
 type Rgb = [number, number, number];
+export type FiscalCloseReportData = FiscalPeriodClosingRecord | FiscalPeriodClosePreview;
+
+function isClosedRecord(r: FiscalCloseReportData): r is FiscalPeriodClosingRecord {
+  return 'reportRef' in r;
+}
 
 function money(val: number, currency = 'GHS'): string {
   const n = Number(val || 0);
@@ -15,12 +24,20 @@ function money(val: number, currency = 'GHS'): string {
 }
 
 export async function downloadFiscalClosePdf(opts: {
-  record: FiscalPeriodClosingRecord;
+  record: FiscalCloseReportData;
   business?: Business | null;
   allBusinesses?: Business[];
+  notes?: string;
+  generatedBy?: string;
 }): Promise<void> {
-  const { record, business, allBusinesses } = opts;
-  const currency = business?.currency || 'GHS';
+  const { record, business, allBusinesses, notes, generatedBy } = opts;
+  const closed = isClosedRecord(record);
+  const reportRef = closed ? record.reportRef : 'PRE-CLOSE-AUDIT';
+  const statusLabel = closed ? record.status.toUpperCase() : 'AUDIT PREVIEW';
+  const reportNotes = closed ? record.notes : notes || '';
+  const actorLabel = closed ? record.closedBy : generatedBy || 'Pre-Close Review';
+  const reportDate = (closed ? record.closedAt : record.auditReport.generatedAt || new Date().toISOString()).slice(0, 10);
+  const currency = business?.currency || record.auditReport.currency || 'GHS';
   const theme = resolveBusinessInvoiceTheme(business || undefined, allBusinesses);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
@@ -113,10 +130,10 @@ export async function downloadFiscalClosePdf(opts: {
         { align: 'center' }
       );
       doc.setFontSize(10);
-      doc.text(record.reportRef, pageW - marginX - 29, 22, { align: 'center' });
+      doc.text(reportRef, pageW - marginX - 29, 22, { align: 'center' });
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
-      doc.text(record.status.toUpperCase(), pageW - marginX - 29, 26, { align: 'center' });
+      doc.text(statusLabel, pageW - marginX - 29, 26, { align: 'center' });
 
       // Divider
       doc.setDrawColor(...theme.rgb);
@@ -127,7 +144,7 @@ export async function downloadFiscalClosePdf(opts: {
       doc.setFontSize(8.5);
       doc.setTextColor(...theme.rgb);
       doc.text(
-        `${(business?.name || record.businessName).toUpperCase()} — ${record.periodLabel} (${record.reportRef})`,
+        `${(business?.name || record.businessName).toUpperCase()} — ${record.periodLabel} (${reportRef})`,
         marginX,
         12
       );
@@ -257,9 +274,9 @@ export async function downloadFiscalClosePdf(opts: {
   doc.roundedRect(marginX, y, contentW, 20, 1.5, 1.5, 'F');
   doc.setFontSize(7.5);
   const metaItems: Array<[string, string, number, number]> = [
-    ['CLOSED PERIOD', `${record.periodLabel} (${record.startDate} to ${record.endDate})`, marginX + 4, y + 6],
-    ['NEW PERIOD STARTED', `${record.nextPeriodLabel} (effective ${record.nextPeriodStartDate})`, marginX + contentW / 2 + 2, y + 6],
-    ['CLOSED BY / DATE', `${record.closedBy} · ${record.closedAt.slice(0, 10)}`, marginX + 4, y + 13.5],
+    [closed ? 'CLOSED PERIOD' : 'AUDITED PERIOD', `${record.periodLabel} (${record.startDate} to ${record.endDate})`, marginX + 4, y + 6],
+    [closed ? 'NEW PERIOD STARTED' : 'NEXT PERIOD', `${record.nextPeriodLabel} (effective ${record.nextPeriodStartDate})`, marginX + contentW / 2 + 2, y + 6],
+    [closed ? 'CLOSED BY / DATE' : 'PREPARED BY / DATE', `${actorLabel} · ${reportDate}`, marginX + 4, y + 13.5],
     ['SYSTEM AUDIT SCORE', `${record.auditReport.healthScore} / 100 (${record.auditReport.summary.critical} critical · ${record.auditReport.summary.warning} warnings)`, marginX + contentW / 2 + 2, y + 13.5],
   ];
   metaItems.forEach(([lbl, val, x, my]) => {
@@ -272,7 +289,7 @@ export async function downloadFiscalClosePdf(opts: {
   });
   y += 25;
 
-  if (record.status === 'reopened') {
+  if (closed && record.status === 'reopened') {
     doc.setFillColor(254, 242, 242);
     doc.setDrawColor(220, 38, 38);
     doc.roundedRect(marginX, y, contentW, 11, 1.5, 1.5, 'FD');
@@ -284,6 +301,42 @@ export async function downloadFiscalClosePdf(opts: {
     doc.setFontSize(7.2);
     doc.text(`Reason: ${record.reopenReason || '—'}`, marginX + 4, y + 8.6);
     y += 15;
+  }
+
+  if (record.auditReport.executiveSummary) {
+    ensureSpace(16);
+    const crit = record.auditReport.summary.critical;
+    const warn = record.auditReport.summary.warning;
+    if (crit > 0) {
+      doc.setFillColor(254, 242, 242);
+      doc.setDrawColor(220, 38, 38);
+    } else if (warn > 0) {
+      doc.setFillColor(255, 251, 235);
+      doc.setDrawColor(217, 119, 6);
+    } else {
+      doc.setFillColor(236, 253, 245);
+      doc.setDrawColor(5, 150, 105);
+    }
+    const execLines = doc.splitTextToSize(record.auditReport.executiveSummary, contentW - 8);
+    const boxH = 8 + execLines.length * 3.8;
+    doc.roundedRect(marginX, y, contentW, boxH, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...(crit > 0 ? ([185, 28, 28] as Rgb) : warn > 0 ? ([146, 64, 14] as Rgb) : ([21, 128, 61] as Rgb)));
+    doc.text(
+      crit > 0
+        ? 'AUDIT VERDICT: FIX CRITICAL ISSUES FIRST'
+        : warn > 0
+          ? 'AUDIT VERDICT: REVIEW WARNINGS BEFORE CLOSING'
+          : 'AUDIT VERDICT: READY TO CLOSE',
+      marginX + 4,
+      y + 4.8
+    );
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.4);
+    doc.setTextColor(...theme.dark);
+    doc.text(execLines, marginX + 4, y + 8.8);
+    y += boxH + 4;
   }
 
   // --- Executive KPI Cards ---
@@ -455,18 +508,29 @@ export async function downloadFiscalClosePdf(opts: {
   // --- 7. Full System Audit Report ---
   sectionHeading(
     `7. Full System Audit Report (Health Score: ${record.auditReport.healthScore}/100)`,
-    `${record.auditReport.summary.critical} critical · ${record.auditReport.summary.warning} warnings · ${record.auditReport.summary.pass} passed`
+    `${record.auditReport.summary.critical} critical · ${record.auditReport.summary.warning} warnings · ${record.auditReport.summary.info} tips · ${record.auditReport.summary.pass} passed`
   );
   drawSimpleTable(
-    ['Severity', 'Category', 'Audit Finding & Detail', 'Corrective Action'],
-    [18, 28, 72, contentW - 118],
+    ['Severity', 'Category', 'What We Found & Why It Matters', 'How To Correct It'],
+    [17, 25, 76, contentW - 118],
     ['center', 'left', 'left', 'left'],
-    record.auditReport.findings.map((f) => [
-      f.severity.toUpperCase(),
-      f.category,
-      `${f.title}\n${f.detail}${f.metric ? ` (${f.metric})` : ''}`,
-      f.solution,
-    ]),
+    record.auditReport.findings.map((f) => {
+      const detailParts = [
+        `${f.title}${f.metric ? ` (${f.metric})` : ''}`,
+        f.detail,
+        f.whyItMatters ? `Why it matters: ${f.whyItMatters}` : '',
+        f.affectedRecords?.length ? `Affected: ${f.affectedRecords.join(', ')}` : '',
+      ].filter(Boolean);
+      const fixText = f.steps?.length
+        ? f.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n')
+        : f.solution;
+      return [
+        f.severity.toUpperCase(),
+        f.category,
+        detailParts.join('\n'),
+        fixText,
+      ];
+    }),
     {
       rowColors: record.auditReport.findings.map((f): Rgb | undefined =>
         f.severity === 'critical'
@@ -481,7 +545,7 @@ export async function downloadFiscalClosePdf(opts: {
   );
 
   // Management Notes
-  if (record.notes) {
+  if (reportNotes) {
     ensureSpace(18);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
@@ -490,7 +554,7 @@ export async function downloadFiscalClosePdf(opts: {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.8);
     doc.setTextColor(...theme.dark);
-    const noteLines = doc.splitTextToSize(record.notes, contentW);
+    const noteLines = doc.splitTextToSize(reportNotes, contentW);
     doc.text(noteLines, marginX, y + 7.5);
     y += 7.5 + noteLines.length * 4 + 4;
   }
@@ -501,7 +565,9 @@ export async function downloadFiscalClosePdf(opts: {
   doc.setFontSize(7.3);
   doc.setTextColor(...theme.mutedGray);
   doc.text(
-    `Journal Summary: ${record.autoPostedJournalsCount} operational entries auto-posted  ·  ${record.closingJournalEntryIds.length} closing journal voucher(s) posted  ·  ${record.openingJournalEntryIds.length} opening balance b/f voucher(s) created for ${record.nextPeriodLabel}.`,
+    closed
+      ? `Journal Summary: ${record.autoPostedJournalsCount} operational entries auto-posted  ·  ${record.closingJournalEntryIds.length} closing journal voucher(s) posted  ·  ${record.openingJournalEntryIds.length} opening balance b/f voucher(s) created for ${record.nextPeriodLabel}.`
+      : `Unposted Operational Records Pending Review: ${record.unpostedCounts.total} total (${record.unpostedCounts.invoices} invoices, ${record.unpostedCounts.payments} receipts, ${record.unpostedCounts.expenses} expenses, ${record.unpostedCounts.payrollRuns} payroll runs).`,
     marginX,
     y + 3
   );
@@ -524,7 +590,7 @@ export async function downloadFiscalClosePdf(opts: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(...theme.dark);
-  doc.text(business?.signatoryName || record.closedBy || 'Authorized Signatory', sigCenterX, sigLineY + 4.5, { align: 'center' });
+  doc.text(business?.signatoryName || actorLabel || 'Authorized Signatory', sigCenterX, sigLineY + 4.5, { align: 'center' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.2);
   doc.setTextColor(...theme.mutedGray);
@@ -533,13 +599,15 @@ export async function downloadFiscalClosePdf(opts: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(...theme.dark);
-  doc.text('CERTIFICATION', marginX, sigLineY - 8);
+  doc.text(closed ? 'CERTIFICATION' : 'PRE-CLOSE AUDIT DECLARATION', marginX, sigLineY - 8);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.2);
   doc.setTextColor(...theme.mutedGray);
   doc.text(
     doc.splitTextToSize(
-      `This certifies that ${record.periodLabel} (${record.startDate} to ${record.endDate}) has been audited and closed, with all permanent account balances brought forward into ${record.nextPeriodLabel}.`,
+      closed
+        ? `This certifies that ${record.periodLabel} (${record.startDate} to ${record.endDate}) has been audited and closed, with all permanent account balances brought forward into ${record.nextPeriodLabel}.`
+        : `Pre-close audit preview for ${record.periodLabel} (${record.startDate} to ${record.endDate}). Review and resolve any critical or warning findings above before officially closing the period and starting ${record.nextPeriodLabel}.`,
       contentW - 72
     ),
     marginX,
@@ -557,13 +625,13 @@ export async function downloadFiscalClosePdf(opts: {
     doc.setFontSize(7);
     doc.setTextColor(...theme.footerGray);
     doc.text(
-      `${business?.name || record.businessName} · Official Year-End Close & Audit Pack · Ref: ${record.reportRef}`,
+      `${business?.name || record.businessName} · Official Year-End Close & Audit Pack · Ref: ${reportRef}`,
       marginX,
       pageH - 6.5
     );
     doc.text(`Page ${p} of ${pageCount}`, pageW - marginX, pageH - 6.5, { align: 'right' });
   }
 
-  const safeSlug = `${record.reportRef}_${record.periodLabel}`.replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const safeSlug = `${reportRef}_${record.periodLabel}`.replace(/[^a-zA-Z0-9_-]+/g, '_');
   doc.save(`${safeSlug}.pdf`);
 }
