@@ -9,6 +9,7 @@ import {
   postPrintingPayrollJournalIfNeeded,
   registerPrintingAccountingRoutes,
 } from './server/printingAccountingRoutes.ts';
+import { registerDebtorCentreRoutes } from './server/debtorCentreRoutes.ts';
 import {
   CONFIGURABLE_PERMISSION_ITEM_KEYS,
   PERMISSION_SECTIONS,
@@ -94,6 +95,7 @@ import type {
   PriceSampleAddons,
   PriceSampleItem,
   PriceSampleList,
+  PrintJob,
   PrintJobStatus,
   ProductionCostCategory,
   RolePermissionConfig,
@@ -4818,6 +4820,9 @@ async function startServer() {
     const existing = db.serviceReviews.find((r) => r.invoiceId === inv.id);
     res.json({
       businessName: biz?.name || "G'GAP Group",
+      businessLogoUrl: biz?.logoUrl || '',
+      businessPhone: biz?.phone || '',
+      businessLocation: [biz?.address, biz?.district, biz?.region].filter(Boolean).join(', '),
       invoiceNumber: inv.invoiceNumber,
       customerName: inv.customerName,
       paid: Number(inv.paidAmount || 0) > 0,
@@ -4870,11 +4875,11 @@ async function startServer() {
       if (rounded < 1 || rounded > 5) return null;
       return rounded;
     };
-    const serviceRating = clampStar(req.body?.serviceRating ?? 5, 'Customer service');
-    const qualityRating = clampStar(req.body?.qualityRating ?? 5, 'Service quality');
-    const timelinessRating = clampStar(req.body?.timelinessRating ?? 5, 'Timeliness');
+    const serviceRating = clampStar(req.body?.serviceRating, 'Customer service');
+    const qualityRating = clampStar(req.body?.qualityRating, 'Service quality');
+    const timelinessRating = clampStar(req.body?.timelinessRating, 'Timeliness');
     if (serviceRating === null || qualityRating === null || timelinessRating === null) {
-      res.status(400).json({ error: 'Ratings must be valid numbers between 1 and 5.' });
+      res.status(400).json({ error: 'Please select a star rating (1 to 5) for every category before submitting.' });
       return;
     }
     const cleanComments = String(req.body?.comments || '')
@@ -4898,6 +4903,162 @@ async function startServer() {
     saveDb(db);
     broadcastWorkspaceEvent(db, inv.businessId, 'workspace:updated', { reason: 'service_review' });
     res.status(201).json(rev);
+  });
+
+  const cleanPublicText = (val: unknown, maxLen: number): string =>
+    String(val ?? '')
+      .replace(/[<>]/g, '')
+      .replace(/[\u0000-\u001F\u007F]/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+
+  const projectPublicPickupJob = (db: DatabaseState, job: PrintJob) => {
+    const linkedInv = job.invoiceId
+      ? db.invoices.find((i) => i.id === job.invoiceId && i.businessId === job.businessId)
+      : job.invoiceNumber
+      ? db.invoices.find((i) => i.invoiceNumber === job.invoiceNumber && i.businessId === job.businessId)
+      : undefined;
+    const reviewAvailable = Boolean(linkedInv && Number(linkedInv.paidAmount || 0) > 0 && linkedInv.reviewToken);
+    return {
+      jobNumber: job.jobNumber,
+      title: job.title,
+      customerName: job.customerName,
+      status: job.status,
+      quantity: job.quantity,
+      paperSize: job.paperSize,
+      quotedAmount: job.quotedAmount,
+      pickupSmsSentAt: job.pickupSmsSentAt,
+      fulfillmentChoice: job.fulfillmentChoice,
+      fulfillmentChosenAt: job.fulfillmentChosenAt,
+      deliveryLocation: job.deliveryLocation,
+      deliveryLandmark: job.deliveryLandmark,
+      deliveryPhone: job.deliveryPhone,
+      deliveryFee: job.deliveryFee,
+      riderName: job.riderName,
+      riderPhone: job.riderPhone,
+      riderAssignedAt: job.riderAssignedAt,
+      riderSmsSentAt: job.riderSmsSentAt,
+      parcelReceivedAt: job.parcelReceivedAt,
+      parcelReceivedNote: job.parcelReceivedNote,
+      reviewToken: reviewAvailable ? linkedInv?.reviewToken : undefined,
+      reviewAvailable,
+    };
+  };
+
+  app.get('/api/public/pickup/:token', publicReadRateLimiter, (req, res) => {
+    const db = getDb();
+    const token = String(req.params.token || '').trim();
+    if (token.length < 8) {
+      res.status(404).json({ error: 'Pickup link not found.' });
+      return;
+    }
+    const job = db.printJobs.find((j) => j.pickupChoiceToken && j.pickupChoiceToken === token);
+    if (!job) {
+      res.status(404).json({ error: 'Pickup link not found or expired.' });
+      return;
+    }
+    const biz = db.businesses.find((b) => b.id === job.businessId);
+    res.json({
+      job: projectPublicPickupJob(db, job),
+      business: biz ? sanitizeBusinessForPublic(biz) : undefined,
+    });
+  });
+
+  app.post('/api/public/pickup/:token/choice', publicSubmitRateLimiter, (req, res) => {
+    const db = getDb();
+    const token = String(req.params.token || '').trim();
+    const job = db.printJobs.find((j) => j.pickupChoiceToken && j.pickupChoiceToken === token);
+    if (!job) {
+      res.status(404).json({ error: 'Pickup link not found or expired.' });
+      return;
+    }
+    if (job.status === 'cancelled') {
+      res.status(409).json({ error: 'This order has been cancelled.' });
+      return;
+    }
+    if (job.parcelReceivedAt || job.status === 'delivered') {
+      res.status(409).json({ error: 'This order has already been delivered and received.' });
+      return;
+    }
+    const choice = req.body?.choice === 'delivery' ? 'delivery' : req.body?.choice === 'pickup' ? 'pickup' : null;
+    if (!choice) {
+      res.status(400).json({ error: 'Please select either shop pickup or delivery.' });
+      return;
+    }
+    if (choice === 'delivery') {
+      const location = cleanPublicText(req.body?.deliveryLocation, 300);
+      const landmark = cleanPublicText(req.body?.deliveryLandmark, 200);
+      const phone = cleanPublicText(req.body?.deliveryPhone, 30);
+      if (location.length < 3) {
+        res.status(400).json({ error: 'Please enter your delivery location so our rider can find you.' });
+        return;
+      }
+      if (phone && !/^[0-9+\-\s()]{7,20}$/.test(phone)) {
+        res.status(400).json({ error: 'Please provide a valid contact phone number for delivery.' });
+        return;
+      }
+      job.fulfillmentChoice = 'delivery';
+      job.deliveryLocation = location;
+      job.deliveryLandmark = landmark || undefined;
+      job.deliveryPhone = phone || undefined;
+    } else {
+      job.fulfillmentChoice = 'pickup';
+    }
+    job.fulfillmentChosenAt = new Date().toISOString();
+    appendAudit(
+      db,
+      { id: 'public', fullName: `Customer (${job.customerName})`, role: 'customer', email: '' } as unknown as UserAccount,
+      'selected order fulfillment',
+      job.jobNumber,
+      choice === 'delivery'
+        ? `Requested delivery to: ${job.deliveryLocation || ''}`
+        : 'Selected in-shop pickup'
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, job.businessId, 'workspace:updated', { reason: 'print_job_fulfillment' });
+    res.json({ ok: true, job: projectPublicPickupJob(db, job) });
+  });
+
+  app.post('/api/public/pickup/:token/received', publicSubmitRateLimiter, (req, res) => {
+    const db = getDb();
+    const token = String(req.params.token || '').trim();
+    const job = db.printJobs.find((j) => j.pickupChoiceToken && j.pickupChoiceToken === token);
+    if (!job) {
+      res.status(404).json({ error: 'Pickup link not found or expired.' });
+      return;
+    }
+    if (job.status === 'cancelled') {
+      res.status(409).json({ error: 'This order has been cancelled.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const alreadyReceived = Boolean(job.parcelReceivedAt);
+    if (!alreadyReceived) {
+      job.parcelReceivedAt = nowIso;
+      const cleanNote = cleanPublicText(req.body?.note, 300);
+      if (cleanNote) job.parcelReceivedNote = cleanNote;
+      if (job.status !== 'delivered') {
+        job.status = 'delivered';
+        job.stageUpdatedAt = nowIso;
+      }
+      appendAudit(
+        db,
+        { id: 'public', fullName: `Customer (${job.customerName})`, role: 'customer', email: '' } as unknown as UserAccount,
+        'confirmed parcel received',
+        job.jobNumber,
+        job.riderName ? `Delivered by rider ${job.riderName}` : 'Customer confirmed receipt via link'
+      );
+      saveDb(db);
+      broadcastWorkspaceEvent(db, job.businessId, 'workspace:updated', { reason: 'print_job_received' });
+    }
+    const projected = projectPublicPickupJob(db, job);
+    res.json({
+      ok: true,
+      alreadyReceived,
+      parcelReceivedAt: job.parcelReceivedAt || nowIso,
+      reviewToken: projected.reviewToken,
+      reviewAvailable: projected.reviewAvailable,
+    });
   });
 
   app.get('/api/public/offer/:token', publicReadRateLimiter, (req, res) => {
@@ -14233,6 +14394,9 @@ async function startServer() {
     }
     // STRICT SMS RULE: Customer ONLY receives SMS when job transitions to 'ready' for pick up.
     if (prevStatus !== 'ready' && job.status === 'ready') {
+      if (!job.pickupChoiceToken) {
+        job.pickupChoiceToken = crypto.randomBytes(12).toString('base64url');
+      }
       const biz = db.businesses.find((item) => item.id === job.businessId);
       const cust = job.customerId ? db.customers.find((c) => c.id === job.customerId) : undefined;
       if (
@@ -14241,7 +14405,8 @@ async function startServer() {
         biz.smsSettings.apiKey &&
         cust?.phone
       ) {
-        const msg = `${cust.name}, your order ${job.jobNumber} (${job.title}) is ready for pickup at ${biz.name}. Thank you.`;
+        const pickupUrl = `${getPaymentBaseUrl(biz, req)}/pickup/${job.pickupChoiceToken}`;
+        const msg = `${cust.name}, your order ${job.jobNumber} (${job.title}) is ready at ${biz.name}. Choose shop pickup or delivery (at a delivery cost) here: ${pickupUrl}`;
         job.pickupSmsSentAt = new Date().toISOString();
         void sendSmsViaGateway(biz, cust.phone, msg);
       }
@@ -14264,6 +14429,136 @@ async function startServer() {
     appendAudit(db, req.authUser!, 'deleted print job', job.jobNumber, job.title);
     saveDb(db);
     res.json({ ok: true });
+  });
+
+  app.post('/api/workspace/print-jobs/:id/pickup-link', requireAuth, (req: AuthedRequest, res) => {
+    const db = getDb();
+    const job = db.printJobs.find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Print job not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, job.businessId, res)) return;
+    if (!job.pickupChoiceToken) {
+      job.pickupChoiceToken = crypto.randomBytes(12).toString('base64url');
+      saveDb(db);
+    }
+    const biz = db.businesses.find((b) => b.id === job.businessId);
+    const url = `${getPaymentBaseUrl(biz, req)}/pickup/${job.pickupChoiceToken}`;
+    res.json({ token: job.pickupChoiceToken, url });
+  });
+
+  app.post('/api/workspace/print-jobs/:id/resend-pickup-sms', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const job = db.printJobs.find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Print job not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, job.businessId, res)) return;
+    if (job.status !== 'ready' && job.status !== 'delivered') {
+      res.status(400).json({ error: 'Mark the job Ready for Pickup before sending the pickup/delivery link SMS.' });
+      return;
+    }
+    const biz = db.businesses.find((b) => b.id === job.businessId);
+    const cust = job.customerId ? db.customers.find((c) => c.id === job.customerId) : undefined;
+    if (!job.pickupChoiceToken) {
+      job.pickupChoiceToken = crypto.randomBytes(12).toString('base64url');
+    }
+    const url = `${getPaymentBaseUrl(biz, req)}/pickup/${job.pickupChoiceToken}`;
+    let smsSent = false;
+    let smsDetail = 'SMS gateway not configured or customer phone missing.';
+    if (biz?.smsSettings?.enabled && biz.smsSettings.apiKey && cust?.phone) {
+      const msg = `${cust.name}, your order ${job.jobNumber} (${job.title}) is ready at ${biz.name}. Choose shop pickup or delivery (at a delivery cost) here: ${url}`;
+      const result = await sendSmsViaGateway(biz, cust.phone, msg);
+      smsSent = result.ok;
+      smsDetail = result.detail;
+      if (result.ok) {
+        job.pickupSmsSentAt = new Date().toISOString();
+      }
+    }
+    appendAudit(
+      db,
+      req.authUser!,
+      'sent pickup choice SMS',
+      job.jobNumber,
+      smsSent ? `Sent to ${cust?.phone}` : `Not sent: ${smsDetail}`
+    );
+    saveDb(db);
+    res.json({ ok: true, smsSent, smsDetail, url, job });
+  });
+
+  app.post('/api/workspace/print-jobs/:id/assign-rider', requireAuth, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const job = db.printJobs.find((j) => j.id === req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Print job not found.' });
+      return;
+    }
+    if (!assertBusinessAccess(db, req.authUser!, job.businessId, res)) return;
+    if (job.status === 'delivered' || job.status === 'cancelled') {
+      res.status(409).json({ error: 'Rider details can only be sent for jobs that are not yet delivered or cancelled.' });
+      return;
+    }
+    const riderName = cleanPublicText(req.body?.riderName, 120);
+    const riderPhone = cleanPublicText(req.body?.riderPhone, 30);
+    if (riderName.length < 2) {
+      res.status(400).json({ error: 'Enter the motor rider name.' });
+      return;
+    }
+    if (!/^[0-9+\-\s()]{7,20}$/.test(riderPhone)) {
+      res.status(400).json({ error: 'Enter a valid motor rider telephone number.' });
+      return;
+    }
+    if (req.body?.deliveryFee !== undefined && req.body?.deliveryFee !== null && req.body?.deliveryFee !== '') {
+      const fee = Number(req.body.deliveryFee);
+      if (!Number.isFinite(fee) || fee < 0) {
+        res.status(400).json({ error: 'Delivery fee must be a valid non-negative amount.' });
+        return;
+      }
+      job.deliveryFee = Math.round(fee * 100) / 100;
+    }
+    if (!job.pickupChoiceToken) {
+      job.pickupChoiceToken = crypto.randomBytes(12).toString('base64url');
+    }
+    job.fulfillmentChoice = 'delivery';
+    job.riderName = riderName;
+    job.riderPhone = riderPhone;
+    job.riderAssignedAt = new Date().toISOString();
+    job.riderAssignedBy = req.authUser!.fullName;
+
+    const biz = db.businesses.find((b) => b.id === job.businessId);
+    const cust = job.customerId ? db.customers.find((c) => c.id === job.customerId) : undefined;
+    const recipientPhone = job.deliveryPhone || cust?.phone || '';
+    const url = `${getPaymentBaseUrl(biz, req)}/pickup/${job.pickupChoiceToken}`;
+    const shouldSendSms = req.body?.sendSms !== false;
+
+    let smsSent = false;
+    let smsDetail = shouldSendSms ? 'SMS gateway not configured or customer phone missing.' : 'SMS skipped.';
+    if (shouldSendSms && biz?.smsSettings?.enabled && biz.smsSettings.apiKey && recipientPhone) {
+      const feePart =
+        typeof job.deliveryFee === 'number' && job.deliveryFee > 0
+          ? ` Delivery fee: ${biz.currency || 'GHS'} ${job.deliveryFee.toFixed(2)}.`
+          : '';
+      const msg = `${job.customerName}, your order ${job.jobNumber} from ${biz.name} has been dispatched with motor rider ${riderName} (${riderPhone}).${feePart} Confirm receipt when it arrives: ${url}`;
+      const result = await sendSmsViaGateway(biz, recipientPhone, msg);
+      smsSent = result.ok;
+      smsDetail = result.detail;
+      if (result.ok) {
+        job.riderSmsSentAt = new Date().toISOString();
+      }
+    }
+
+    appendAudit(
+      db,
+      req.authUser!,
+      'assigned delivery rider',
+      job.jobNumber,
+      `Rider: ${riderName} (${riderPhone})${smsSent ? ' · SMS sent' : ` · SMS not sent: ${smsDetail}`}`
+    );
+    saveDb(db);
+    broadcastWorkspaceEvent(db, job.businessId, 'workspace:updated', { reason: 'print_job_rider' });
+    res.json({ ok: true, smsSent, smsDetail, url, job });
   });
 
   // Expenses & Inventory & MoMo
@@ -25761,6 +26056,16 @@ async function startServer() {
     getDb,
     saveDb,
     appendAudit,
+  });
+
+  registerDebtorCentreRoutes(app, {
+    requireAuth,
+    assertBusinessAccess,
+    getDb,
+    saveDb,
+    appendAudit,
+    sendSmsViaGateway,
+    sendWhatsappViaCloudApi,
   });
 
   // Accounting Year / Period Close — Preview (CEO-only)

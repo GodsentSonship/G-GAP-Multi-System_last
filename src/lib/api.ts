@@ -462,6 +462,9 @@ export const api = {
   getPublicReview: (token: string) =>
     request<{
       businessName: string;
+      businessLogoUrl?: string;
+      businessPhone?: string;
+      businessLocation?: string;
       invoiceNumber: string;
       customerName: string;
       paid?: boolean;
@@ -472,6 +475,78 @@ export const api = {
     request<ServiceReview>(`/api/public/review/${encodeURIComponent(token)}`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  getPublicPickup: (token: string) =>
+    request<{
+      job: {
+        jobNumber: string;
+        title: string;
+        customerName: string;
+        status: string;
+        quantity: number;
+        paperSize: string;
+        quotedAmount: number;
+        pickupSmsSentAt?: string;
+        fulfillmentChoice?: 'pickup' | 'delivery';
+        fulfillmentChosenAt?: string;
+        deliveryLocation?: string;
+        deliveryLandmark?: string;
+        deliveryPhone?: string;
+        deliveryFee?: number;
+        riderName?: string;
+        riderPhone?: string;
+        riderAssignedAt?: string;
+        riderSmsSentAt?: string;
+        parcelReceivedAt?: string;
+        parcelReceivedNote?: string;
+        reviewToken?: string;
+        reviewAvailable?: boolean;
+      };
+      business?: Partial<Business>;
+    }>(`/api/public/pickup/${encodeURIComponent(token)}`),
+  submitPublicPickupChoice: (
+    token: string,
+    body: {
+      choice: 'pickup' | 'delivery';
+      deliveryLocation?: string;
+      deliveryLandmark?: string;
+      deliveryPhone?: string;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      job: {
+        jobNumber: string;
+        title: string;
+        customerName: string;
+        status: string;
+        fulfillmentChoice?: 'pickup' | 'delivery';
+        fulfillmentChosenAt?: string;
+        deliveryLocation?: string;
+        deliveryLandmark?: string;
+        deliveryPhone?: string;
+        deliveryFee?: number;
+        riderName?: string;
+        riderPhone?: string;
+        riderAssignedAt?: string;
+        parcelReceivedAt?: string;
+        reviewToken?: string;
+        reviewAvailable?: boolean;
+      };
+    }>(`/api/public/pickup/${encodeURIComponent(token)}/choice`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  confirmPublicParcelReceived: (token: string, note?: string) =>
+    request<{
+      ok: boolean;
+      alreadyReceived?: boolean;
+      parcelReceivedAt: string;
+      reviewToken?: string;
+      reviewAvailable?: boolean;
+    }>(`/api/public/pickup/${encodeURIComponent(token)}/received`, {
+      method: 'POST',
+      body: JSON.stringify({ note: note || '' }),
     }),
   getPublicOffer: (token: string) =>
     request<{ letter: HrLetter; business?: Business }>(`/api/public/offer/${encodeURIComponent(token)}`),
@@ -1245,6 +1320,33 @@ export const api = {
     request<{ ok: boolean }>(`/api/workspace/print-jobs/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  getPrintJobPickupLink: (id: string) =>
+    request<{ token: string; url: string }>(`/api/workspace/print-jobs/${encodeURIComponent(id)}/pickup-link`, {
+      method: 'POST',
+    }),
+  resendPrintJobPickupSms: (id: string) =>
+    request<{ ok: boolean; smsSent: boolean; smsDetail: string; url: string; job: PrintJob }>(
+      `/api/workspace/print-jobs/${encodeURIComponent(id)}/resend-pickup-sms`,
+      {
+        method: 'POST',
+      }
+    ),
+  assignPrintJobRider: (
+    id: string,
+    body: {
+      riderName: string;
+      riderPhone: string;
+      deliveryFee?: number | null;
+      sendSms?: boolean;
+    }
+  ) =>
+    request<{ ok: boolean; smsSent: boolean; smsDetail: string; url: string; job: PrintJob }>(
+      `/api/workspace/print-jobs/${encodeURIComponent(id)}/assign-rider`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
   createExpense: (body: Record<string, unknown>) =>
     request<ExpenseRecord>('/api/workspace/expenses', {
       method: 'POST',
@@ -2454,4 +2556,173 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ businessId }),
     }),
+
+  // Debtor Classification & Automated Communication Centre
+  getDebtorCentreOverview: (businessId: string) =>
+    request<{
+      businessId: string;
+      businessName: string;
+      businessPhone: string;
+      currency: string;
+      canManage: boolean;
+      smsReady: boolean;
+      smsProvider: string;
+      smsSenderId: string;
+      whatsappReady: boolean;
+      settings: import('../types/ggap').DebtorReminderSettings;
+      groups: import('../types/ggap').DebtorGroupConfig[];
+      records: import('./debtorClassification').ComputedDebtorRecord[];
+      groupSummary: Array<{ key: string; name: string; count: number; totalBalance: number }>;
+      ageingSummary: Array<{ key: string; label: string; shortLabel: string; count: number; totalBalance: number }>;
+      totalOutstanding: number;
+      commLogs: import('../types/ggap').DebtorCommunicationLog[];
+    }>(`/api/debtor-centre/overview?businessId=${encodeURIComponent(businessId)}`),
+
+  createDebtorGroup: (body: {
+    businessId: string;
+    name: string;
+    description?: string;
+    messageTemplate: string;
+    minDaysOverdue?: number;
+  }) =>
+    request<import('../types/ggap').DebtorGroupConfig>('/api/debtor-centre/groups', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateDebtorGroup: (
+    key: string,
+    body: {
+      businessId: string;
+      name?: string;
+      description?: string;
+      messageTemplate?: string;
+      active?: boolean;
+      minDaysOverdue?: number | null;
+    }
+  ) =>
+    request<import('../types/ggap').DebtorGroupConfig>(
+      `/api/debtor-centre/groups/${encodeURIComponent(key)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    ),
+
+  updateDebtorProfile: (
+    customerId: string,
+    body: {
+      businessId: string;
+      manualGroupKey?: string | null;
+      autoClassified?: boolean;
+      customerPartyType?: 'individual' | 'organization';
+      arrangementStatus?: 'none' | 'promised' | 'installment' | 'escalated';
+      agreedInstallmentAmount?: number | string | null;
+      nextInstallmentDueDate?: string;
+      promisedPaymentDate?: string;
+      followUpStatus?: import('../types/ggap').DebtorFollowUpStatus;
+      missedPromisesCount?: number;
+      ignoredRemindersCount?: number;
+      notes?: string;
+    }
+  ) =>
+    request<import('../types/ggap').DebtorClassificationProfile>(
+      `/api/debtor-centre/profiles/${encodeURIComponent(customerId)}`,
+      { method: 'PUT', body: JSON.stringify(body) }
+    ),
+
+  updateDebtorReminderSettings: (body: {
+    businessId: string;
+    duplicateCooldownHours?: number;
+    longOutstandingDays?: number;
+    criticalMissedPromisesThreshold?: number;
+    autoRemindersEnabled?: boolean;
+  }) =>
+    request<import('../types/ggap').DebtorReminderSettings>('/api/debtor-centre/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  sendDebtorReminders: (body: {
+    businessId: string;
+    channel: 'sms' | 'whatsapp';
+    recipients: Array<{ customerId: string; message?: string; forceResend?: boolean }>;
+  }) =>
+    request<{
+      sent: number;
+      failed: number;
+      blockedDuplicates: number;
+      blockedInvalid: number;
+      results: import('../types/ggap').DebtorCommunicationLog[];
+    }>('/api/debtor-centre/send', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  resendDebtorCommLog: (logId: string) =>
+    request<import('../types/ggap').DebtorCommunicationLog>(
+      `/api/debtor-centre/comm-logs/${encodeURIComponent(logId)}/resend`,
+      { method: 'POST' }
+    ),
+
+  getDebtorCentreReports: (params: {
+    businessId: string;
+    period?: import('./debtorClassification').DebtorReportPeriod;
+    from?: string;
+    to?: string;
+  }) => {
+    const qs = new URLSearchParams({ businessId: params.businessId });
+    if (params.period) qs.set('period', params.period);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    return request<{
+      businessId: string;
+      businessName: string;
+      currency: string;
+      period: string;
+      range: { from: string; to: string; label: string };
+      summary: {
+        totalOutstanding: number;
+        totalOverdue: number;
+        totalLongOutstanding: number;
+        totalInstallment: number;
+        totalCorporate: number;
+        debtorCount: number;
+        recoveredInPeriod: number;
+        smsSentInPeriod: number;
+        smsFailedInPeriod: number;
+      };
+      byGroup: Array<{ key: string; name: string; count: number; totalBalance: number }>;
+      byCustomer: Array<{
+        customerId: string;
+        customerName: string;
+        phone: string;
+        partyType: string;
+        groupName: string;
+        ageingLabel: string;
+        daysOutstanding: number;
+        originalAmount: number;
+        amountPaid: number;
+        outstandingBalance: number;
+        followUpStatus: string;
+      }>;
+      ageingAnalysis: Array<{ key: string; label: string; count: number; totalBalance: number }>;
+      recoveryHistory: Array<{
+        id: string;
+        date: string;
+        receiptNumber: string;
+        invoiceNumber: string;
+        customerName: string;
+        method: string;
+        amount: number;
+      }>;
+      smsHistory: import('../types/ggap').DebtorCommunicationLog[];
+      byBusiness: Array<{
+        businessId: string;
+        businessName: string;
+        currency: string;
+        debtorCount: number;
+        totalOutstanding: number;
+        overdueBalance: number;
+      }>;
+    }>(`/api/debtor-centre/reports?${qs.toString()}`);
+  },
 };
+

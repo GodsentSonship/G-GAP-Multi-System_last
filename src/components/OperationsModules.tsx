@@ -1,18 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bike,
   Boxes,
   Calculator,
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Copy,
+  MapPin,
   MessageSquare,
   PackageCheck,
   Pencil,
+  Phone,
   Plus,
   Printer,
+  Send,
   ShoppingCart,
   Smartphone,
+  Store,
   Trash2,
   UserCheck,
   X,
@@ -78,6 +84,13 @@ export function PrintJobsPage() {
   const [showNew, setShowNew] = useState(false);
   const [editingJob, setEditingJob] = useState<PrintJob | null>(null);
   const [deleteJob, setDeleteJob] = useState<PrintJob | null>(null);
+  const [riderJob, setRiderJob] = useState<PrintJob | null>(null);
+  const [riderForm, setRiderForm] = useState({
+    riderName: '',
+    riderPhone: '',
+    deliveryFee: '',
+    sendSms: true,
+  });
   const [busy, setBusy] = useState(false);
 
   // Live Sqft Calculator state
@@ -240,6 +253,79 @@ export function PrintJobsPage() {
       setDeleteJob(null);
       await refreshWorkspace();
       toast('Print job removed.');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openRiderModal(job: PrintJob) {
+    setRiderJob(job);
+    setRiderForm({
+      riderName: job.riderName || '',
+      riderPhone: job.riderPhone || '',
+      deliveryFee: typeof job.deliveryFee === 'number' && job.deliveryFee > 0 ? String(job.deliveryFee) : '',
+      sendSms: true,
+    });
+  }
+
+  async function saveRiderAndSendSms(e: React.FormEvent) {
+    e.preventDefault();
+    if (!riderJob) return;
+    setBusy(true);
+    try {
+      const feeVal = riderForm.deliveryFee.trim() === '' ? null : Number(riderForm.deliveryFee);
+      const res = await api.assignPrintJobRider(riderJob.id, {
+        riderName: riderForm.riderName.trim(),
+        riderPhone: riderForm.riderPhone.trim(),
+        deliveryFee: feeVal,
+        sendSms: riderForm.sendSms,
+      });
+      await refreshWorkspace();
+      setRiderJob(null);
+      if (riderForm.sendSms) {
+        toast(
+          res.smsSent
+            ? `Motor rider ${riderForm.riderName.trim()} saved and details sent by SMS!`
+            : `Rider saved, but SMS was not sent: ${res.smsDetail}`,
+          res.smsSent ? 'success' : 'error'
+        );
+      } else {
+        toast(`Motor rider ${riderForm.riderName.trim()} saved.`);
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopyPickupLink(job: PrintJob) {
+    try {
+      const res = await api.getPrintJobPickupLink(job.id);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(res.url);
+        toast('Customer pickup/delivery link copied!');
+      } else {
+        toast(`Pickup link ready: ${res.url}`);
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleResendPickupSms(job: PrintJob) {
+    setBusy(true);
+    try {
+      const res = await api.resendPrintJobPickupSms(job.id);
+      await refreshWorkspace();
+      toast(
+        res.smsSent
+          ? `Ready-for-pickup SMS sent with customer link!`
+          : `Could not send SMS: ${res.smsDetail}`,
+        res.smsSent ? 'success' : 'error'
+      );
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -659,6 +745,54 @@ export function PrintJobsPage() {
                           Pickup SMS sent {formatDateTime(job.pickupSmsSentAt)}
                         </div>
                       )}
+                      {job.fulfillmentChoice === 'pickup' && (
+                        <div className="mt-1.5 flex items-center gap-1.5 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+                          <Store className="size-3.5 shrink-0" />
+                          <span>Customer chose: <strong>Shop Pickup</strong></span>
+                        </div>
+                      )}
+                      {job.fulfillmentChoice === 'delivery' && (
+                        <div className="mt-1.5 space-y-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-2 text-[11px] text-sky-900 dark:text-sky-200">
+                          <div className="flex items-center gap-1.5 font-semibold">
+                            <MapPin className="size-3.5 shrink-0" />
+                            <span>Customer requested delivery</span>
+                          </div>
+                          {job.deliveryLocation && (
+                            <div className="leading-snug">{job.deliveryLocation}</div>
+                          )}
+                          {job.deliveryLandmark && (
+                            <div className="opacity-80">Landmark: {job.deliveryLandmark}</div>
+                          )}
+                          {job.deliveryPhone && (
+                            <div className="flex items-center gap-1 font-mono">
+                              <Phone className="size-3" />
+                              {job.deliveryPhone}
+                            </div>
+                          )}
+                          {typeof job.deliveryFee === 'number' && job.deliveryFee > 0 && (
+                            <div className="font-semibold">
+                              Delivery fee: {formatMoney(job.deliveryFee, currency)}
+                            </div>
+                          )}
+                          {job.riderName ? (
+                            <div className="mt-1 border-t border-sky-500/20 pt-1 space-y-0.5">
+                              <div className="flex items-center gap-1 font-semibold">
+                                <Bike className="size-3.5 shrink-0" />
+                                Rider: {job.riderName} ({job.riderPhone})
+                              </div>
+                              {job.riderSmsSentAt && (
+                                <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                                  Rider SMS sent {formatDateTime(job.riderSmsSentAt)}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                              Awaiting motor rider assignment
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between pt-1">
@@ -691,19 +825,50 @@ export function PrintJobsPage() {
                       </div>
                     </div>
                   </div>
-                  {next && (
-                    <button
-                      type="button"
-                      onClick={() => void advanceStatus(job, next)}
-                      className="min-h-[38px] w-full rounded-md border border-primary/30 bg-primary/5 text-xs font-semibold text-primary hover:bg-primary hover:text-primary-foreground transition-colors cursor-pointer"
-                    >
-                      {next === 'ready'
-                        ? 'Mark Ready for Pickup (Sends SMS) →'
-                        : next === 'delivered'
-                        ? 'Mark Delivered (Releases to Debtors) →'
-                        : `Move to ${JOB_STATUS_LABELS[next]} →`}
-                    </button>
-                  )}
+                  <div className="space-y-2">
+                    {job.status === 'ready' && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openRiderModal(job)}
+                          className="col-span-2 inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 text-xs font-semibold text-sky-800 hover:bg-sky-600 hover:text-white transition-colors dark:text-sky-200 cursor-pointer"
+                        >
+                          <Bike className="size-3.5" />
+                          {job.riderName ? 'Update Motor Rider & Resend SMS' : 'Assign Motor Rider & Send SMS'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyPickupLink(job)}
+                          className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-md border border-border bg-background px-2 text-[11px] font-medium text-foreground hover:bg-secondary cursor-pointer"
+                        >
+                          <Copy className="size-3" />
+                          Copy Link
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleResendPickupSms(job)}
+                          className="inline-flex min-h-[34px] items-center justify-center gap-1 rounded-md border border-border bg-background px-2 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-50 cursor-pointer"
+                        >
+                          <Send className="size-3" />
+                          Send Pickup SMS
+                        </button>
+                      </div>
+                    )}
+                    {next && (
+                      <button
+                        type="button"
+                        onClick={() => void advanceStatus(job, next)}
+                        className="min-h-[38px] w-full rounded-md border border-primary/30 bg-primary/5 text-xs font-semibold text-primary hover:bg-primary hover:text-primary-foreground transition-colors cursor-pointer"
+                      >
+                        {next === 'ready'
+                          ? 'Mark Ready for Pickup (Sends SMS) →'
+                          : next === 'delivered'
+                          ? 'Mark Delivered (Releases to Debtors) →'
+                          : `Move to ${JOB_STATUS_LABELS[next]} →`}
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -722,6 +887,7 @@ export function PrintJobsPage() {
                     <th className="px-4 py-2.5 text-left font-medium">Created By</th>
                     <th className="px-4 py-2.5 text-left font-medium">Handler</th>
                     <th className="px-4 py-2.5 text-left font-medium">Pickup SMS</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Fulfillment / Rider</th>
                     <th className="px-4 py-2.5 text-left font-medium">Status</th>
                   </tr>
                 </thead>
@@ -735,6 +901,23 @@ export function PrintJobsPage() {
                       <td className="px-4 py-2.5 text-xs text-muted-foreground">
                         {j.pickupSmsSentAt ? formatDate(j.pickupSmsSentAt) : '—'}
                       </td>
+                      <td className="px-4 py-2.5 text-xs text-muted-foreground">
+                        {j.fulfillmentChoice === 'delivery' ? (
+                          <div>
+                            <span className="font-medium text-foreground">Delivery</span>
+                            {j.riderName ? ` · ${j.riderName}` : ''}
+                          </div>
+                        ) : j.fulfillmentChoice === 'pickup' ? (
+                          <span>Shop Pickup</span>
+                        ) : (
+                          '—'
+                        )}
+                        {j.parcelReceivedAt && (
+                          <div className="text-[10px] text-emerald-700 dark:text-emerald-400">
+                            Customer confirmed {formatDate(j.parcelReceivedAt)}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-2.5">
                         <StatusLabel status={j.status} label={JOB_STATUS_LABELS[j.status]} />
                       </td>
@@ -745,6 +928,130 @@ export function PrintJobsPage() {
             </div>
           )}
         </>
+      )}
+
+      {riderJob && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-card shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-border px-5 py-4">
+              <div className="flex items-center gap-2">
+                <Bike className="size-5 text-sky-600" />
+                <div>
+                  <h3 className="text-sm font-semibold">Assign Motor Rider</h3>
+                  <p className="text-xs text-muted-foreground">
+                    {riderJob.jobNumber} · {riderJob.customerName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRiderJob(null)}
+                className="rounded-md p-1 text-muted-foreground hover:bg-secondary cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <form onSubmit={saveRiderAndSendSms} className="p-5 space-y-4">
+              {riderJob.deliveryLocation && (
+                <div className="rounded-lg border border-sky-500/25 bg-sky-500/10 p-3 text-xs space-y-1">
+                  <div className="font-semibold text-sky-900 dark:text-sky-200 flex items-center gap-1">
+                    <MapPin className="size-3.5" />
+                    Customer Delivery Location
+                  </div>
+                  <div className="text-foreground">{riderJob.deliveryLocation}</div>
+                  {riderJob.deliveryLandmark && (
+                    <div className="text-muted-foreground">Landmark: {riderJob.deliveryLandmark}</div>
+                  )}
+                  {riderJob.deliveryPhone && (
+                    <div className="font-mono text-muted-foreground">Tel: {riderJob.deliveryPhone}</div>
+                  )}
+                </div>
+              )}
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold">
+                  Motor Rider Name <span className="text-destructive">*</span>
+                </span>
+                <input
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={riderForm.riderName}
+                  onChange={(e) => setRiderForm((f) => ({ ...f, riderName: e.target.value }))}
+                  placeholder="e.g. Kwame Mensah"
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                />
+              </label>
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold">
+                  Motor Rider Telephone Number <span className="text-destructive">*</span>
+                </span>
+                <input
+                  type="tel"
+                  required
+                  maxLength={30}
+                  value={riderForm.riderPhone}
+                  onChange={(e) => setRiderForm((f) => ({ ...f, riderPhone: e.target.value }))}
+                  placeholder="e.g. 024 123 4567"
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                />
+              </label>
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-semibold">Delivery Fee ({currency}, optional)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={riderForm.deliveryFee}
+                  onChange={(e) => setRiderForm((f) => ({ ...f, deliveryFee: e.target.value }))}
+                  placeholder="e.g. 25.00"
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                />
+              </label>
+
+              <label className="flex items-start gap-2 rounded-lg border border-border bg-secondary/30 p-3 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={riderForm.sendSms}
+                  onChange={(e) => setRiderForm((f) => ({ ...f, sendSms: e.target.checked }))}
+                  className="mt-0.5 size-4 rounded border-border"
+                />
+                <span>
+                  <strong className="text-foreground">Send rider details to customer via SMS now</strong>
+                  <span className="block text-muted-foreground">
+                    Includes the rider&apos;s name, telephone number, delivery fee, and parcel receipt confirmation
+                    link.
+                  </span>
+                </span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRiderJob(null)}
+                  className="min-h-[38px] rounded-md border border-border px-4 text-xs font-medium hover:bg-secondary cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                >
+                  <Send className="size-3.5" />
+                  {busy
+                    ? 'Saving…'
+                    : riderForm.sendSms
+                    ? 'Save Rider & Send SMS'
+                    : 'Save Rider Details'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       <ConfirmDialog

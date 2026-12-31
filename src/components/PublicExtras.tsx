@@ -1354,22 +1354,75 @@ export function PublicReceiptPage({ id }: { id: string }) {
   );
 }
 
+const RATING_LABELS: Record<number, string> = {
+  1: 'Poor',
+  2: 'Fair',
+  3: 'Good',
+  4: 'Very Good',
+  5: 'Excellent',
+};
+
+const RATING_CATEGORIES: Array<{
+  key: 'service' | 'quality' | 'timeliness';
+  label: string;
+  hint: string;
+}> = [
+  {
+    key: 'service',
+    label: 'Customer service',
+    hint: 'Friendliness, communication, and responsiveness of our team.',
+  },
+  {
+    key: 'quality',
+    label: 'Service / production quality',
+    hint: 'Finishing, clarity, accuracy, and overall quality of your order.',
+  },
+  {
+    key: 'timeliness',
+    label: 'Timeliness',
+    hint: 'How promptly your order was completed and made ready.',
+  },
+];
+
 export function PublicReviewPage({ token }: { token: string }) {
   const { user, navigate, toast } = useApp();
   const [info, setInfo] = useState<{
     businessName: string;
+    businessLogoUrl?: string;
+    businessPhone?: string;
+    businessLocation?: string;
     invoiceNumber: string;
     customerName: string;
     paid?: boolean;
     submitted: boolean;
+    review?: {
+      serviceRating: number;
+      qualityRating: number;
+      timelinessRating: number;
+      comments?: string;
+      submittedAt?: string;
+    } | null;
   } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [ratings, setRatings] = useState({ service: 5, quality: 5, timeliness: 5 });
+  // Start strictly empty — nothing preloaded or pre-selected.
+  const [ratings, setRatings] = useState<{ service: number; quality: number; timeliness: number }>({
+    service: 0,
+    quality: 0,
+    timeliness: 0,
+  });
+  const [hovered, setHovered] = useState<{ service: number; quality: number; timeliness: number }>({
+    service: 0,
+    quality: 0,
+    timeliness: 0,
+  });
   const [comments, setComments] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     setLoading(true);
+    setRatings({ service: 0, quality: 0, timeliness: 0 });
+    setHovered({ service: 0, quality: 0, timeliness: 0 });
+    setComments('');
     api
       .getPublicReview(token)
       .then((res) => setInfo(res))
@@ -1377,18 +1430,45 @@ export function PublicReviewPage({ token }: { token: string }) {
       .finally(() => setLoading(false));
   }, [token]);
 
+  const ratedCount =
+    (ratings.service > 0 ? 1 : 0) +
+    (ratings.quality > 0 ? 1 : 0) +
+    (ratings.timeliness > 0 ? 1 : 0);
+  const allRated = ratedCount === 3;
+  const averageScore = allRated
+    ? (ratings.service + ratings.quality + ratings.timeliness) / 3
+    : 0;
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (!allRated) {
+      toast('Please select a star rating for each category before submitting.', 'error');
+      return;
+    }
     setSubmitting(true);
     try {
-      await api.submitPublicReview(token, {
+      const saved = await api.submitPublicReview(token, {
         serviceRating: ratings.service,
         qualityRating: ratings.quality,
         timelinessRating: ratings.timeliness,
-        comments,
+        comments: comments.trim(),
       });
-      setInfo((prev) => (prev ? { ...prev, submitted: true } : prev));
-      toast('Thank you for rating G’GAP!');
+      setInfo((prev) =>
+        prev
+          ? {
+              ...prev,
+              submitted: true,
+              review: {
+                serviceRating: saved.serviceRating,
+                qualityRating: saved.qualityRating,
+                timelinessRating: saved.timelinessRating,
+                comments: saved.comments,
+                submittedAt: saved.submittedAt,
+              },
+            }
+          : prev
+      );
+      toast('Thank you for sharing your honest feedback!');
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
@@ -1397,109 +1477,262 @@ export function PublicReviewPage({ token }: { token: string }) {
   }
 
   return (
-    <div className="min-h-screen bg-secondary/40 px-4 py-10">
-      <div className="mx-auto max-w-lg space-y-4">
+    <div className="min-h-screen bg-gradient-to-b from-primary/[0.04] via-background to-secondary/40 px-4 py-8 sm:py-12">
+      <div className="mx-auto max-w-xl space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => navigate(user ? '/sales/payments' : '/')}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground shadow-xs transition-colors hover:bg-secondary cursor-pointer"
           >
             <ArrowLeft className="size-3.5" />
-            {user ? 'Back to Payment Page' : 'Back'}
+            {user ? 'Back to Payments' : 'Back'}
           </button>
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-border bg-card px-3.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-xs font-medium text-foreground shadow-xs transition-colors hover:bg-secondary cursor-pointer"
           >
             <Home className="size-3.5" />
-            Back to Home Page
+            Home
           </button>
         </div>
 
-        <div className="rounded-xl border border-border bg-card p-6 sm:p-8 shadow-sm space-y-6">
+        <div className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
           {loading ? (
-            <div className="py-12 text-center text-sm text-muted-foreground">Loading review form…</div>
+            <div className="px-6 py-16 text-center text-sm text-muted-foreground">Loading review form…</div>
           ) : !info ? (
-            <div className="py-10 text-center text-sm text-muted-foreground">Review link not found.</div>
+            <div className="px-6 py-14 text-center space-y-2">
+              <div className="text-base font-semibold text-foreground">Review link not found</div>
+              <p className="text-xs text-muted-foreground">
+                This feedback link may be invalid or no longer available.
+              </p>
+            </div>
           ) : (
             <>
-              <div className="border-b border-border pb-4 space-y-1">
-                <p className="text-xs font-bold uppercase tracking-widest text-primary">Customer Feedback</p>
-                <h1 className="text-2xl font-semibold">{info.businessName}</h1>
-                <p className="text-sm text-muted-foreground">
-                  {info.customerName} · Invoice <span className="font-mono">{info.invoiceNumber}</span>
-                </p>
+              {/* Branded Header */}
+              <div className="border-b border-border bg-primary/[0.04] px-6 py-6 sm:px-8">
+                <div className="flex items-center gap-3.5">
+                  {info.businessLogoUrl ? (
+                    <img
+                      src={info.businessLogoUrl}
+                      alt={info.businessName}
+                      className="size-12 shrink-0 rounded-xl border border-border bg-white object-contain p-1"
+                    />
+                  ) : (
+                    <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-xs">
+                      <Star className="size-6" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold uppercase tracking-widest text-primary">
+                      Customer Experience Review
+                    </p>
+                    <h1 className="truncate text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+                      {info.businessName}
+                    </h1>
+                    {info.businessLocation && (
+                      <p className="truncate text-xs text-muted-foreground">{info.businessLocation}</p>
+                    )}
+                  </div>
+                </div>
+                <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="rounded-full border border-border bg-background px-3 py-1 font-medium text-foreground">
+                    {info.customerName}
+                  </span>
+                  <span className="rounded-full border border-border bg-background px-3 py-1 font-mono text-muted-foreground">
+                    Invoice {info.invoiceNumber}
+                  </span>
+                </div>
               </div>
 
-              {info.submitted ? (
-                <div className="rounded-lg border border-primary/30 bg-primary/5 p-5 text-center space-y-2">
-                  <CheckCircle2 className="mx-auto size-8 text-primary" />
-                  <div className="font-semibold">Thank you! Your review has been recorded.</div>
-                  <p className="text-xs text-muted-foreground">
-                    Your feedback helps our Ekumfi Essarkyir team maintain high standards.
-                  </p>
-                </div>
-              ) : info.paid === false ? (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-5 text-center space-y-2">
-                  <div className="font-semibold text-amber-900 dark:text-amber-200">
-                    Review opens right after payment
+              <div className="p-6 sm:p-8 space-y-6">
+                {info.submitted ? (
+                  <div className="space-y-5">
+                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-6 text-center space-y-2">
+                      <CheckCircle2 className="mx-auto size-10 text-emerald-600 dark:text-emerald-400" />
+                      <h2 className="text-lg font-semibold text-foreground">Thank you for your feedback!</h2>
+                      <p className="text-xs text-muted-foreground">
+                        Your review has been recorded and helps {info.businessName} keep improving our service.
+                      </p>
+                    </div>
+
+                    {info.review && (
+                      <div className="rounded-xl border border-border bg-secondary/25 p-4 space-y-3">
+                        <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                          Your Submitted Ratings
+                        </div>
+                        {RATING_CATEGORIES.map((area) => {
+                          const score =
+                            area.key === 'service'
+                              ? info.review!.serviceRating
+                              : area.key === 'quality'
+                              ? info.review!.qualityRating
+                              : info.review!.timelinessRating;
+                          return (
+                            <div key={area.key} className="flex items-center justify-between gap-3 text-sm">
+                              <span className="text-foreground">{area.label}</span>
+                              <div className="flex items-center gap-1">
+                                {[1, 2, 3, 4, 5].map((n) => (
+                                  <Star
+                                    key={n}
+                                    className={`size-4 ${
+                                      n <= score ? 'fill-amber-400 text-amber-500' : 'text-muted-foreground/30'
+                                    }`}
+                                  />
+                                ))}
+                                <span className="ml-1.5 text-xs font-semibold text-muted-foreground">
+                                  {score}/5
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {info.review.comments && (
+                          <div className="border-t border-border pt-3 text-xs text-foreground">
+                            <span className="block text-[11px] font-medium text-muted-foreground mb-1">Comment</span>
+                            <p className="italic">“{info.review.comments}”</p>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    Service ratings become available as soon as a payment has been recorded on this invoice.
-                  </p>
-                </div>
-              ) : (
-                <form onSubmit={submit} className="space-y-5">
-                  {[
-                    { key: 'service' as const, label: 'Customer service' },
-                    { key: 'quality' as const, label: 'Service / production quality' },
-                    { key: 'timeliness' as const, label: 'Timeliness' },
-                  ].map((area) => (
-                    <fieldset key={area.key} className="space-y-2">
-                      <legend className="text-sm font-medium">{area.label}</legend>
-                      <div className="flex gap-2">
-                        {[1, 2, 3, 4, 5].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            onClick={() => setRatings((r) => ({ ...r, [area.key]: n }))}
-                            aria-label={`${area.label}: ${n} stars`}
-                            className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border transition-colors cursor-pointer ${
-                              ratings[area.key] >= n
-                                ? 'border-accent bg-accent/15 text-accent'
-                                : 'border-border bg-background text-muted-foreground'
+                ) : info.paid === false ? (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-center space-y-2">
+                    <div className="text-base font-semibold text-amber-900 dark:text-amber-200">
+                      Review opens right after payment
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Service ratings become available as soon as a payment has been recorded on this invoice.
+                    </p>
+                  </div>
+                ) : (
+                  <form onSubmit={submit} className="space-y-5">
+                    {/* Completion Progress */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-muted-foreground">
+                          Tap the stars below to rate your experience
+                        </span>
+                        <span
+                          className={`font-semibold tabular-nums ${
+                            allRated ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground'
+                          }`}
+                        >
+                          {ratedCount} of 3 rated
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full rounded-full bg-primary transition-all duration-300"
+                          style={{ width: `${(ratedCount / 3) * 100}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Rating Cards — All Unselected Initially */}
+                    <div className="space-y-3">
+                      {RATING_CATEGORIES.map((area) => {
+                        const selectedValue = ratings[area.key];
+                        const previewValue = hovered[area.key] || selectedValue;
+                        return (
+                          <fieldset
+                            key={area.key}
+                            className={`rounded-xl border p-4 transition-colors ${
+                              selectedValue > 0
+                                ? 'border-primary/35 bg-primary/[0.025]'
+                                : 'border-border bg-background'
                             }`}
                           >
-                            <Star className={`size-5 ${ratings[area.key] >= n ? 'fill-current' : ''}`} />
-                          </button>
-                        ))}
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <legend className="text-sm font-semibold text-foreground">{area.label}</legend>
+                                <p className="mt-0.5 text-xs text-muted-foreground">{area.hint}</p>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  previewValue > 0
+                                    ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                    : 'bg-muted text-muted-foreground'
+                                }`}
+                              >
+                                {previewValue > 0 ? RATING_LABELS[previewValue] : 'Not rated'}
+                              </span>
+                            </div>
+
+                            <div
+                              className="mt-3 flex items-center gap-2"
+                              onMouseLeave={() => setHovered((h) => ({ ...h, [area.key]: 0 }))}
+                            >
+                              {[1, 2, 3, 4, 5].map((n) => {
+                                const lit = previewValue >= n;
+                                return (
+                                  <button
+                                    key={n}
+                                    type="button"
+                                    onMouseEnter={() => setHovered((h) => ({ ...h, [area.key]: n }))}
+                                    onClick={() => setRatings((r) => ({ ...r, [area.key]: n }))}
+                                    aria-label={`${area.label}: ${n} star${n > 1 ? 's' : ''} (${RATING_LABELS[n]})`}
+                                    aria-pressed={selectedValue === n}
+                                    className={`inline-flex h-11 flex-1 max-w-[54px] items-center justify-center rounded-xl border transition-all cursor-pointer ${
+                                      lit
+                                        ? 'border-amber-400 bg-amber-400/15 text-amber-500 shadow-xs'
+                                        : 'border-border bg-card text-muted-foreground/45 hover:border-amber-300 hover:text-amber-400'
+                                    }`}
+                                  >
+                                    <Star className={`size-5 ${lit ? 'fill-amber-400 text-amber-500' : ''}`} />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </fieldset>
+                        );
+                      })}
+                    </div>
+
+                    {allRated && (
+                      <div className="flex items-center justify-between rounded-xl border border-primary/25 bg-primary/[0.04] px-4 py-3 text-sm">
+                        <span className="font-medium text-foreground">Your overall score</span>
+                        <span className="inline-flex items-center gap-1.5 font-bold tabular-nums text-primary">
+                          <Star className="size-4 fill-amber-400 text-amber-500" />
+                          {averageScore.toFixed(1)} / 5.0
+                        </span>
                       </div>
-                    </fieldset>
-                  ))}
-                <label className="block space-y-1 text-sm">
-                  <span className="font-medium">Comments (optional)</span>
-                  <textarea
-                    rows={3}
-                    maxLength={1000}
-                    placeholder="Share what stood out or what we can improve…"
-                    value={comments}
-                    onChange={(e) => setComments(e.target.value)}
-                    className="w-full rounded-md border border-input bg-background p-3 text-sm"
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="min-h-[44px] w-full rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
-                >
-                  {submitting ? 'Submitting...' : 'Submit review'}
-                </button>
-              </form>
-            )}
-          </>
-        )}
+                    )}
+
+                    <label className="block space-y-1.5 text-sm">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-foreground">Additional comments (optional)</span>
+                        <span className="text-[11px] tabular-nums text-muted-foreground">
+                          {comments.length} / 1000
+                        </span>
+                      </div>
+                      <textarea
+                        rows={4}
+                        maxLength={1000}
+                        placeholder="Tell us what went well or how we can serve you even better…"
+                        value={comments}
+                        onChange={(e) => setComments(e.target.value)}
+                        className="w-full rounded-xl border border-input bg-background p-3.5 text-sm text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                      />
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={submitting || !allRated}
+                      className="min-h-[46px] w-full rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-xs transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                    >
+                      {submitting
+                        ? 'Submitting your review…'
+                        : allRated
+                        ? 'Submit Review'
+                        : `Rate all 3 areas to submit (${ratedCount}/3)`}
+                    </button>
+                  </form>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>

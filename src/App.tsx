@@ -22,6 +22,7 @@ import {
   PublicReceiptPage,
   PublicReviewPage,
 } from './components/PublicExtras';
+import { PublicPickupPage } from './components/PublicPickupPage';
 import { AuthPage, OnboardingPage, RecoverAccessPage, SetPasswordPage } from './components/AuthViews';
 import { OpeningWelcomePage } from './components/OpeningWelcomePage';
 import { NewYearGreetingModal } from './components/NewYearGreetingModal';
@@ -355,6 +356,10 @@ function AppRouter() {
   if (path.startsWith('/review/')) {
     const token = path.replace('/review/', '');
     return <PublicReviewPage token={token} />;
+  }
+  if (path.startsWith('/pickup/')) {
+    const token = path.replace('/pickup/', '').split('/')[0] || '';
+    return <PublicPickupPage token={token} />;
   }
   if (path.startsWith('/offer/')) {
     const token = path.replace('/offer/', '');

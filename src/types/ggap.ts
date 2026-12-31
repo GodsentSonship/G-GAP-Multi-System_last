@@ -651,6 +651,20 @@ export interface PrintJob {
   invoiceNumber?: string | null;
   createdByName?: string;
   pickupSmsSentAt?: string;
+  pickupChoiceToken?: string;
+  fulfillmentChoice?: 'pickup' | 'delivery';
+  fulfillmentChosenAt?: string;
+  deliveryLocation?: string;
+  deliveryLandmark?: string;
+  deliveryPhone?: string;
+  deliveryFee?: number;
+  riderName?: string;
+  riderPhone?: string;
+  riderAssignedAt?: string;
+  riderAssignedBy?: string;
+  riderSmsSentAt?: string;
+  parcelReceivedAt?: string;
+  parcelReceivedNote?: string;
   stageUpdatedAt?: string;
   status: PrintJobStatus;
   notes: string;
@@ -2647,6 +2661,128 @@ export interface FiscalPeriodClosePreview {
   loanSnapshots: FiscalPeriodLoanSnapshot[];
   taxSnapshots: FiscalPeriodTaxSnapshot;
 }
+
+/* ============================================================================
+   DEBTOR CLASSIFICATION & AUTOMATED COMMUNICATION CENTRE
+   ============================================================================ */
+
+export type SystemDebtorGroupKey =
+  | 'friendly'
+  | 'promised'
+  | 'overdue'
+  | 'long_outstanding'
+  | 'critical'
+  | 'installment'
+  | 'corporate';
+
+export type DebtorGroupKey = SystemDebtorGroupKey | string;
+
+export type DebtorAgeingBucket =
+  | 'current_0_30'
+  | 'd31_60'
+  | 'd61_90'
+  | 'd91_120'
+  | 'over_120';
+
+export type DebtorFollowUpStatus =
+  | 'pending_reminder'
+  | 'reminder_sent'
+  | 'awaiting_payment'
+  | 'payment_promised'
+  | 'partially_paid'
+  | 'payment_received'
+  | 'follow_up_required'
+  | 'escalated'
+  | 'resolved';
+
+export type DebtorArrangementStatus =
+  | 'none'
+  | 'promised'
+  | 'installment'
+  | 'escalated';
+
+export type DebtorCustomerPartyType = 'individual' | 'organization';
+
+export interface DebtorGroupConfig {
+  id: string;
+  businessId: string;
+  key: DebtorGroupKey;
+  name: string;
+  description: string;
+  messageTemplate: string;
+  isSystem: boolean;
+  sortOrder: number;
+  active: boolean;
+  minDaysOverdue?: number;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+/**
+ * Overlay metadata linked directly to an existing Customer record (`customerId`).
+ * Never duplicates customer records or invoice balances.
+ */
+export interface DebtorClassificationProfile {
+  id: string;
+  businessId: string;
+  customerId: string;
+  /** Manual override set by an administrator. Undefined = automatic classification. */
+  manualGroupKey?: DebtorGroupKey | null;
+  autoClassified: boolean;
+  /** Separate from debtor status so corporate customers can also be overdue or installment. */
+  customerPartyType?: DebtorCustomerPartyType;
+  /** Separate payment arrangement status. */
+  arrangementStatus?: DebtorArrangementStatus;
+  agreedInstallmentAmount?: number;
+  nextInstallmentDueDate?: string;
+  promisedPaymentDate?: string;
+  followUpStatus?: DebtorFollowUpStatus;
+  missedPromisesCount?: number;
+  ignoredRemindersCount?: number;
+  notes?: string;
+  escalatedAt?: string;
+  escalatedBy?: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type DebtorCommChannel = 'sms' | 'whatsapp';
+export type DebtorCommStatus = 'sent' | 'failed' | 'duplicate_blocked';
+
+export interface DebtorCommunicationLog {
+  id: string;
+  businessId: string;
+  customerId: string;
+  customerName: string;
+  phone: string;
+  debtorGroupKey: DebtorGroupKey;
+  debtorGroupName: string;
+  channel: DebtorCommChannel;
+  invoiceIds: string[];
+  invoiceNumbers: string[];
+  outstandingBalanceAtSend: number;
+  message: string;
+  status: DebtorCommStatus;
+  deliveryStatus: string;
+  provider: string;
+  messageId?: string;
+  detail: string;
+  dedupeKey: string;
+  resentFromId?: string;
+  sentBy: string;
+  sentAt: string;
+}
+
+export interface DebtorReminderSettings {
+  businessId: string;
+  duplicateCooldownHours: number;
+  longOutstandingDays: number;
+  criticalMissedPromisesThreshold: number;
+  autoRemindersEnabled: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 
 
 

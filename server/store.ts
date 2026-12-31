@@ -32,6 +32,10 @@ import type {
   Customer,
   CustomerCreditEntry,
   DailyClosingRecord,
+  DebtorClassificationProfile,
+  DebtorCommunicationLog,
+  DebtorGroupConfig,
+  DebtorReminderSettings,
   Department,
   OpeningCashConfirmation,
   EmailNotificationLog,
@@ -166,6 +170,10 @@ export interface DatabaseState {
   waterSettings?: WaterSettings[];
   auditLogs: AuditLogEntry[];
   bulkSmsCampaigns?: BulkSmsCampaign[];
+  debtorGroups?: DebtorGroupConfig[];
+  debtorProfiles?: DebtorClassificationProfile[];
+  debtorCommLogs?: DebtorCommunicationLog[];
+  debtorReminderSettings?: DebtorReminderSettings[];
   emailNotifications?: EmailNotificationLog[];
   rolePermissions: RolePermissionConfig;
   /** Separate role/item permission matrices keyed by businessId. */

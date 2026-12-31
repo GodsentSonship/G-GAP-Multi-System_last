@@ -150,6 +150,7 @@ import {
   WrittenOffDebtInlineWarning,
   WrittenOffDebtProceedModal,
 } from './WrittenOffDebtUi';
+import { DebtorCommunicationCentre } from './DebtorCommunicationCentre';
 
 export function CustomersPage() {
   const { workspace, activeBusiness, isAdmin, refreshWorkspace, toast } = useApp();
@@ -9832,7 +9833,9 @@ export function DebtorsPage() {
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
   const [bucket, setBucket] = useState<'all' | 'current' | '31_60' | '61_90' | '90_plus'>('all');
-  const [viewTab, setViewTab] = useState<'active' | 'pending_jobs' | 'written_off'>('active');
+  const [viewTab, setViewTab] = useState<
+    'active' | 'pending_jobs' | 'written_off' | 'classification' | 'communication' | 'reports'
+  >('active');
   const [writeOffTarget, setWriteOffTarget] = useState<{
     customerName: string;
     invoices: Invoice[];
@@ -10640,7 +10643,7 @@ export function DebtorsPage() {
       {/* View Switcher + Aging Filter Tabs + Search */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+          <div className="inline-flex flex-wrap gap-0.5 rounded-lg border border-border bg-card p-0.5">
             <button
               type="button"
               onClick={() => setViewTab('active')}
@@ -10675,6 +10678,39 @@ export function DebtorsPage() {
               }`}
             >
               Written-Off Debts ({writtenOffInvoices.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewTab('classification')}
+              className={`rounded-md px-3 py-1 text-xs font-medium cursor-pointer ${
+                viewTab === 'classification'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Classification &amp; Groups
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewTab('communication')}
+              className={`rounded-md px-3 py-1 text-xs font-medium cursor-pointer ${
+                viewTab === 'communication'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Communication Centre
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewTab('reports')}
+              className={`rounded-md px-3 py-1 text-xs font-medium cursor-pointer ${
+                viewTab === 'reports'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Debtor Reports
             </button>
           </div>
           {viewTab === 'active' && (
@@ -10740,7 +10776,9 @@ export function DebtorsPage() {
         </div>
       )}
 
-      {viewTab === 'pending_jobs' ? (
+      {viewTab === 'classification' || viewTab === 'communication' || viewTab === 'reports' ? (
+        <DebtorCommunicationCentre mode={viewTab} searchTerm={search} />
+      ) : viewTab === 'pending_jobs' ? (
         heldUnpaid.length === 0 ? (
           <EmptyState
             icon={CheckCircle2}
